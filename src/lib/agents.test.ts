@@ -111,14 +111,23 @@ describe("agent capability registry", () => {
     expect(supportsAgentCapability("pi", "statusEvents")).toBe(true);
     expect(supportsAgentCapability("pi", "usageTelemetry")).toBe(true);
     expect(supportsAgentCapability("pi", "mcpManagement")).toBe(false);
+    expect(supportsAgentCapability("grok", "interactiveTerminal")).toBe(true);
+    expect(supportsAgentCapability("grok", "resume")).toBe(true);
+    expect(supportsAgentCapability("grok", "permissionWaiting")).toBe(true);
+    expect(supportsAgentCapability("grok", "statusEvents")).toBe(true);
+    expect(supportsAgentCapability("grok", "skills")).toBe(true);
+    expect(supportsAgentCapability("grok", "mcpManagement")).toBe(true);
+    expect(supportsAgentCapability("grok", "usageTelemetry")).toBe(false);
     expect(getAgentIdsWithCapability("mcpManagement")).toEqual([
       "claude",
       "codex",
       "antigravity",
       "opencode",
       "qoder",
+      "grok",
     ]);
     expect(getAgentIdsWithCapability("statusEvents")).toContain("qoder");
+    expect(getAgentIdsWithCapability("statusEvents")).toContain("grok");
   });
 });
 
@@ -127,6 +136,7 @@ describe("agent terminal behavior registry", () => {
     expect(getAgentTerminalBehavior("claude").forceStableCursor).toBe(true);
     expect(getAgentTerminalBehavior("codex").forceStableCursor).toBe(true);
     expect(getAgentTerminalBehavior("pi").forceStableCursor).toBe(true);
+    expect(getAgentTerminalBehavior("grok").forceStableCursor).toBe(true);
     expect(getAgentTerminalBehavior("qoder").forceStableCursor).toBeUndefined();
     expect(getAgentTerminalBehavior("powershell").forceStableCursor).toBeUndefined();
     expect(getAgentTerminalBehavior(undefined).forceStableCursor).toBeUndefined();
@@ -148,6 +158,29 @@ describe("formatAgentVersion", () => {
 describe("getAgentStartupCommand", () => {
   beforeEach(() => vi.stubGlobal("navigator", { platform: "Linux x86_64" }));
   afterEach(() => vi.unstubAllGlobals());
+
+  it("builds Grok Build interactive, permission, sandbox, resume, and continue commands", () => {
+    expect(getAgentStartupCommand("grok")).toBe("grok");
+    expect(getAgentStartupCommand("grok", undefined, null, null, {
+      alwaysApprove: true,
+      sandbox: "workspace",
+      permissionMode: "inherit",
+    })).toBe("grok --always-approve --sandbox workspace");
+    expect(getAgentStartupCommand("grok", undefined, null, null, {
+      alwaysApprove: true,
+      sandbox: "read-only",
+      permissionMode: "plan",
+    })).toBe("grok --permission-mode plan --sandbox read-only");
+    expect(getAgentStartupCommand("grok", undefined, "sess_01j8abc123", null, {
+      alwaysApprove: false,
+      sandbox: "inherit",
+      permissionMode: "auto",
+    })).toBe('grok --permission-mode auto --resume "sess_01j8abc123"');
+    expect(getAgentStartupCommand("grok", undefined, null, null, undefined, true))
+      .toBe("grok --continue");
+    expect(getAgentStartupCommand("grok", undefined, null, "Explain this"))
+      .toBe("$__krosna_prompt=$env:KROSNA_INITIAL_PROMPT; Remove-Item Env:KROSNA_INITIAL_PROMPT; grok $__krosna_prompt");
+  });
 
   it("keeps Windows Codex sessions off the shared daemon", () => {
     vi.stubGlobal("navigator", { platform: "Win32" });

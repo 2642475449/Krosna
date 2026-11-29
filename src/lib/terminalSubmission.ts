@@ -99,7 +99,7 @@ export function containsTerminalInterrupt(data: string, agentId?: unknown): bool
   const ctrlC = data === "\x03" || /^\x1b\[99;5(?::1)?u$/.test(data);
   // Codex 的 Ctrl+C 还可退出侧边对话，不能据此推断主任务被中断。
   return ctrlC ? agentId !== "codex" : escape
-    && ["claude", "codex", "antigravity", "opencode", "qoder", "pi"].includes(String(agentId));
+    && ["claude", "codex", "antigravity", "opencode", "qoder", "pi", "grok"].includes(String(agentId));
 }
 
 function consumeTerminalEscapeSequence(source: string, start: number): number | null {

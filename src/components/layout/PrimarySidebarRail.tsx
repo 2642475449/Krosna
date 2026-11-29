@@ -398,8 +398,6 @@ function PrimarySidebarRail() {
   const setActiveSidebarSection = useAppStore((s) => s.setActiveSidebarSection);
   const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
   const gitChangeCount = useAppStore((s) => s.gitChangeCount);
-  const gitAheadCount = useAppStore((s) => s.gitAheadCount);
-  const gitBehindCount = useAppStore((s) => s.gitBehindCount);
   const [quickSettingsOpen, setQuickSettingsOpen] = useState(false);
   const [quickSettingsTooltipOpen, setQuickSettingsTooltipOpen] = useState(false);
   const [quickSettingsSubmenu, setQuickSettingsSubmenu] = useState<QuickSettingsSubmenu>(null);
@@ -509,13 +507,7 @@ function PrimarySidebarRail() {
     }
   }, [closeTab, remoteActive, setSidebarCollapsed, settingsTabId, settingsVisible]);
 
-  const gitTooltip = (
-    <div className="flex flex-col gap-1 text-xs leading-5">
-      <div>{t("sidebar.gitSection", "Git")}</div>
-      <div>{t("sidebar.gitAhead", { count: gitAheadCount })}</div>
-      <div>{t("sidebar.gitBehind", { count: gitBehindCount })}</div>
-    </div>
-  );
+  const gitLabel = t("sidebar.gitSection", "Git");
 
   return (
     <aside
@@ -539,8 +531,8 @@ function PrimarySidebarRail() {
         <div className="relative">
           <RailButton
             active={!remoteActive && activeSidebarSection === "git"}
-            title={gitTooltip}
-            label={t("sidebar.gitSection", "Git")}
+            title={gitLabel}
+            label={gitLabel}
             onClick={() => handleActivate("git")}
           >
             <WorkbenchGlyph kind="git" />

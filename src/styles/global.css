@@ -4943,8 +4943,17 @@ html, body, #root {
 .app-launcher-select-dropdown .ant-select-item-option-content { display: flex; align-items: center; width: 100%; min-width: 0; }
 .app-launcher-pills button:focus-visible, .app-launcher-command:focus-visible { outline: 2px solid var(--cs-primary); outline-offset: 2px; }
 .app-launcher-task { border-top: 1px solid var(--cs-border-card); padding: 14px 18px; }
-.app-launcher-pills { display: flex; gap: 4px; overflow-x: auto; }
-.app-launcher-pills button { flex-shrink: 0; border-radius: 6px; padding: 6px 9px; font-size: 11px; color: var(--cs-text-secondary); }
+.app-launcher-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.app-launcher-pills button {
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  max-inline-size: 100%;
+  border-radius: var(--cs-radius-control);
+  padding: 5px 9px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--cs-text-secondary);
+}
 .app-launcher-pills button[aria-pressed="true"] { color: var(--cs-primary); background: var(--cs-bg-active); }
 .app-launcher-footer { display: flex; align-items: center; gap: 8px; padding: 12px 18px; background: var(--cs-overlay-footer-bg); border-top: 1px solid var(--cs-overlay-divider); }
 .app-launcher-command { min-width: 0; flex: 1; padding: 0; border: 0; background: transparent; color: var(--cs-text-secondary); text-align: left; }

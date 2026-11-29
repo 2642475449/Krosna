@@ -156,6 +156,14 @@ fn build_agent_command<'a>(
             // prompt out of argv avoids shell limits and argument injection.
             Some(prompt)
         }
+        "grok" => {
+            command
+                .arg("-p")
+                .arg(prompt)
+                .args(["--output-format", "plain"])
+                .arg("--no-auto-update");
+            None
+        }
         _ => return Err(format!("不支持的智能体: {agent_id}")),
     };
 
@@ -230,6 +238,7 @@ mod tests {
         assert_eq!(agent_name("antigravity"), "Antigravity CLI");
         assert_eq!(agent_name("opencode"), "OpenCode");
         assert_eq!(agent_name("pi"), "Pi");
+        assert_eq!(agent_name("grok"), "Grok Build");
         assert_eq!(agent_name("unknown"), "AI 智能体");
     }
 
@@ -333,6 +342,29 @@ mod tests {
                 "--no-context-files",
                 "--no-session",
                 "--no-approve",
+            ]
+        );
+    }
+
+    #[test]
+    fn grok_text_command_uses_headless_plain_output_without_auto_update() {
+        let (command, stdin_input) = build_agent_command(
+            "grok",
+            "grok",
+            "prompt with spaces",
+            &AgentTextRunOptions::default(),
+        )
+        .expect("Grok Build command should be supported");
+
+        assert_eq!(stdin_input, None);
+        assert_eq!(
+            command_args(&command),
+            vec![
+                "-p",
+                "prompt with spaces",
+                "--output-format",
+                "plain",
+                "--no-auto-update",
             ]
         );
     }

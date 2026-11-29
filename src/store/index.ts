@@ -457,6 +457,31 @@ function normalizeAgentPermissionDefaults(value: unknown): AgentPermissionDefaul
     defaults.qoder = { permissionMode: qoder.permissionMode };
   }
 
+  const grok = asSettingsRecord(source.grok);
+  if (
+    typeof grok?.alwaysApprove === "boolean" &&
+    (grok.sandbox === undefined ||
+      grok.sandbox === "inherit" ||
+      grok.sandbox === "off" ||
+      grok.sandbox === "workspace" ||
+      grok.sandbox === "read-only" ||
+      grok.sandbox === "strict") &&
+    (grok.permissionMode === undefined ||
+      grok.permissionMode === "inherit" ||
+      grok.permissionMode === "default" ||
+      grok.permissionMode === "acceptEdits" ||
+      grok.permissionMode === "auto" ||
+      grok.permissionMode === "dontAsk" ||
+      grok.permissionMode === "bypassPermissions" ||
+      grok.permissionMode === "plan")
+  ) {
+    defaults.grok = {
+      alwaysApprove: grok.alwaysApprove,
+      sandbox: grok.sandbox ?? "inherit",
+      permissionMode: grok.permissionMode ?? "inherit",
+    };
+  }
+
   return defaults;
 }
 

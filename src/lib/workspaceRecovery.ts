@@ -43,7 +43,7 @@ export function normalizeWorkspaceRecovery(value: unknown, projectPath: string):
   const sessions = value.sessions.filter((item): item is Session => record(item)
     && typeof item.id === "string" && item.id.length > 0 && item.id.length <= 256
     && item.path === projectPath && typeof item.name === "string" && typeof item.createdAt === "number"
-    && (item.agentId === undefined || ["claude", "codex", "pi", "opencode", "antigravity", "qoder", "cmd", "powershell"].includes(String(item.agentId)))
+    && (item.agentId === undefined || ["claude", "codex", "pi", "opencode", "antigravity", "qoder", "grok", "cmd", "powershell"].includes(String(item.agentId)))
     && item.presentation !== "auxiliary" && item.presentation !== "bottom-runner" && !item.archived)
     .slice(0, 200).map(toPersistedSession);
   const raw = value.workspace;

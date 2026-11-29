@@ -248,6 +248,9 @@ export interface Session {
   antigravitySandbox?: boolean | null;
   antigravityMode?: AntigravitySessionLaunchOptions["mode"] | null;
   qoderPermissionMode?: QoderSessionLaunchOptions["permissionMode"] | null;
+  grokAlwaysApprove?: boolean | null;
+  grokSandbox?: GrokSessionLaunchOptions["sandbox"] | null;
+  grokPermissionMode?: GrokSessionLaunchOptions["permissionMode"] | null;
 }
 
 export type ClaudeSessionMode = "default" | "auto" | "accept-edits" | "plan";
@@ -275,6 +278,7 @@ export const AI_AGENT_IDS = [
   "opencode",
   "qoder",
   "pi",
+  "grok",
 ] as const;
 
 export type AiAgentId = (typeof AI_AGENT_IDS)[number];
@@ -386,11 +390,25 @@ export interface QoderSessionLaunchOptions {
     | "auto";
 }
 
+export interface GrokSessionLaunchOptions {
+  alwaysApprove: boolean;
+  sandbox?: "inherit" | "off" | "workspace" | "read-only" | "strict";
+  permissionMode?:
+    | "inherit"
+    | "default"
+    | "acceptEdits"
+    | "auto"
+    | "dontAsk"
+    | "bypassPermissions"
+    | "plan";
+}
+
 export type SessionLaunchOptions =
   | ClaudeSessionLaunchOptions
   | CodexSessionLaunchOptions
   | AntigravitySessionLaunchOptions
-  | QoderSessionLaunchOptions;
+  | QoderSessionLaunchOptions
+  | GrokSessionLaunchOptions;
 
 /** User launch defaults managed in Settings / Agents. */
 export type GlobalAgentPermissionPreset = "yolo" | "manual" | "custom";
@@ -406,6 +424,10 @@ export interface AgentPermissionDefaults {
     "dangerouslySkipPermissions" | "sandbox" | "mode"
   >;
   qoder?: Pick<QoderSessionLaunchOptions, "permissionMode">;
+  grok?: Pick<
+    GrokSessionLaunchOptions,
+    "alwaysApprove" | "sandbox" | "permissionMode"
+  >;
 }
 
 export interface TerminalSplitTarget {

@@ -967,8 +967,6 @@
     "gitInitSuccess": "Git リポジトリを初期化しました",
     "gitInitFailed": "Git リポジトリの初期化に失敗しました",
     "gitBranch": "ブランチ",
-    "gitAhead": "{{count}} コミット進んでいます",
-    "gitBehind": "{{count}} コミット遅れています",
     "gitDetached": "HEAD が detached 状態です",
     "gitStage": "ステージ",
     "gitUnstage": "ステージ解除",
@@ -1376,8 +1374,22 @@
       "dont_ask": "承認プロンプトを表示せず、確認が必要な操作を拒否します。",
       "bypass_permissions": "大部分の承認プロンプトを省略しますが、Qoder の安全チェックで拒否される場合があります。"
     },
+    "grokAlwaysApprove": "常に自動承認 (--always-approve)",
+    "grokSandboxMode": "サンドボックス (--sandbox)",
+    "grokSandboxInherit": "Grok のデフォルトを使用",
+    "grokSandboxWorkspace": "ワークスペース (workspace)",
+    "grokSandboxStrict": "厳格 (strict)",
+    "grokSandboxOff": "オフ (off)",
+    "grokPermissionMode": "Grok Build 権限モード",
+    "grokPermissionModeInherit": "Grok の設定を使用",
+    "grokPermissionModeDefault": "デフォルト（確認）",
+    "grokPermissionModeAcceptEdits": "編集を自動承認",
+    "grokPermissionModePlan": "計画モード",
+    "grokPermissionModeAuto": "自動承認",
+    "grokPermissionModeDontAsk": "質問せず拒否",
+    "grokPermissionModeBypass": "常に自動承認",
     "detecting": "インストール済みエージェントを検出中...",
-    "noAgents": "利用可能なエージェントが検出されません。先に Claude Code、Codex、Antigravity CLI、OpenCode、または Qoder CLI をインストールしてください。",
+    "noAgents": "利用可能なエージェントが検出されません。先に Claude Code、Codex、Antigravity CLI、OpenCode、Qoder CLI、Pi、または Grok Build をインストールしてください。",
     "detectionFailed": "エージェント detection failed. Please try again.",
     "create": "セッションを作成",
     "createFailed": "セッションを作成できませんでした",
@@ -1702,6 +1714,7 @@
         "pathLabel": "パス",
         "quotaLabel": "利用枠",
         "codexYoloNote": "Yolo が有効なため、承認とサンドボックス設定はスキップされます。",
+        "grokAlwaysApproveNote": "--always-approve が有効なため、デフォルト権限モードは省略されます（新規セッション画面では単発で上書きできます）。",
         "cliOnlyNote": "このエージェントには追加の起動設定がなく、CLI の既定動作を使用します。",
         "showCommands": "起動・インストールコマンドを表示",
         "hideCommands": "コマンドを隠す",
@@ -2444,7 +2457,7 @@
       "userDirUnavailable": "ユーザー Skill ディレクトリが見つかりません",
       "openEnabledDir": "有効ディレクトリを開く",
       "openDisabledDir": "無効ディレクトリを開く",
-      "headerDesc": "Claude Code、Codex、Antigravity CLI、OpenCode、Qoder CLI 向けのワークスペースおよびグローバル Skills を管理します。",
+      "headerDesc": "対応エージェントのワークスペースおよびグローバル Skills を管理します。",
       "newSkill": "新規 Skill",
       "searchPlaceholder": "Skill 名、説明、フォルダーを検索",
       "skillSource": "Skill ソース",
@@ -2476,7 +2489,8 @@
         "antigravity": "Antigravity CLI",
         "opencode": "OpenCode",
         "qoder": "Qoder CLI",
-        "pi": "Pi"
+        "pi": "Pi",
+        "grok": "Grok Build"
       }
     },
     "commands": {
@@ -2732,14 +2746,16 @@
         "codex": "Codex",
         "antigravity": "Antigravity CLI",
         "opencode": "OpenCode",
-        "qoder": "Qoder CLI"
+        "qoder": "Qoder CLI",
+        "grok": "Grok Build"
       },
       "agentCapability": {
         "claude": "Claude Code は settings.json のネイティブライフサイクル Hooks に対応し、プロンプト、ツール、権限、通知、停止イベントを扱えます。",
         "codex": "Codex は hooks.json または config.toml レイヤーによるライフサイクル Hooks に対応します。Krosna はステータス Hook をユーザーの hooks.json にインストールします。",
         "antigravity": "Antigravity CLI は hooks.json のネイティブなトップレベル Hook グループを使用します。Krosna は PreInvocation と Stop を実行・完了・エラー状態に対応付けますが、現在の API には独立した権限待ちイベントがありません。",
         "opencode": "OpenCode は JSON Hook エントリではなく、プラグインイベント Hook を使用します。Krosna は OpenCode プラグインディレクトリ内のステータスプラグインを管理します。",
-        "qoder": "Qoder CLI は settings.json のネイティブライフサイクル Hooks を使用します。Krosna はプロンプト、ツール、権限と対話要求、停止、失敗イベントを共通のセッション状態に対応付けます。"
+        "qoder": "Qoder CLI は settings.json のネイティブライフサイクル Hooks を使用します。Krosna はプロンプト、ツール、権限と対話要求、停止、失敗イベントを共通のセッション状態に対応付けます。",
+        "grok": "Grok Build は ~/.grok/hooks/*.json のネイティブライフサイクル Hooks に対応します。Krosna は専用のステータス Hook ファイルを管理し、プロンプト、ツール、権限、停止イベントを共通のセッション状態に対応付けます。"
       },
       "searchPlaceholder": "Hook 名、イベント、コマンド、設定パスを検索",
       "openConfigFailed": "Hook 設定ファイルを開けませんでした",
@@ -2893,7 +2909,7 @@
       "onboardingGuide": "初期セットアップガイド",
       "onboardingGuideDesc": "初回セットアップウィザードを再度開き、外観・エージェント・設定を調整します",
       "openOnboardingGuide": "再度開く",
-      "description": "Krosna はローカル AI コーディングエージェントのための共有デスクトップワークスペースです。Claude Code、Codex、Antigravity CLI、OpenCode、Qoder CLI を、プロジェクト、セッション、組み込みターミナル、Skills、Hooks、MCP まで含む一つの流れにまとめ、コンテキストを保ちながら協業相手を切り替え、複雑な作業を進め続けられます。"
+      "description": "Krosna はローカル AI コーディングエージェントを一つのデスクトップワークスペースにまとめます。プロジェクト、セッション、組み込みターミナル、Skills、Hooks、MCP を一か所で管理し、コンテキストを保ちながらエージェントを切り替えられます。"
     },
     "quickMenu": {
       "reportIssue": "問題を報告",

@@ -9,6 +9,7 @@ pub(crate) enum AgentPath {
     ClaudeState,
     OpenCode,
     Pi,
+    Grok,
 }
 
 pub(crate) fn user_path(agent: AgentPath) -> Result<PathBuf, String> {
@@ -32,6 +33,7 @@ fn resolve_user_path(
         AgentPath::OpenCode => value("OPENCODE_CONFIG_DIR")
             .or_else(|| value("XDG_CONFIG_HOME").map(|path| path.join("opencode"))),
         AgentPath::Pi => value("PI_CODING_AGENT_DIR"),
+        AgentPath::Grok => value("GROK_HOME"),
     };
     if let Some(path) = override_path {
         return Ok(path);
@@ -43,6 +45,7 @@ fn resolve_user_path(
         AgentPath::ClaudeState => home.join(".claude.json"),
         AgentPath::OpenCode => home.join(".config").join("opencode"),
         AgentPath::Pi => home.join(".pi").join("agent"),
+        AgentPath::Grok => home.join(".grok"),
     })
 }
 
@@ -68,6 +71,7 @@ mod tests {
                 "",
             ),
             (AgentPath::Pi, "PI_CODING_AGENT_DIR", ".pi/agent", ""),
+            (AgentPath::Grok, "GROK_HOME", ".grok", ""),
         ] {
             let home = PathBuf::from("user");
             assert_eq!(

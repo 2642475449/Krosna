@@ -3011,7 +3011,7 @@ export function McpServersPage() {
   const serverTypeOptions: Array<{ value: McpServerType; label: string }> = [
     { value: "stdio", label: t("settings.mcpServers.serverTypeStdio") },
     { value: "http", label: t("settings.mcpServers.serverTypeHttp") },
-    ...(activeAgent === "codex" || activeAgent === "opencode" || activeAgent === "antigravity"
+    ...(activeAgent === "codex" || activeAgent === "opencode" || activeAgent === "antigravity" || activeAgent === "grok"
       ? []
       : [
           { value: "sse" as const, label: t("settings.mcpServers.serverTypeSSE") },

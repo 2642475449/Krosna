@@ -76,7 +76,7 @@ fn validate(commands: &[CommandDefinition]) -> Result<(), String> {
             return Err("快捷命令类型无效".into());
         }
         if let Some(agent) = &command.agent_id {
-            if !["claude", "codex", "antigravity", "opencode", "qoder", "pi"]
+            if !["claude", "codex", "antigravity", "opencode", "qoder", "pi", "grok"]
                 .contains(&agent.as_str())
             {
                 return Err("快捷命令绑定的智能体类型无效".into());

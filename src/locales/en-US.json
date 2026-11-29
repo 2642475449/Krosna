@@ -967,8 +967,6 @@
     "gitInitSuccess": "Git repository initialized",
     "gitInitFailed": "Failed to initialize Git repository",
     "gitBranch": "Branch",
-    "gitAhead": "{{count}} commit(s) ahead",
-    "gitBehind": "{{count}} commit(s) behind",
     "gitDetached": "HEAD detached",
     "gitStage": "Stage",
     "gitUnstage": "Unstage",
@@ -1376,8 +1374,22 @@
       "dont_ask": "Approval prompts are disabled and actions that would ask are denied.",
       "bypass_permissions": "Most approval prompts are skipped, while Qoder safety checks can still deny actions."
     },
+    "grokAlwaysApprove": "Always auto-approve (--always-approve)",
+    "grokSandboxMode": "Sandbox profile (--sandbox)",
+    "grokSandboxInherit": "Use Grok default",
+    "grokSandboxWorkspace": "Workspace (workspace)",
+    "grokSandboxStrict": "Strict (strict)",
+    "grokSandboxOff": "Off (off)",
+    "grokPermissionMode": "Grok Build permission mode",
+    "grokPermissionModeInherit": "Use Grok configuration",
+    "grokPermissionModeDefault": "Default (ask)",
+    "grokPermissionModeAcceptEdits": "Accept edits",
+    "grokPermissionModePlan": "Plan",
+    "grokPermissionModeAuto": "Auto",
+    "grokPermissionModeDontAsk": "Never ask; deny",
+    "grokPermissionModeBypass": "Always approve",
     "detecting": "Detecting installed agents…",
-    "noAgents": "No available agents detected. Install Claude Code, Codex, Antigravity CLI, OpenCode, or Qoder CLI first.",
+    "noAgents": "No available agents detected. Install Claude Code, Codex, Antigravity CLI, OpenCode, Qoder CLI, Pi, or Grok Build first.",
     "detectionFailed": "Agent detection failed. Please try again.",
     "create": "Create Session",
     "createFailed": "Failed to create session",
@@ -1702,6 +1714,7 @@
         "pathLabel": "Path",
         "quotaLabel": "Quota",
         "codexYoloNote": "Yolo is enabled; approval and sandbox settings are skipped.",
+        "grokAlwaysApproveNote": "--always-approve is enabled; default permission mode is skipped, though single sessions can still override it in the launcher.",
         "cliOnlyNote": "This agent has no extra launch flags and uses its CLI defaults.",
         "showCommands": "View launch & install commands",
         "hideCommands": "Hide commands",
@@ -2444,7 +2457,7 @@
       "userDirUnavailable": "User skill directory not found",
       "openEnabledDir": "Open Enabled Directory",
       "openDisabledDir": "Open Disabled Directory",
-      "headerDesc": "Manage workspace and global Skills for Claude Code, Codex, Antigravity CLI, OpenCode, and Qoder CLI.",
+      "headerDesc": "Manage workspace and global Skills for supported agents.",
       "newSkill": "New Skill",
       "searchPlaceholder": "Search skill name, description, or folder",
       "skillSource": "Skill Source",
@@ -2476,7 +2489,8 @@
         "antigravity": "Antigravity CLI",
         "opencode": "OpenCode",
         "qoder": "Qoder CLI",
-        "pi": "Pi"
+        "pi": "Pi",
+        "grok": "Grok Build"
       }
     },
     "commands": {
@@ -2714,14 +2728,16 @@
         "codex": "Codex",
         "antigravity": "Antigravity CLI",
         "opencode": "OpenCode",
-        "qoder": "Qoder CLI"
+        "qoder": "Qoder CLI",
+        "grok": "Grok Build"
       },
       "agentCapability": {
         "claude": "Claude Code supports native lifecycle hooks in settings.json, including prompt, tool, permission, notification, and stop events.",
         "codex": "Codex supports lifecycle hooks through hooks.json or config.toml layers. Krosna installs status hooks in the user hooks.json.",
         "antigravity": "Antigravity CLI uses native top-level groups in hooks.json. Krosna maps PreInvocation and Stop to running, completion, and error states; the current API has no standalone permission-wait event.",
         "opencode": "OpenCode uses plugin event hooks rather than JSON hook entries. Krosna manages a status plugin in the OpenCode plugins directory.",
-        "qoder": "Qoder CLI uses native lifecycle hooks in settings.json. Krosna maps prompt, tool, permission and elicitation, stop, and failure events into canonical session states."
+        "qoder": "Qoder CLI uses native lifecycle hooks in settings.json. Krosna maps prompt, tool, permission and elicitation, stop, and failure events into canonical session states.",
+        "grok": "Grok Build supports native lifecycle hooks in ~/.grok/hooks/*.json. Krosna maintains a dedicated status hook file mapping prompt, tool, permission, and stop events into canonical session states."
       },
       "searchPlaceholder": "Search hook name, event, command, or config path",
       "openConfigFailed": "Failed to open the hook config file",
@@ -2893,7 +2909,7 @@
       "onboardingGuide": "Setup Guide",
       "onboardingGuideDesc": "Reopen the first-run wizard to configure appearance, agents, and preferences",
       "openOnboardingGuide": "Reopen",
-      "description": "Krosna is a shared desktop workspace for the local AI coding agents you already use. Claude Code, Codex, Antigravity CLI, OpenCode, and Qoder CLI can work within one flow—from projects and sessions to an embedded terminal, Skills, Hooks, and MCP—so you can preserve context, switch collaborators, and keep complex work moving."
+      "description": "Krosna brings your local AI coding agents into one desktop workspace. Manage projects, sessions, embedded terminals, Skills, Hooks, and MCP in one place, and keep your context as you switch between agents."
     },
     "quickMenu": {
       "reportIssue": "Report Issue",

@@ -44,6 +44,7 @@ const COMPATIBLE_AGENTS: AiAgentId[] = [
   "opencode",
   "qoder",
   "pi",
+  "grok",
 ];
 
 function projectFile(projectPath: string | null, filePath: string) {

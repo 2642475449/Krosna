@@ -11,6 +11,7 @@ const CODEX: &str = "codex";
 const ANTIGRAVITY: &str = "antigravity";
 const OPENCODE: &str = "opencode";
 const QODER: &str = "qoder";
+const GROK: &str = "grok";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -93,7 +94,7 @@ fn empty_config() -> McpServerConfig {
 
 fn validate_agent(agent: &str) -> Result<&str, String> {
     match agent {
-        CLAUDE | CODEX | ANTIGRAVITY | OPENCODE | QODER => Ok(agent),
+        CLAUDE | CODEX | ANTIGRAVITY | OPENCODE | QODER | GROK => Ok(agent),
         _ => Err(format!("Unsupported MCP agent: {agent}")),
     }
 }
@@ -177,6 +178,11 @@ fn get_mcp_config_path(
         (QODER, "user") => Ok(qoder_user_config_root()?.join("settings.json")),
         (QODER, "local") => Ok(project()?.join(".qoder").join("settings.local.json")),
         (QODER, "project") => Ok(project()?.join(".mcp.json")),
+        (GROK, "user") => Ok(
+            crate::agent_paths::user_path(crate::agent_paths::AgentPath::Grok)?
+                .join("config.toml"),
+        ),
+        (GROK, "workspace") => Ok(project()?.join(".grok").join("config.toml")),
         _ => unreachable!("validated agent and scope"),
     }
 }
@@ -757,12 +763,25 @@ fn toml_string_map(value: Option<&toml::Value>) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
-fn config_from_codex(value: &toml::Value) -> Option<McpServerConfig> {
+fn toml_headers_key(agent: &str) -> &'static str {
+    if agent == GROK {
+        "headers"
+    } else {
+        "http_headers"
+    }
+}
+
+fn config_from_toml(agent: &str, value: &toml::Value) -> Option<McpServerConfig> {
     let table = value.as_table()?;
     let url = table
         .get("url")
         .and_then(toml::Value::as_str)
         .map(str::to_string);
+    let headers = if agent == GROK {
+        toml_string_map(table.get("headers").or_else(|| table.get("http_headers")))
+    } else {
+        toml_string_map(table.get("http_headers"))
+    };
     Some(McpServerConfig {
         server_type: url.as_ref().map(|_| "http".to_string()),
         command: table
@@ -781,7 +800,7 @@ fn config_from_codex(value: &toml::Value) -> Option<McpServerConfig> {
             .unwrap_or_default(),
         env: toml_string_map(table.get("env")),
         url,
-        headers: toml_string_map(table.get("http_headers")),
+        headers,
         cwd: table
             .get("cwd")
             .and_then(toml::Value::as_str)
@@ -789,7 +808,7 @@ fn config_from_codex(value: &toml::Value) -> Option<McpServerConfig> {
     })
 }
 
-fn config_to_codex(config: &McpServerConfig) -> toml::Value {
+fn config_to_toml(agent: &str, config: &McpServerConfig) -> toml::Value {
     let mut table = toml::map::Map::new();
     if config.effective_type() == "stdio" {
         table.insert(
@@ -831,7 +850,7 @@ fn config_to_codex(config: &McpServerConfig) -> toml::Value {
         );
         if !config.headers.is_empty() {
             table.insert(
-                "http_headers".to_string(),
+                toml_headers_key(agent).to_string(),
                 toml::Value::Table(
                     config
                         .headers
@@ -846,17 +865,21 @@ fn config_to_codex(config: &McpServerConfig) -> toml::Value {
 }
 
 /// The Settings UI only owns the common connection fields. Preserve every other
-/// native Codex setting (for example tool timeouts or an OAuth-specific option)
+/// native TOML setting (for example tool timeouts or an OAuth-specific option)
 /// when a user edits a server through the UI.
-fn merge_codex_mcp_config(current: Option<&toml::Value>, config: &McpServerConfig) -> toml::Value {
+fn merge_toml_mcp_config(
+    agent: &str,
+    current: Option<&toml::Value>,
+    config: &McpServerConfig,
+) -> toml::Value {
     let mut merged = current
         .and_then(toml::Value::as_table)
         .cloned()
         .unwrap_or_default();
-    for key in ["command", "args", "env", "cwd", "url", "http_headers"] {
+    for key in ["command", "args", "env", "cwd", "url", "http_headers", "headers"] {
         merged.remove(key);
     }
-    if let Some(next) = config_to_codex(config).as_table() {
+    if let Some(next) = config_to_toml(agent, config).as_table() {
         for (key, value) in next {
             merged.insert(key.clone(), value.clone());
         }
@@ -865,7 +888,7 @@ fn merge_codex_mcp_config(current: Option<&toml::Value>, config: &McpServerConfi
 }
 
 fn read_mcp_configs(agent: &str, path: &Path) -> Result<Vec<(String, McpServerConfig)>, String> {
-    if agent == CODEX {
+    if matches!(agent, CODEX | GROK) {
         if !path.exists() {
             return Ok(vec![]);
         }
@@ -873,7 +896,7 @@ fn read_mcp_configs(agent: &str, path: &Path) -> Result<Vec<(String, McpServerCo
             .map_err(|error| format!("Failed to read MCP config: {error}"))?;
         let document = content
             .parse::<toml::Value>()
-            .map_err(|error| format!("Failed to parse Codex config: {error}"))?;
+            .map_err(|error| format!("Failed to parse {agent} config: {error}"))?;
         return Ok(document
             .get("mcp_servers")
             .and_then(toml::Value::as_table)
@@ -881,7 +904,7 @@ fn read_mcp_configs(agent: &str, path: &Path) -> Result<Vec<(String, McpServerCo
                 servers
                     .iter()
                     .filter_map(|(name, value)| {
-                        config_from_codex(value).map(|config| (name.clone(), config))
+                        config_from_toml(agent, value).map(|config| (name.clone(), config))
                     })
                     .collect()
             })
@@ -932,27 +955,27 @@ fn update_mcp_config(
     config: &McpServerConfig,
     delete: bool,
 ) -> Result<(), String> {
-    if agent == CODEX {
+    if matches!(agent, CODEX | GROK) {
         let mut document = if path.exists() {
             fs::read_to_string(path)
                 .map_err(|error| format!("Failed to read MCP config: {error}"))?
                 .parse::<toml::Value>()
-                .map_err(|error| format!("Failed to parse Codex config: {error}"))?
+                .map_err(|error| format!("Failed to parse {agent} config: {error}"))?
         } else {
             toml::Value::Table(toml::map::Map::new())
         };
         let root = document
             .as_table_mut()
-            .ok_or_else(|| "Codex config root must be a TOML table".to_string())?;
+            .ok_or_else(|| format!("{agent} config root must be a TOML table"))?;
         let servers = root
             .entry("mcp_servers".to_string())
             .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
             .as_table_mut()
-            .ok_or_else(|| "Codex mcp_servers must be a TOML table".to_string())?;
+            .ok_or_else(|| format!("{agent} mcp_servers must be a TOML table"))?;
         if delete {
             servers.remove(name);
         } else {
-            let updated = merge_codex_mcp_config(servers.get(name), config);
+            let updated = merge_toml_mcp_config(agent, servers.get(name), config);
             servers.insert(name.to_string(), updated);
         }
         if let Some(parent) = path.parent() {
@@ -962,7 +985,7 @@ fn update_mcp_config(
         return fs::write(
             path,
             toml::to_string_pretty(&document)
-                .map_err(|error| format!("Failed to serialize Codex config: {error}"))?,
+                .map_err(|error| format!("Failed to serialize {agent} config: {error}"))?,
         )
         .map_err(|error| format!("Failed to write MCP config: {error}"));
     }
@@ -1058,7 +1081,7 @@ fn validate_server_name(name: &str) -> Result<(), String> {
 
 fn transport_supported_by_agent(agent: &str, transport: &str) -> bool {
     match agent {
-        CODEX | OPENCODE => matches!(transport, "stdio" | "http"),
+        CODEX | OPENCODE | GROK => matches!(transport, "stdio" | "http"),
         ANTIGRAVITY => matches!(transport, "stdio" | "http"),
         CLAUDE | QODER => matches!(transport, "stdio" | "http" | "sse" | "ws"),
         _ => false,
@@ -1333,10 +1356,10 @@ pub fn test_mcp_server_blocking(
 #[cfg(test)]
 mod tests {
     use super::{
-        claude_servers_from_state, config_from_json, config_to_codex, config_to_json,
-        merge_codex_mcp_config, merge_json_mcp_config, parse_json_or_jsonc,
+        claude_servers_from_state, config_from_json, config_from_toml, config_to_json,
+        config_to_toml, merge_json_mcp_config, merge_toml_mcp_config, parse_json_or_jsonc,
         transport_supported_by_agent, update_claude_state_mcp, validate_scope, ANTIGRAVITY, CLAUDE,
-        CODEX, OPENCODE, QODER,
+        CODEX, GROK, OPENCODE, QODER,
     };
     use serde_json::json;
 
@@ -1427,15 +1450,35 @@ mod tests {
             url: Some("https://example.test/mcp".to_string()),
             ..super::empty_config()
         };
-        let value = config_to_codex(&config);
+        let value = config_to_toml(CODEX, &config);
         assert_eq!(value["url"].as_str(), Some("https://example.test/mcp"));
         assert!(value.get("type").is_none());
+    }
+
+    #[test]
+    fn writes_and_reads_grok_remote_servers_with_headers_in_toml() {
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("Authorization".to_string(), "Bearer token".to_string());
+        let config = super::McpServerConfig {
+            server_type: Some("http".to_string()),
+            url: Some("https://mcp.example.test/mcp".to_string()),
+            headers,
+            ..super::empty_config()
+        };
+        let value = config_to_toml(GROK, &config);
+        assert_eq!(value["url"].as_str(), Some("https://mcp.example.test/mcp"));
+        assert_eq!(value["headers"]["Authorization"].as_str(), Some("Bearer token"));
+        assert!(value.get("http_headers").is_none());
+        let parsed = config_from_toml(GROK, &value).unwrap();
+        assert_eq!(parsed.headers.get("Authorization").map(String::as_str), Some("Bearer token"));
     }
 
     #[test]
     fn exposes_only_supported_transports_per_agent() {
         assert!(transport_supported_by_agent(CODEX, "http"));
         assert!(!transport_supported_by_agent(CODEX, "sse"));
+        assert!(transport_supported_by_agent(GROK, "http"));
+        assert!(!transport_supported_by_agent(GROK, "sse"));
         assert!(transport_supported_by_agent(QODER, "ws"));
     }
 
@@ -1494,7 +1537,7 @@ mod tests {
         "#
         .parse()
         .unwrap();
-        let updated = merge_codex_mcp_config(Some(&current), &config);
+        let updated = merge_toml_mcp_config(CODEX, Some(&current), &config);
         assert_eq!(
             updated["url"].as_str(),
             Some("https://new.example.test/mcp")

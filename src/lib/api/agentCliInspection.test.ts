@@ -17,6 +17,7 @@ const detectedAgents = [
   "opencode",
   "qoder",
   "pi",
+  "grok",
 ].map((id) => ({
   id,
   name: id,

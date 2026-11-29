@@ -23,16 +23,18 @@ pub enum SkillAgent {
     Antigravity,
     Opencode,
     Pi,
+    Grok,
 }
 
 impl SkillAgent {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Claude,
         Self::Codex,
         Self::Qoder,
         Self::Antigravity,
         Self::Opencode,
         Self::Pi,
+        Self::Grok,
     ];
 
     fn key(self) -> &'static str {
@@ -43,6 +45,7 @@ impl SkillAgent {
             Self::Antigravity => "antigravity",
             Self::Opencode => "opencode",
             Self::Pi => "pi",
+            Self::Grok => "grok",
         }
     }
 
@@ -60,6 +63,7 @@ impl SkillAgent {
             (Self::Qoder, _) => vec![Self::Qoder],
             (Self::Antigravity, SkillScope::User) => vec![Self::Antigravity],
             (Self::Opencode, _) => vec![Self::Opencode],
+            (Self::Grok, _) => vec![Self::Grok],
         }
     }
 }
@@ -703,6 +707,7 @@ pub(crate) fn runtime_skill_roots(agent_id: &str) -> Result<Option<(PathBuf, Pat
         "antigravity" => SkillAgent::Antigravity,
         "opencode" => SkillAgent::Opencode,
         "pi" => SkillAgent::Pi,
+        "grok" => SkillAgent::Grok,
         _ => return Ok(None),
     };
     let roots = resolve_skill_roots(agent, SkillScope::User, None)?;
@@ -717,6 +722,7 @@ fn agent_workspace_directory(agent: SkillAgent) -> &'static str {
         SkillAgent::Antigravity => ".agents",
         SkillAgent::Opencode => ".opencode",
         SkillAgent::Pi => ".agents",
+        SkillAgent::Grok => ".grok",
     }
 }
 
@@ -731,6 +737,7 @@ fn agent_user_directory(agent: SkillAgent) -> Result<PathBuf, String> {
         SkillAgent::Opencode => {
             crate::agent_paths::user_path(crate::agent_paths::AgentPath::OpenCode)?
         }
+        SkillAgent::Grok => crate::agent_paths::user_path(crate::agent_paths::AgentPath::Grok)?,
     })
 }
 
@@ -973,6 +980,7 @@ mod tests {
             (SkillAgent::Antigravity, ".agents"),
             (SkillAgent::Opencode, ".opencode"),
             (SkillAgent::Pi, ".agents"),
+            (SkillAgent::Grok, ".grok"),
         ] {
             let roots = resolve_skill_roots(agent, SkillScope::Workspace, Some("project")).unwrap();
             assert_eq!(

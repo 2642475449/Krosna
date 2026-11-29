@@ -6,6 +6,7 @@ import {
   type AntigravitySessionLaunchOptions,
   type CodexSessionLaunchOptions,
   type ClaudeSessionLaunchOptions,
+  type GrokSessionLaunchOptions,
   type QoderSessionLaunchOptions,
   type SessionLaunchOptions,
 } from "@/types";
@@ -198,6 +199,31 @@ export const AGENT_DEFINITIONS: Record<AiAgentId, AgentDefinition> = {
       usageTelemetry: "partial",
     },
   },
+  grok: {
+    id: "grok",
+    displayName: "Grok Build",
+    command: "grok",
+    iconPath: "/agents/grok.svg",
+    brandColor: "#64748b",
+    installCommands: [
+      { shell: "PowerShell", command: "irm https://x.ai/cli/install.ps1 | iex" },
+    ],
+    terminal: {
+      forceStableCursor: true,
+    },
+    capabilities: {
+      interactiveTerminal: "full",
+      initialPrompt: "full",
+      headlessText: "full",
+      resume: "full",
+      permissionWaiting: "full",
+      statusEvents: "full",
+      skills: "full",
+      instructions: "partial",
+      mcpManagement: "full",
+      usageTelemetry: "unsupported",
+    },
+  },
 };
 
 export const AGENT_CAPABILITY_KEYS: AgentCapabilityKey[] = [
@@ -285,6 +311,12 @@ export function getDefaultAgentLaunchOptions(
       return {
         permissionMode: permissionDefaults.qoder?.permissionMode ?? "inherit",
       };
+    case "grok":
+      return {
+        alwaysApprove: permissionDefaults.grok?.alwaysApprove ?? false,
+        sandbox: permissionDefaults.grok?.sandbox ?? "inherit",
+        permissionMode: permissionDefaults.grok?.permissionMode ?? "inherit",
+      };
   }
 }
 
@@ -323,6 +355,16 @@ export function getPermissionDefaultsForLaunch(
       const options = launchOptions as QoderSessionLaunchOptions | undefined;
       return { qoder: { permissionMode: options?.permissionMode ?? "inherit" } };
     }
+    case "grok": {
+      const options = launchOptions as GrokSessionLaunchOptions | undefined;
+      return {
+        grok: {
+          alwaysApprove: options?.alwaysApprove ?? false,
+          sandbox: options?.sandbox ?? "inherit",
+          permissionMode: options?.permissionMode ?? "inherit",
+        },
+      };
+    }
     case "opencode":
     case "pi":
       return {};
@@ -331,6 +373,21 @@ export function getPermissionDefaultsForLaunch(
 
 export function getAgentDisplayName(agentId: AiAgentId): string {
   return AGENT_DEFINITIONS[agentId].displayName;
+}
+
+function appendGrokLaunchArgs(parts: string[], options?: GrokSessionLaunchOptions): void {
+  if (options?.permissionMode && options.permissionMode !== "inherit") {
+    if (options.permissionMode === "bypassPermissions") {
+      parts.push("--always-approve");
+    } else {
+      parts.push(`--permission-mode ${options.permissionMode}`);
+    }
+  } else if (options?.alwaysApprove) {
+    parts.push("--always-approve");
+  }
+  if (options?.sandbox && options.sandbox !== "inherit") {
+    parts.push(`--sandbox ${options.sandbox}`);
+  }
 }
 
 export function getAgentCommandPreview(agentId: AiAgentId, launchOptions?: SessionLaunchOptions): string {
@@ -355,11 +412,13 @@ export function getAgentCommandPreview(agentId: AiAgentId, launchOptions?: Sessi
   } else if (agentId === "qoder") {
     const options = launchOptions as QoderSessionLaunchOptions | undefined;
     if (options?.permissionMode && options.permissionMode !== "inherit") parts.push(`--permission-mode ${options.permissionMode}`);
+  } else if (agentId === "grok") {
+    appendGrokLaunchArgs(parts, launchOptions as GrokSessionLaunchOptions | undefined);
   }
   return parts.join(" ");
 }
 
-const PERMISSION_AGENTS: AiAgentId[] = ["claude", "codex", "antigravity", "qoder"];
+const PERMISSION_AGENTS: AiAgentId[] = ["claude", "codex", "antigravity", "qoder", "grok"];
 
 export function isAgentYoloEnabled(agentId: AiAgentId, defaults: AgentPermissionDefaults): boolean {
   switch (agentId) {
@@ -367,6 +426,7 @@ export function isAgentYoloEnabled(agentId: AiAgentId, defaults: AgentPermission
     case "codex": return Boolean(defaults.codex?.yolo);
     case "antigravity": return Boolean(defaults.antigravity?.dangerouslySkipPermissions);
     case "qoder": return defaults.qoder?.permissionMode === "bypass_permissions";
+    case "grok": return Boolean(defaults.grok?.alwaysApprove) || defaults.grok?.permissionMode === "bypassPermissions";
     default: return false;
   }
 }
@@ -386,6 +446,15 @@ export function applyGlobalPermissionPreset(defaults: AgentPermissionDefaults, p
     codex: { approvalMode: "on-request", sandboxMode: "workspace-write", ...defaults.codex, yolo },
     antigravity: { sandbox: false, mode: "inherit", ...defaults.antigravity, dangerouslySkipPermissions: yolo },
     qoder: { permissionMode: yolo ? "bypass_permissions" : defaults.qoder?.permissionMode === "bypass_permissions" ? "inherit" : defaults.qoder?.permissionMode ?? "inherit" },
+    grok: {
+      sandbox: defaults.grok?.sandbox ?? "inherit",
+      alwaysApprove: yolo,
+      permissionMode: yolo
+        ? "inherit"
+        : defaults.grok?.permissionMode === "bypassPermissions"
+          ? "inherit"
+          : defaults.grok?.permissionMode ?? "inherit",
+    },
   };
 }
 
@@ -534,6 +603,21 @@ export function getAgentStartupCommand(
       const prompt = initialPrompt?.trim();
       return prompt
         ? withPowerShellInitialPrompt(`${parts.join(" ")} --`)
+        : parts.join(" ");
+    }
+    case "grok": {
+      const parts = [AGENT_DEFINITIONS.grok.command];
+      appendGrokLaunchArgs(parts, launchOptions as GrokSessionLaunchOptions | undefined);
+      if (agentSessionId) {
+        parts.push(`--resume ${quoteShellArg(agentSessionId)}`);
+        return parts.join(" ");
+      }
+      if (resumeSession) {
+        parts.push("--continue");
+      }
+      const prompt = initialPrompt?.trim();
+      return prompt
+        ? withPowerShellInitialPrompt(parts.join(" "))
         : parts.join(" ");
     }
     case "claude":

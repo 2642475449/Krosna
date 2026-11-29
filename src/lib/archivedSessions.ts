@@ -16,6 +16,7 @@ const SUPPORTED_AGENT_IDS = new Set<AgentId>([
   "opencode",
   "qoder",
   "pi",
+  "grok",
   "powershell",
   "cmd",
 ]);

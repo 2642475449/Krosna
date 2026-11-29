@@ -12,11 +12,11 @@ beforeEach(() => {
 it("caches successful checks and allows explicit refresh", async () => {
   vi.mocked(checkAgentLatestVersion).mockResolvedValue("1.2.3");
   await useAgentVersionsStore.getState().setVersionChecks();
-  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(6);
+  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(7);
   await useAgentVersionsStore.getState().setVersionChecks();
-  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(6);
+  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(7);
   await useAgentVersionsStore.getState().setVersionChecks(true);
-  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(12);
+  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(14);
 });
 
 it("isolates failures and retries failed agents without discarding successful checks", async () => {
@@ -29,7 +29,7 @@ it("isolates failures and retries failed agents without discarding successful ch
   expect(useAgentVersionsStore.getState().versions.claude?.latest).toBe("1.2.3");
   vi.mocked(checkAgentLatestVersion).mockResolvedValue("1.2.4");
   await useAgentVersionsStore.getState().setVersionChecks();
-  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(7);
+  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(8);
   expect(useAgentVersionsStore.getState().versions.codex?.latest).toBe("1.2.4");
 });
 
@@ -39,8 +39,9 @@ it("deduplicates checks while requests are pending", async () => {
   vi.mocked(checkAgentLatestVersion).mockReturnValue(pending);
   const first = useAgentVersionsStore.getState().setVersionChecks();
   await useAgentVersionsStore.getState().setVersionChecks(true);
-  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(6);
+  expect(checkAgentLatestVersion).toHaveBeenCalledTimes(7);
   finish("1.2.3");
   await first;
   expect(useAgentVersionsStore.getState().versions.pi?.status).toBe("success");
+  expect(useAgentVersionsStore.getState().versions.grok?.status).toBe("success");
 });

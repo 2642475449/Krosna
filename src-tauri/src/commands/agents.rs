@@ -31,7 +31,7 @@ pub(crate) struct AgentDefinition {
 
 const DEFAULT_VERSION_ARGS: &[&str] = &["--version"];
 
-pub(crate) const AGENT_DEFINITIONS: [AgentDefinition; 6] = [
+pub(crate) const AGENT_DEFINITIONS: [AgentDefinition; 7] = [
     AgentDefinition {
         id: "claude",
         name: "Claude Code",
@@ -66,6 +66,12 @@ pub(crate) const AGENT_DEFINITIONS: [AgentDefinition; 6] = [
         id: "pi",
         name: "Pi",
         command: "pi",
+        version_args: DEFAULT_VERSION_ARGS,
+    },
+    AgentDefinition {
+        id: "grok",
+        name: "Grok Build",
+        command: "grok",
         version_args: DEFAULT_VERSION_ARGS,
     },
 ];
@@ -139,9 +145,15 @@ pub(crate) fn find_executable(command: &str) -> Option<String> {
         let mut directories: Vec<_> = std::env::var_os("PATH")
             .map(|path| std::env::split_paths(&path).collect())
             .unwrap_or_default();
-        // 桌面进程可能继承安装 CLI 之前的 PATH；补查 npm 的用户安装目录。
+        // 桌面进程可能继承安装 CLI 之前的 PATH；补查 npm 与 Grok Build 的用户安装目录。
         if let Some(app_data) = std::env::var_os("APPDATA") {
             directories.push(std::path::PathBuf::from(app_data).join("npm"));
+        }
+        if let Some(grok_bin_dir) = std::env::var_os("GROK_BIN_DIR").filter(|value| !value.is_empty()) {
+            directories.push(std::path::PathBuf::from(grok_bin_dir));
+        }
+        if let Ok(grok_home) = crate::agent_paths::user_path(crate::agent_paths::AgentPath::Grok) {
+            directories.push(grok_home.join("bin"));
         }
         return find_windows_executable(command, &directories);
     }

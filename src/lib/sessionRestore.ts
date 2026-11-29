@@ -22,7 +22,7 @@ export function buildSessionRestorePlan(session: Session): SessionRestorePlan {
     return { kind: "start-empty", agentSessionId: null, resume: false };
   }
   if (session.ephemeral ||
-    !["claude", "codex", "pi", "antigravity", "qoder", "opencode"].includes(agentId)) {
+    !["claude", "codex", "pi", "antigravity", "qoder", "opencode", "grok"].includes(agentId)) {
     return { kind: "unavailable", reason: "unsupported-session" };
   }
 

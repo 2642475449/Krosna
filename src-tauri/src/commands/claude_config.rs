@@ -290,6 +290,7 @@ fn normalize_hook_agent(agent: &str) -> Result<&'static str, String> {
         "antigravity" => Ok("antigravity"),
         "opencode" => Ok("opencode"),
         "pi" => Ok("pi"),
+        "grok" => Ok("grok"),
         _ => Err("该智能体不支持 Hook 设置".to_string()),
     }
 }
@@ -368,6 +369,19 @@ fn get_agent_scope_config_path(
                 .join(".opencode")
                 .join("plugins")
                 .join("krosna-status.js"))
+        }
+        ("grok", "user") => Ok(
+            crate::agent_paths::user_path(crate::agent_paths::AgentPath::Grok)?
+                .join("hooks")
+                .join("krosna-agent-status.json"),
+        ),
+        ("grok", "workspace") => {
+            let project_path =
+                project_path.ok_or("当前未打开项目，无法读取项目级 Grok Build Hook 配置")?;
+            Ok(normalize_input_path(project_path)
+                .join(".grok")
+                .join("hooks")
+                .join("krosna-agent-status.json"))
         }
         _ => Err("无效的 Hook 来源".to_string()),
     }

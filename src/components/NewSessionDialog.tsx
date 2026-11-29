@@ -91,7 +91,7 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
   useDefaultInstalledAgentSelection({ enabled: open && !detecting, installedAgents: agents, selectedAgentId: agentId, onSelectedAgentChange: setAgentId, emptyValue: null });
   const selected = agents.find(a => a.id === agentId);
   const base = selected ? getDefaultAgentLaunchOptions(selected.id, defaults) : undefined;
-  const taskKey = agentId === "qoder" ? "permissionMode" : agentId === "antigravity" ? "mode" : "effort";
+  const taskKey = agentId === "qoder" || agentId === "grok" ? "permissionMode" : agentId === "antigravity" ? "mode" : "effort";
   const taskValue = agentId ? overrides[agentId] ?? "inherit" : "inherit";
   const launchOptions = base && taskValue !== "inherit" ? { ...base, [taskKey]: taskValue } as SessionLaunchOptions : base;
   const command = selected ? getAgentCommandPreview(selected.id, launchOptions) : "";
@@ -118,7 +118,13 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
   const move = (step: number) => { if (!agents.length || creating) return; const index = Math.max(0, agents.findIndex(a => a.id === agentId)); const next = (index + step + agents.length) % agents.length; setAgentId(agents[next].id); };
   const choices = agentId && agentId in TASK_CHOICES ? TASK_CHOICES[agentId as keyof typeof TASK_CHOICES] : null;
   const defaultTask = base ? (base as unknown as Record<string, string>)[taskKey] : "inherit";
-  const defaultLabel = agentId === "claude" && defaultTask === "inherit" ? t(`statusBar.effort.${effortInfo?.effectiveLevel ?? "auto"}`) : agentId ? choiceLabel(agentId, defaultTask) : "";
+  const defaultLabel = agentId === "claude" && defaultTask === "inherit"
+    ? t(`statusBar.effort.${effortInfo?.effectiveLevel ?? "auto"}`)
+    : agentId === "grok" && defaultTask === "inherit" && Boolean((base as { alwaysApprove?: boolean } | undefined)?.alwaysApprove)
+      ? choiceLabel("grok", "bypassPermissions")
+      : agentId
+        ? choiceLabel(agentId, defaultTask)
+        : "";
   const [lastTask, setLastTask] = useState<{ agentId: AiAgentId; choices: readonly string[]; taskKey: string; defaultLabel: string } | null>(null);
   useEffect(() => {
     if (!open) {
@@ -226,7 +232,7 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
       </div>
       <div className="app-accordion" data-open={taskOpen ? "true" : "false"} aria-hidden={!taskOpen}>
         <div className="app-accordion__inner">
-          {displayTask && <div className="app-launcher-task"><div className="mb-2 flex justify-between gap-2 text-xs text-[var(--cs-text-secondary)]"><span>{t(displayTask.agentId === "qoder" ? "newSession.qoderPermissionMode" : displayTask.agentId === "antigravity" ? "newSession.antigravityMode" : "newSession.effort")}</span><span>{t("newSession.defaultValue", { value: displayTask.defaultLabel })}</span></div><div className="app-launcher-pills">{displayTask.choices.filter(value => value !== "dont_ask").map(value => <button type="button" key={value} disabled={creating || !taskOpen} aria-pressed={(overrides[displayTask.agentId] ?? "inherit") === value} onClick={() => setOverrides(current => ({ ...current, [displayTask.agentId]: value }))}>{choiceLabel(displayTask.agentId, value)}</button>)}</div></div>}
+          {displayTask && <div className="app-launcher-task"><div className="mb-2 flex justify-between gap-2 text-xs text-[var(--cs-text-secondary)]"><span>{t(displayTask.agentId === "qoder" ? "newSession.qoderPermissionMode" : displayTask.agentId === "grok" ? "newSession.grokPermissionMode" : displayTask.agentId === "antigravity" ? "newSession.antigravityMode" : "newSession.effort")}</span><span>{t("newSession.defaultValue", { value: displayTask.defaultLabel })}</span></div><div className="app-launcher-pills">{displayTask.choices.filter(value => value !== "dont_ask" && value !== "dontAsk").map(value => <button type="button" key={value} disabled={creating || !taskOpen} aria-pressed={(overrides[displayTask.agentId] ?? "inherit") === value} onClick={() => setOverrides(current => ({ ...current, [displayTask.agentId]: value }))}>{choiceLabel(displayTask.agentId, value)}</button>)}</div></div>}
         </div>
       </div>
       <div className="app-launcher-footer">

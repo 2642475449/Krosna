@@ -967,8 +967,6 @@
     "gitInitSuccess": "Git 仓库初始化成功",
     "gitInitFailed": "Git 仓库初始化失败",
     "gitBranch": "分支",
-    "gitAhead": "领先 {{count}} 个提交",
-    "gitBehind": "落后 {{count}} 个提交",
     "gitDetached": "HEAD 游离",
     "gitStage": "暂存",
     "gitUnstage": "取消暂存",
@@ -1376,8 +1374,22 @@
       "dont_ask": "不显示授权提示；原本需要询问的操作会被拒绝。",
       "bypass_permissions": "跳过大部分授权提示，但 Qoder 的安全检查仍可能拒绝操作。"
     },
+    "grokAlwaysApprove": "始终自动审批 (--always-approve)",
+    "grokSandboxMode": "沙箱配置 (--sandbox)",
+    "grokSandboxInherit": "沿用 Grok 默认",
+    "grokSandboxWorkspace": "工作区 (workspace)",
+    "grokSandboxStrict": "严格 (strict)",
+    "grokSandboxOff": "关闭 (off)",
+    "grokPermissionMode": "Grok Build 权限模式",
+    "grokPermissionModeInherit": "沿用 Grok 配置",
+    "grokPermissionModeDefault": "默认询问",
+    "grokPermissionModeAcceptEdits": "自动接受编辑",
+    "grokPermissionModePlan": "规划模式",
+    "grokPermissionModeAuto": "智能自动审批",
+    "grokPermissionModeDontAsk": "不询问，改为拒绝",
+    "grokPermissionModeBypass": "始终自动审批",
     "detecting": "正在检测已安装的智能体…",
-    "noAgents": "未检测到可用的智能体，请先安装 Claude Code、Codex、Antigravity CLI、OpenCode 或 Qoder CLI。",
+    "noAgents": "未检测到可用的智能体，请先安装 Claude Code、Codex、Antigravity CLI、OpenCode、Qoder CLI、Pi 或 Grok Build。",
     "detectionFailed": "智能体检测失败，请稍后重试。",
     "create": "创建会话",
     "createFailed": "创建会话失败",
@@ -1702,6 +1714,7 @@
         "pathLabel": "路径",
         "quotaLabel": "额度",
         "codexYoloNote": "Yolo 已启用，审批和沙箱设置暂不参与命令。",
+        "grokAlwaysApproveNote": "已启用 --always-approve，权限模式设置暂不参与默认启动命令；单次会话仍可在新建弹窗覆写。",
         "cliOnlyNote": "此智能体暂不提供启动配置，使用 CLI 默认行为。",
         "showCommands": "查看启动与安装命令",
         "hideCommands": "收起命令",
@@ -2444,7 +2457,7 @@
       "userDirUnavailable": "未找到用户技能目录",
       "openEnabledDir": "打开已启用目录",
       "openDisabledDir": "打开已停用目录",
-      "headerDesc": "统一管理 Claude Code、Codex、Antigravity CLI、OpenCode 与 Qoder CLI 的项目和全局 Skills。",
+      "headerDesc": "统一管理受支持智能体的项目和全局 Skills。",
       "newSkill": "新建技能",
       "searchPlaceholder": "搜索技能名称、描述、目录名",
       "skillSource": "技能来源",
@@ -2476,7 +2489,8 @@
         "antigravity": "Antigravity CLI",
         "opencode": "OpenCode",
         "qoder": "Qoder CLI",
-        "pi": "Pi"
+        "pi": "Pi",
+        "grok": "Grok Build"
       }
     },
     "commands": {
@@ -2714,14 +2728,16 @@
         "codex": "Codex",
         "antigravity": "Antigravity CLI",
         "opencode": "OpenCode",
-        "qoder": "Qoder CLI"
+        "qoder": "Qoder CLI",
+        "grok": "Grok Build"
       },
       "agentCapability": {
         "claude": "Claude Code 支持 settings.json 原生生命周期 Hooks，包括提示词、工具、权限、通知和停止事件。",
         "codex": "Codex 支持通过 hooks.json 或 config.toml 层配置生命周期 Hooks。Krosna 会把状态 Hook 安装到用户 hooks.json。",
         "antigravity": "Antigravity CLI 在 hooks.json 中使用原生顶层 Hook 组。Krosna 将 PreInvocation 和 Stop 映射为运行、完成与错误状态；当前 API 没有独立的权限等待事件。",
         "opencode": "OpenCode 使用插件事件 Hook，而不是 JSON Hook 条目。Krosna 会管理 OpenCode 插件目录中的状态插件。",
-        "qoder": "Qoder CLI 使用 settings.json 中的原生生命周期 Hooks。Krosna 会把提示词、工具、权限与交互请求、停止及失败事件映射为统一会话状态。"
+        "qoder": "Qoder CLI 使用 settings.json 中的原生生命周期 Hooks。Krosna 会把提示词、工具、权限与交互请求、停止及失败事件映射为统一会话状态。",
+        "grok": "Grok Build 支持 ~/.grok/hooks/*.json 原生生命周期 Hooks。Krosna 会维护独立的状态 Hook 文件，将提示词、工具、权限与停止事件映射为统一会话状态。"
       },
       "searchPlaceholder": "搜索 Hook 名称、事件、命令、配置路径",
       "openConfigFailed": "打开 Hook 配置文件失败",
@@ -2893,7 +2909,7 @@
       "onboardingGuide": "新手指引",
       "onboardingGuideDesc": "重新打开首次安装配置向导，快速调整外观、智能体与偏好",
       "openOnboardingGuide": "重新打开",
-      "description": "Krosna 是为本地 AI 编程智能体打造的统一工作台。它将 Claude Code、Codex、Antigravity CLI、OpenCode 与 Qoder CLI 放进同一条工作流：从项目与会话，到嵌入式终端、Skills、Hooks 和 MCP，你可以保持上下文、切换协作者，并持续推进复杂任务。"
+      "description": "Krosna 是为本地 AI 编程智能体打造的统一工作台。你可以在同一处管理项目、会话、嵌入式终端、Skills、Hooks 和 MCP，在切换智能体时保留上下文，持续推进复杂任务。"
     },
     "quickMenu": {
       "reportIssue": "报告问题",

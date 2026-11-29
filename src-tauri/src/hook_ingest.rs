@@ -754,7 +754,7 @@ fn claim_task_completion(
 }
 
 fn supports_correlated_permissions(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "opencode" | "qoder")
+    matches!(agent, "claude" | "codex" | "opencode" | "qoder" | "grok")
 }
 
 fn reduce_provider_permission_state(
@@ -769,6 +769,7 @@ fn reduce_provider_permission_state(
         "codex" => reduce_codex_permission_state(guard, event, correlation, state),
         "opencode" => reduce_opencode_permission_state(guard, event, correlation, state),
         "qoder" => reduce_qoder_permission_state(guard, event, correlation, state),
+        "grok" => reduce_qoder_permission_state(guard, event, correlation, state),
         _ => true,
     }
 }
@@ -1213,6 +1214,7 @@ fn normalize_agent(agent: Option<&str>) -> Option<String> {
         "antigravity" => Some("antigravity"),
         "opencode" => Some("opencode"),
         "pi" => Some("pi"),
+        "grok" => Some("grok"),
         _ => None,
     }
     .map(str::to_string)
@@ -1225,6 +1227,7 @@ fn agent_label(agent: &str) -> &'static str {
         "antigravity" => "Antigravity CLI",
         "opencode" => "OpenCode",
         "pi" => "Pi",
+        "grok" => "Grok Build",
         _ => "Claude Code",
     }
 }
@@ -1234,7 +1237,7 @@ fn normalize_provider_session_id(value: Option<&str>) -> Option<String> {
     if (8..=128).contains(&value.len())
         && value
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+            .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
     {
         Some(value.to_string())
     } else {

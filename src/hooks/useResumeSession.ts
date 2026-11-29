@@ -87,7 +87,7 @@ export function useResumeSession() {
         agentSessionId ??= sessionId;
       }
       if (options.restart && session.hasPromptHistory && !agentSessionId &&
-        (session.agentId === "antigravity" || session.agentId === "qoder" || session.agentId === "opencode")) {
+        (session.agentId === "antigravity" || session.agentId === "qoder" || session.agentId === "opencode" || session.agentId === "grok")) {
         // --continue 可能命中同一项目的另一段对话，重启不能用它猜测身份。
         throw new SessionRestoreError();
       }
@@ -99,7 +99,13 @@ export function useResumeSession() {
           }
         : session.agentId === "qoder"
           ? { permissionMode: session.qoderPermissionMode ?? "inherit" }
-          : undefined);
+          : session.agentId === "grok"
+            ? {
+                alwaysApprove: session.grokAlwaysApprove ?? false,
+                sandbox: session.grokSandbox ?? "inherit",
+                permissionMode: session.grokPermissionMode ?? "inherit",
+              }
+            : undefined);
       const claudeOptions = session.agentId === "claude" || !session.agentId
         ? session.launchConfigSnapshot as ClaudeSessionLaunchOptions | undefined : undefined;
 

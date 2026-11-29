@@ -84,7 +84,7 @@ export function getAgentQuotaPresentation(
   if (!agent.installed) {
     return { rings: [], summaryText: t("settings.agents.quota.installFirst") };
   }
-  if (agent.id === "opencode" || agent.id === "pi") {
+  if (agent.id === "opencode" || agent.id === "pi" || agent.id === "grok") {
     return { rings: [], summaryText: t("settings.agents.quota.unsupported") };
   }
   if (loading && !quota) {

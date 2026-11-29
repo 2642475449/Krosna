@@ -9,7 +9,15 @@ const NAME: &str = "krosna-runtime";
 const OWNER: &str = "com.krosna.desktop/runtime-skill";
 const MANIFEST: &str = ".krosna-managed.json";
 const CONTENT: &str = include_str!("../skills/krosna-runtime/SKILL.md");
-const AGENTS: [&str; 6] = ["codex", "claude", "qoder", "antigravity", "opencode", "pi"];
+const AGENTS: [&str; 7] = [
+    "codex",
+    "claude",
+    "qoder",
+    "antigravity",
+    "opencode",
+    "pi",
+    "grok",
+];
 static INSTALL_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 #[derive(Deserialize, Serialize)]

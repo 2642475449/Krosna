@@ -29,12 +29,24 @@ const QODER_HOOK_EVENTS: [&str; 11] = [
     "Stop",
     "StopFailure",
 ];
+const GROK_HOOK_FILE_NAME: &str = "krosna-agent-status.json";
+const GROK_HOOK_EVENTS: [&str; 9] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PermissionDenied",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+    "StopFailure",
+];
 static INSTALL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub(crate) fn supports_agent_status_hook(agent_id: &str) -> bool {
     matches!(
         agent_id,
-        "claude" | "codex" | "qoder" | "antigravity" | "opencode" | "pi"
+        "claude" | "codex" | "qoder" | "antigravity" | "opencode" | "pi" | "grok"
     )
 }
 
@@ -104,6 +116,7 @@ pub fn ensure_agent_status_hook_blocking(agent_id: String) -> Result<AgentHookSt
         "antigravity" => install_antigravity_hook(),
         "opencode" => install_opencode_plugin(),
         "pi" => install_pi_extension(),
+        "grok" => install_grok_hook(),
         _ => Ok(AgentHookStatus {
             codex_activation: None,
             agent: agent_id,
@@ -180,6 +193,27 @@ fn install_qoder_hook() -> Result<AgentHookStatus, String> {
         config_path: config_path.to_string_lossy().into_owned(),
         detail: Some(
             "Qoder CLI status is connected through its native lifecycle, permission, elicitation, stop, and failure hooks."
+                .into(),
+        ),
+    })
+}
+
+fn install_grok_hook() -> Result<AgentHookStatus, String> {
+    let config_path = crate::agent_paths::user_path(crate::agent_paths::AgentPath::Grok)?
+        .join("hooks")
+        .join(GROK_HOOK_FILE_NAME);
+    let script_path = write_managed_script()?;
+    let command = node_command(&script_path, "grok", None);
+    let mut config = read_json_object(&config_path)?;
+    install_json_hooks(&mut config, &GROK_HOOK_EVENTS, &command, 10, "")?;
+    write_json(&config_path, &config)?;
+    Ok(AgentHookStatus {
+        codex_activation: None,
+        agent: "grok".into(),
+        configured: true,
+        config_path: config_path.to_string_lossy().into_owned(),
+        detail: Some(
+            "Grok Build status is connected through its native ~/.grok/hooks lifecycle, permission, and stop hooks."
                 .into(),
         ),
     })
@@ -730,6 +764,7 @@ const maps = {
   claude: { userpromptsubmit: 'running', pretooluse: 'running', posttooluse: 'running', permissionrequest: 'waiting', stop: 'completed' },
   codex: { userpromptsubmit: 'running', pretooluse: 'running', posttooluse: 'running', permissionrequest: 'waiting', stop: 'completed' },
   qoder: { sessionstart: 'waiting', userpromptsubmit: 'running', pretooluse: 'running', permissionrequest: 'waiting', permissiondenied: 'running', posttooluse: 'running', posttoolusefailure: 'running', elicitation: 'waiting', elicitationresult: 'running', stop: 'completed', stopfailure: 'error' },
+  grok: { sessionstart: 'waiting', userpromptsubmit: 'running', pretooluse: 'running', permissionrequest: 'waiting', permissiondenied: 'running', posttooluse: 'running', posttoolusefailure: 'running', stop: 'completed', stopfailure: 'error' },
   antigravity: { preinvocation: 'running', stop: 'completed' },
 };
 const eventTypes = {
@@ -793,7 +828,7 @@ const correlationPayload = hasToolContext ? {
 } : {};
 const createdAt = Date.now();
 const rawProviderSessionId = firstString(input.session_id, input.sessionId, input.conversationId);
-const providerSessionId = /^[a-zA-Z0-9-]{8,128}$/.test(rawProviderSessionId)
+const providerSessionId = /^[a-zA-Z0-9_-]{8,128}$/.test(rawProviderSessionId)
   ? rawProviderSessionId
   : undefined;
 const payload = JSON.stringify({

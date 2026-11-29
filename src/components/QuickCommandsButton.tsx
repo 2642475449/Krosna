@@ -15,7 +15,7 @@ import { useAppStore } from "@/store";
 import { launchRunner } from "@/store/slices/bottomRunnerRuntime";
 import { refreshQuickCommandUsage, useQuickCommandUsageStore } from "@/store/slices/quickCommandUsage";
 import { useProjectQuickCommandsStore, persistQuickCommand, deletePersistedQuickCommand } from "@/store/slices/projectQuickCommands";
-import type { AgentCliInfo, AntigravitySessionLaunchOptions, ClaudeSessionLaunchOptions, QoderSessionLaunchOptions, TerminalQuickCommand } from "@/types";
+import type { AgentCliInfo, AntigravitySessionLaunchOptions, ClaudeSessionLaunchOptions, GrokSessionLaunchOptions, QoderSessionLaunchOptions, TerminalQuickCommand } from "@/types";
 import {
   isQuickCommandComplete,
   flattenQuickCommand,
@@ -140,6 +140,9 @@ export function QuickCommandsButton() {
       const qoderOptions = selectedAgent?.id === "qoder"
         ? (launchOptions as QoderSessionLaunchOptions | undefined)
         : undefined;
+      const grokOptions = selectedAgent?.id === "grok"
+        ? (launchOptions as GrokSessionLaunchOptions | undefined)
+        : undefined;
       const claudeSkipPermissions = claudeOptions?.skipPermissions ?? false;
 
       addSession({
@@ -161,6 +164,9 @@ export function QuickCommandsButton() {
         antigravitySandbox: selectedAgent?.id === "antigravity" ? antigravityOptions?.sandbox ?? false : null,
         antigravityMode: selectedAgent?.id === "antigravity" ? antigravityOptions?.mode ?? "inherit" : null,
         qoderPermissionMode: selectedAgent?.id === "qoder" ? qoderOptions?.permissionMode ?? "inherit" : null,
+        grokAlwaysApprove: selectedAgent?.id === "grok" ? grokOptions?.alwaysApprove ?? false : null,
+        grokSandbox: selectedAgent?.id === "grok" ? grokOptions?.sandbox ?? "inherit" : null,
+        grokPermissionMode: selectedAgent?.id === "grok" ? grokOptions?.permissionMode ?? "inherit" : null,
       });
       openTab(sessionId);
 

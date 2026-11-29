@@ -63,6 +63,7 @@ import type {
   AgentId,
   AntigravitySessionLaunchOptions,
   ClaudeSessionLaunchOptions,
+  GrokSessionLaunchOptions,
   NewSessionLaunchRequest,
   QoderSessionLaunchOptions,
   Session,
@@ -146,6 +147,9 @@ function sideQuestionLaunchOptions(agentId: AiAgentId): SessionLaunchOptions | u
   }
   if (agentId === "qoder") {
     return { permissionMode: "dont_ask" };
+  }
+  if (agentId === "grok") {
+    return { alwaysApprove: false, sandbox: "read-only", permissionMode: "dontAsk" };
   }
   return undefined;
 }
@@ -670,6 +674,9 @@ function AppLayout() {
       const qoderOptions = agent.id === "qoder"
         ? (effectiveLaunchOptions as QoderSessionLaunchOptions | undefined)
         : undefined;
+      const grokOptions = agent.id === "grok"
+        ? (effectiveLaunchOptions as GrokSessionLaunchOptions | undefined)
+        : undefined;
       const providerInitialPrompt = prepareAgentInitialPrompt(agent.id, initialPrompt);
 
       if (STATUS_AGENT_IDS.includes(agent.id)) {
@@ -712,6 +719,12 @@ function AppLayout() {
           agent.id === "antigravity" ? antigravityOptions?.mode ?? "inherit" : null,
         qoderPermissionMode:
           agent.id === "qoder" ? qoderOptions?.permissionMode ?? "inherit" : null,
+        grokAlwaysApprove:
+          agent.id === "grok" ? grokOptions?.alwaysApprove ?? false : null,
+        grokSandbox:
+          agent.id === "grok" ? grokOptions?.sandbox ?? "inherit" : null,
+        grokPermissionMode:
+          agent.id === "grok" ? grokOptions?.permissionMode ?? "inherit" : null,
       }, { openInWorkspace: presentation === "workspace" });
 
       try {

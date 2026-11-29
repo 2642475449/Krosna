@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowUpOutlined,
   CheckOutlined,
   CloseOutlined,
   CodeOutlined,
+  DownloadOutlined,
   ReloadOutlined,
   SettingOutlined,
 } from "@ant-design/icons";
@@ -54,7 +55,7 @@ type Quotas = {
 };
 
 const EMPTY_QUOTAS: Quotas = { claude: null, codex: null, antigravity: null, qoder: null };
-const CONFIGURABLE_AGENTS: readonly AiAgentId[] = ["claude", "codex", "antigravity", "qoder"];
+const CONFIGURABLE_AGENTS: readonly AiAgentId[] = ["claude", "codex", "antigravity", "qoder", "grok"];
 const QUOTA_REFRESH_INTERVAL_MS = 3 * 60 * 1000;
 const QUOTA_RESUME_MAX_AGE_MS = 60 * 1000;
 
@@ -491,7 +492,8 @@ export function AgentsPage() {
                         aria-controls={`app-agent-popover-${agent.id}`}
                         onClick={(event) => togglePopover(agent.id, event.currentTarget)}
                       >
-                        {t("settings.agents.actions.install")}
+                        <DownloadOutlined />
+                        <span>{t("settings.agents.actions.install")}</span>
                       </button>
                     ) : (
                       <button
@@ -731,6 +733,7 @@ export function AgentsPage() {
 
 function PopoverLaunchConfig({ agentId }: { agentId: AiAgentId }) {
   const { t } = useTranslation();
+  const configId = useId();
   const choiceLabel = useLaunchChoiceLabel();
   const defaults = useAppStore((state) => state.agentPermissionDefaults);
   const save = useAppStore((state) => state.setAgentPermissionDefaults);
@@ -749,16 +752,18 @@ function PopoverLaunchConfig({ agentId }: { agentId: AiAgentId }) {
     return (
       <div className="app-agent-launch-config">
         <label className="app-agent-launch-row">
-          <span>{t("newSession.skipPermissions")}</span>
+          <span id={`${configId}-skip-permissions-label`}>{t("newSession.skipPermissions")}</span>
           <Switch
+            aria-labelledby={`${configId}-skip-permissions-label`}
             size="small"
             checked={claudeOptions.skipPermissions}
             onChange={(value) => update({ skipPermissions: value })}
           />
         </label>
         <label className="app-agent-launch-row">
-          <span>{t("newSession.effort")}</span>
+          <span id={`${configId}-effort-label`}>{t("newSession.effort")}</span>
           <Select
+            aria-labelledby={`${configId}-effort-label`}
             size="small"
             value={claudeOptions.effort ?? "inherit"}
             options={TASK_CHOICES.claude.map((value) => ({ value, label: choiceLabel("claude", value) }))}
@@ -779,16 +784,20 @@ function PopoverLaunchConfig({ agentId }: { agentId: AiAgentId }) {
     return (
       <div className="app-agent-launch-config">
         <label className="app-agent-launch-row">
-          <span>{t("newSession.codexYolo")}</span>
+          <span id={`${configId}-yolo-label`}>{t("newSession.codexYolo")}</span>
           <Switch
+            aria-labelledby={`${configId}-yolo-label`}
+            aria-describedby={codexOptions.yolo ? `${configId}-yolo-note` : undefined}
             size="small"
             checked={codexOptions.yolo}
             onChange={(value) => update({ yolo: value })}
           />
         </label>
         <label className="app-agent-launch-row">
-          <span>{t("newSession.approvalMode")}</span>
+          <span id={`${configId}-approval-mode-label`}>{t("newSession.approvalMode")}</span>
           <Select
+            aria-labelledby={`${configId}-approval-mode-label`}
+            aria-describedby={codexOptions.yolo ? `${configId}-yolo-note` : undefined}
             size="small"
             disabled={codexOptions.yolo}
             value={codexOptions.approvalMode ?? "on-request"}
@@ -800,8 +809,10 @@ function PopoverLaunchConfig({ agentId }: { agentId: AiAgentId }) {
           />
         </label>
         <label className="app-agent-launch-row">
-          <span>{t("newSession.sandboxMode")}</span>
+          <span id={`${configId}-sandbox-mode-label`}>{t("newSession.sandboxMode")}</span>
           <Select
+            aria-labelledby={`${configId}-sandbox-mode-label`}
+            aria-describedby={codexOptions.yolo ? `${configId}-yolo-note` : undefined}
             size="small"
             disabled={codexOptions.yolo}
             value={codexOptions.sandboxMode ?? "workspace-write"}
@@ -813,11 +824,14 @@ function PopoverLaunchConfig({ agentId }: { agentId: AiAgentId }) {
           />
         </label>
         {codexOptions.yolo && (
-          <p className="app-agent-muted-note">{t("settings.agents.popover.codexYoloNote")}</p>
+          <p id={`${configId}-yolo-note`} className="app-agent-muted-note">
+            {t("settings.agents.popover.codexYoloNote")}
+          </p>
         )}
         <label className="app-agent-launch-row">
-          <span>{t("newSession.effort")}</span>
+          <span id={`${configId}-effort-label`}>{t("newSession.effort")}</span>
           <Select
+            aria-labelledby={`${configId}-effort-label`}
             size="small"
             value={codexOptions.effort ?? "inherit"}
             options={TASK_CHOICES.codex.map((value) => ({ value, label: choiceLabel("codex", value) }))}
@@ -837,24 +851,27 @@ function PopoverLaunchConfig({ agentId }: { agentId: AiAgentId }) {
     return (
       <div className="app-agent-launch-config">
         <label className="app-agent-launch-row">
-          <span>{t("newSession.antigravitySkipPermissions")}</span>
+          <span id={`${configId}-skip-permissions-label`}>{t("newSession.antigravitySkipPermissions")}</span>
           <Switch
+            aria-labelledby={`${configId}-skip-permissions-label`}
             size="small"
             checked={antigravityOptions.dangerouslySkipPermissions}
             onChange={(value) => update({ dangerouslySkipPermissions: value })}
           />
         </label>
         <label className="app-agent-launch-row">
-          <span>{t("newSession.antigravitySandbox")}</span>
+          <span id={`${configId}-sandbox-label`}>{t("newSession.antigravitySandbox")}</span>
           <Switch
+            aria-labelledby={`${configId}-sandbox-label`}
             size="small"
             checked={antigravityOptions.sandbox}
             onChange={(value) => update({ sandbox: value })}
           />
         </label>
         <label className="app-agent-launch-row">
-          <span>{t("newSession.antigravityMode")}</span>
+          <span id={`${configId}-mode-label`}>{t("newSession.antigravityMode")}</span>
           <Select
+            aria-labelledby={`${configId}-mode-label`}
             size="small"
             value={antigravityOptions.mode ?? "inherit"}
             options={TASK_CHOICES.antigravity.map((value) => ({ value, label: choiceLabel("antigravity", value) }))}
@@ -865,14 +882,70 @@ function PopoverLaunchConfig({ agentId }: { agentId: AiAgentId }) {
     );
   }
 
+  if (agentId === "grok") {
+    const grokOptions = options as {
+      alwaysApprove: boolean;
+      sandbox?: "inherit" | "off" | "workspace" | "read-only" | "strict";
+      permissionMode?: "inherit" | "default" | "acceptEdits" | "auto" | "dontAsk" | "bypassPermissions" | "plan";
+    };
+    return (
+      <div className="app-agent-launch-config">
+        <label className="app-agent-launch-row">
+          <span id={`${configId}-always-approve-label`}>{t("newSession.grokAlwaysApprove")}</span>
+          <Switch
+            aria-labelledby={`${configId}-always-approve-label`}
+            aria-describedby={grokOptions.alwaysApprove ? `${configId}-always-approve-note` : undefined}
+            size="small"
+            checked={grokOptions.alwaysApprove}
+            onChange={(value) => update({ alwaysApprove: value, ...(value ? { permissionMode: "inherit" } : {}) })}
+          />
+        </label>
+        <label className="app-agent-launch-row">
+          <span id={`${configId}-sandbox-mode-label`}>{t("newSession.grokSandboxMode")}</span>
+          <Select
+            aria-labelledby={`${configId}-sandbox-mode-label`}
+            size="small"
+            value={grokOptions.sandbox ?? "inherit"}
+            options={[
+              { value: "inherit", label: t("newSession.grokSandboxInherit") },
+              { value: "workspace", label: t("newSession.grokSandboxWorkspace") },
+              { value: "read-only", label: t("newSession.readOnly") },
+              { value: "strict", label: t("newSession.grokSandboxStrict") },
+              { value: "off", label: t("newSession.grokSandboxOff") },
+            ]}
+            onChange={(value) => update({ sandbox: value })}
+          />
+        </label>
+        <label className="app-agent-launch-row">
+          <span id={`${configId}-permission-mode-label`}>{t("newSession.grokPermissionMode")}</span>
+          <Select
+            aria-labelledby={`${configId}-permission-mode-label`}
+            aria-describedby={grokOptions.alwaysApprove ? `${configId}-always-approve-note` : undefined}
+            size="small"
+            disabled={grokOptions.alwaysApprove}
+            value={grokOptions.permissionMode ?? "inherit"}
+            options={TASK_CHOICES.grok.map((value) => ({ value, label: choiceLabel("grok", value) }))}
+            onChange={(value) => update({ permissionMode: value })}
+          />
+        </label>
+        {grokOptions.alwaysApprove && (
+          <p id={`${configId}-always-approve-note`} className="app-agent-muted-note">
+            {t("settings.agents.popover.grokAlwaysApproveNote")}
+          </p>
+        )}
+      </div>
+    );
+  }
+
   const qoderOptions = options as {
     permissionMode?: "inherit" | "default" | "accept_edits" | "plan" | "auto" | "dont_ask" | "bypass_permissions";
   };
   return (
     <div className="app-agent-launch-config">
       <label className="app-agent-launch-row">
-        <span>{t("newSession.qoderPermissionMode")}</span>
+        <span id={`${configId}-permission-mode-label`}>{t("newSession.qoderPermissionMode")}</span>
         <Select
+          aria-labelledby={`${configId}-permission-mode-label`}
           size="small"
           value={qoderOptions.permissionMode ?? "inherit"}
           options={TASK_CHOICES.qoder.map((value) => ({ value, label: choiceLabel("qoder", value) }))}
