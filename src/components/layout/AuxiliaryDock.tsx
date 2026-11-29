@@ -34,6 +34,8 @@ import {
   useAuxiliaryDockStore,
 } from "@/store/auxiliaryDock";
 import { useProjectEntrySearch } from "./useProjectEntrySearch";
+import { ProjectEntryHighlight } from "./ProjectEntryHighlight";
+import { getParentPath } from "./titleBarQuickSearchItems";
 
 const TERMINAL_LAYOUT_SYNC_EVENT = "terminal:layout-sync";
 const AuxiliaryFileView = lazy(() => import("@/components/AuxiliaryFileView"));
@@ -79,8 +81,8 @@ export default function AuxiliaryDock({
   const [closing, setClosing] = useState(false);
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
-  const search = useProjectEntrySearch(filePickerOpen ? currentProject?.path : undefined, fileQuery);
-  const fileResults = useMemo(() => search.entries.filter((item) => item.kind === "file").slice(0, 80), [search.entries]);
+  const search = useProjectEntrySearch(filePickerOpen ? currentProject?.path : undefined, fileQuery, true);
+  const fileResults = search.entries;
   const [hostWidth, setHostWidth] = useState(0);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
@@ -769,7 +771,14 @@ export default function AuxiliaryDock({
                       setFileQuery("");
                     }}
                   >
-                    <span className="truncate text-xs" title={item.path}>{item.path}</span>
+                    <span className="truncate text-xs" title={item.path}>
+                      <ProjectEntryHighlight text={item.name} indices={item.matchIndices.name} />
+                      {getParentPath(item.relativePath) !== "." && (
+                        <span className="ml-2 text-[var(--cs-text-secondary)]">
+                          <ProjectEntryHighlight text={getParentPath(item.relativePath)} indices={item.matchIndices.path} />
+                        </span>
+                      )}
+                    </span>
                   </button>
                 </li>
               ))}

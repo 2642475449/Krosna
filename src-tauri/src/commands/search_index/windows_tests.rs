@@ -89,7 +89,7 @@ fn windows_search_index_review_lifecycle() {
             .unwrap();
     assert_eq!(status.state, "ready");
     let has_name = |name| {
-        search_project_entry_index(app, &project, name).is_ok_and(|entries| entries.len() == 1)
+        search_project_entry_index(app, &project, name, false).is_ok_and(|result| result.entries.len() == 1)
     };
     wait_for("restored cache reconciliation", || {
         has_name("archive.log")
@@ -130,7 +130,7 @@ fn windows_search_index_review_lifecycle() {
                 with_project_entry_index(app, &project, move |connection, project| {
                     entered.send(()).unwrap();
                     paused.recv().unwrap();
-                    search_indexed_project_entries(connection, &project.path, "archive.log")
+                    search_indexed_project_entries(connection, &project.path, "archive.log", false).map(|result| result.entries)
                 })
             });
             reading.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -207,7 +207,7 @@ fn windows_search_index_review_lifecycle() {
         Err(error) if error == "search-project-released"
     ));
     assert_eq!(
-        search_project_entry_index(app, &project, "archive.log").unwrap_err(),
+        search_project_entry_index(app, &project, "archive.log", false).unwrap_err(),
         "search-project-released"
     );
     assert_eq!(
@@ -273,13 +273,13 @@ fn windows_search_index_review_lifecycle() {
     let writer = cold.runtime.writer.lock().unwrap();
     start_index_build(app.clone(), state.clone(), cold.clone(), false).unwrap();
     assert_eq!(
-        search_project_entry_index(app, &cold, "cold.txt").unwrap_err(),
+        search_project_entry_index(app, &cold, "cold.txt", false).unwrap_err(),
         "search-index-building"
     );
     drop(writer);
     assert_eq!(
-        search_project_entry_index(app, &cold, "cold.txt")
-            .unwrap()
+        search_project_entry_index(app, &cold, "cold.txt", false)
+            .unwrap().entries
             .len(),
         1
     );
@@ -301,7 +301,7 @@ fn windows_search_index_review_lifecycle() {
         &state.watchers.lock().unwrap()[&cold.preference_key].stop
     ));
     assert!(cold.runtime.changes.lock().unwrap().reconcile.is_some());
-    let has_cold_name = |name| search_project_entry_index(app, &cold, name).unwrap().len() == 1;
+    let has_cold_name = |name| search_project_entry_index(app, &cold, name, false).unwrap().entries.len() == 1;
     let added = cold_root.path().join("added-after-move.txt");
     fs::write(&added, "new text").unwrap();
     wait_for("new file at the relocated cache", || {

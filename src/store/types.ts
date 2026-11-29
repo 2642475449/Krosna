@@ -427,6 +427,7 @@ export interface AppState
   asrAuthMode: MimoAuthMode;
   asrModel: string;
   asrRegion: DashScopeRegion;
+  asrBaseUrl: string;
   voiceShortcut: string;
   voiceInputTarget: VoiceInputTarget;
   voiceTriggerVisible: boolean;
@@ -549,6 +550,7 @@ export interface AppState
   setAsrAuthMode: (authMode: MimoAuthMode) => void;
   setAsrModel: (model: string) => void;
   setAsrRegion: (region: DashScopeRegion) => void;
+  setAsrBaseUrl: (baseUrl: string) => void;
   setVoiceShortcut: (keys: string) => void;
   setVoiceInputTarget: (target: VoiceInputTarget) => void;
   setVoiceTriggerVisible: (visible: boolean) => void;

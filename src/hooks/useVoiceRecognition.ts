@@ -9,8 +9,9 @@ import {
   sendLiveAsrAudio,
   startLiveAsr,
   transcribeAudio,
+  transcribeOpenAiAudio,
 } from "@/lib/api";
-import type { AsrLanguage } from "@/lib/asrLanguage";
+import { getAsrLanguageContext, type AsrLanguage } from "@/lib/asrLanguage";
 import { type MimoAuthMode } from "@/lib/mimoAsr";
 import {
   getAsrTransport,
@@ -83,6 +84,7 @@ export interface UseVoiceRecognitionOptions {
   authMode?: MimoAuthMode;
   model: string;
   region?: DashScopeRegion;
+  baseUrl?: string;
   language?: AsrLanguage;
   polishEnabled?: boolean;
   polishConfig?: VoicePolishConfig;
@@ -412,7 +414,7 @@ async function transcribeWithOpenAICompatible(
 export function useVoiceRecognition(
   options: UseVoiceRecognitionOptions,
 ): UseVoiceRecognitionReturn {
-  const { apiKey, authMode = "token-plan", model, region = "beijing", language = "auto", polishEnabled = true, polishConfig, onResult, onError, maxDurationMs = MAX_AUTO_DURATION_MS } =
+  const { apiKey, authMode = "token-plan", model, region = "beijing", baseUrl = "", language = "auto", polishEnabled = true, polishConfig, onResult, onError, maxDurationMs = MAX_AUTO_DURATION_MS } =
     options;
 
   const [phase, setPhase] = useState<AsrPhase>("idle");
@@ -432,6 +434,7 @@ export function useVoiceRecognition(
   const apiKeyRef = useRef(apiKey);
   const authModeRef = useRef(authMode);
   const regionRef = useRef(region);
+  const baseUrlRef = useRef(baseUrl);
   const languageRef = useRef(language);
   const modelRef = useRef(model);
   const polishEnabledRef = useRef(polishEnabled);
@@ -490,6 +493,10 @@ export function useVoiceRecognition(
   useEffect(() => {
     regionRef.current = region;
   }, [region]);
+
+  useEffect(() => {
+    baseUrlRef.current = baseUrl;
+  }, [baseUrl]);
 
   useEffect(() => {
     languageRef.current = language;
@@ -566,6 +573,7 @@ export function useVoiceRecognition(
   const emitError = useCallback(
     (err: AsrError) => {
       const localizedError = localizeAsrError(err);
+      console.error("[voice-asr]", localizedError.code, localizedError.message);
       setErrorMessage(localizedError.message);
       setPhaseRef("error");
       scheduleAutoResetToIdle("error", ERROR_SETTLE_MS);
@@ -582,11 +590,8 @@ export function useVoiceRecognition(
       if (polishEnabledRef.current && config?.apiKey.trim()) {
         result = await polishVoiceText(
           source,
-          config.provider,
-          resolveVoicePolishModel(config.provider, config.model),
+          resolveVoicePolishModel(config.model),
           config.apiKey,
-          config.authMode,
-          config.region,
           config.style,
           config.instructions,
         );
@@ -717,6 +722,17 @@ export function useVoiceRecognition(
               throw dashScopeErr;
             }
           }
+        } else if (transport === "openai") {
+          text = (
+            await transcribeOpenAiAudio({
+              audioBase64: preparedAudio.audioBase64,
+              mimeType: preparedAudio.mimeType,
+              model: currentModel,
+              apiKey: apiKeyRef.current,
+              baseUrl: baseUrlRef.current,
+              prompt: getAsrLanguageContext(currentLanguage) ?? null,
+            })
+          ).trim();
         } else {
           // MiMo 始终使用 Rust 代理，与设置页连接测试保持同一请求路径。
           text = await transcribeWithRustProxy(

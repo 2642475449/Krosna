@@ -195,14 +195,6 @@ fn default_asr_language() -> String {
     "auto".into()
 }
 
-fn default_polish_auth_mode() -> String {
-    "api".into()
-}
-
-fn default_voice_polish_provider() -> String {
-    "deepseek".into()
-}
-
 fn default_voice_polish_enabled() -> bool {
     true
 }
@@ -286,20 +278,16 @@ pub struct PersistentSettingsRecord {
     pub asr_model: String,
     #[serde(default = "default_asr_region")]
     pub asr_region: String,
+    #[serde(default)]
+    pub asr_base_url: String,
     #[serde(default = "default_asr_language")]
     pub asr_language: String,
     #[serde(default = "default_voice_polish_enabled")]
     pub voice_polish_enabled: bool,
     #[serde(default)]
     pub voice_polish_model: String,
-    #[serde(default = "default_voice_polish_provider")]
-    pub voice_polish_provider: String,
     #[serde(default)]
     pub voice_polish_api_key: String,
-    #[serde(default = "default_polish_auth_mode")]
-    pub voice_polish_auth_mode: String,
-    #[serde(default = "default_asr_region")]
-    pub voice_polish_region: String,
     #[serde(default = "default_voice_polish_style")]
     pub voice_polish_style: String,
     #[serde(default)]
@@ -366,13 +354,11 @@ impl Default for PersistentSettingsRecord {
             asr_auth_mode: default_asr_auth_mode(),
             asr_model: "mimo-v2.5-asr".into(),
             asr_region: default_asr_region(),
+            asr_base_url: String::new(),
             asr_language: default_asr_language(),
             voice_polish_enabled: default_voice_polish_enabled(),
             voice_polish_model: String::new(),
-            voice_polish_provider: default_voice_polish_provider(),
             voice_polish_api_key: String::new(),
-            voice_polish_auth_mode: default_polish_auth_mode(),
-            voice_polish_region: default_asr_region(),
             voice_polish_style: default_voice_polish_style(),
             voice_polish_instructions: String::new(),
             voice_shortcut: "Ctrl+Shift+V".into(),
@@ -1056,20 +1042,25 @@ impl Database {
             .unwrap_or_else(|| infer_asr_auth_mode(&settings.asr_api_key));
         settings.asr_model = read_setting(&conn, "voice.model")?.unwrap_or(settings.asr_model);
         settings.asr_region = read_setting(&conn, "voice.region")?.unwrap_or(settings.asr_region);
+        settings.asr_base_url =
+            read_setting(&conn, "voice.baseUrl")?.unwrap_or(settings.asr_base_url);
         settings.asr_language =
             read_setting(&conn, "voice.language")?.unwrap_or(settings.asr_language);
         settings.voice_polish_enabled =
             read_setting(&conn, "voice.polishEnabled")?.unwrap_or(settings.voice_polish_enabled);
         settings.voice_polish_model =
             read_setting(&conn, "voice.polishModel")?.unwrap_or(settings.voice_polish_model);
-        settings.voice_polish_provider =
-            read_setting(&conn, "voice.polishProvider")?.unwrap_or(settings.voice_polish_provider);
-        settings.voice_polish_api_key =
-            read_setting(&conn, "voice.polishApiKey")?.unwrap_or(settings.voice_polish_api_key);
-        settings.voice_polish_auth_mode =
-            read_setting(&conn, "voice.polishAuthMode")?.unwrap_or(settings.voice_polish_auth_mode);
-        settings.voice_polish_region =
-            read_setting(&conn, "voice.polishRegion")?.unwrap_or(settings.voice_polish_region);
+        settings.voice_polish_api_key = match read_setting(&conn, "voice.deepseekPolishApiKey")? {
+            Some(key) => key,
+            None => {
+                let legacy_provider: Option<String> = read_setting(&conn, "voice.polishProvider")?;
+                if matches!(legacy_provider.as_deref(), None | Some("deepseek")) {
+                    read_setting(&conn, "voice.polishApiKey")?.unwrap_or_default()
+                } else {
+                    String::new()
+                }
+            }
+        };
         settings.voice_polish_style =
             read_setting(&conn, "voice.polishStyle")?.unwrap_or(settings.voice_polish_style);
         settings.voice_polish_instructions = read_setting(&conn, "voice.polishInstructions")?
@@ -1391,21 +1382,11 @@ impl Database {
         write_setting(&conn, "voice.authMode", &settings.asr_auth_mode)?;
         write_setting(&conn, "voice.model", &settings.asr_model)?;
         write_setting(&conn, "voice.region", &settings.asr_region)?;
+        write_setting(&conn, "voice.baseUrl", &settings.asr_base_url)?;
         write_setting(&conn, "voice.language", &settings.asr_language)?;
         write_setting(&conn, "voice.polishEnabled", &settings.voice_polish_enabled)?;
         write_setting(&conn, "voice.polishModel", &settings.voice_polish_model)?;
-        write_setting(
-            &conn,
-            "voice.polishProvider",
-            &settings.voice_polish_provider,
-        )?;
-        write_setting(&conn, "voice.polishApiKey", &settings.voice_polish_api_key)?;
-        write_setting(
-            &conn,
-            "voice.polishAuthMode",
-            &settings.voice_polish_auth_mode,
-        )?;
-        write_setting(&conn, "voice.polishRegion", &settings.voice_polish_region)?;
+        write_setting(&conn, "voice.deepseekPolishApiKey", &settings.voice_polish_api_key)?;
         write_setting(&conn, "voice.polishStyle", &settings.voice_polish_style)?;
         write_setting(
             &conn,
@@ -2513,11 +2494,8 @@ mod tests {
         let database = Database::open_in_memory();
         let mut settings = PersistentSettingsRecord::default();
         settings.voice_polish_enabled = false;
-        settings.voice_polish_model = "qwen-plus".into();
-        settings.voice_polish_provider = "dashscope".into();
+        settings.voice_polish_model = "deepseek-v4-pro".into();
         settings.voice_polish_api_key = "polish-test-key".into();
-        settings.voice_polish_auth_mode = "api".into();
-        settings.voice_polish_region = "singapore".into();
         settings.voice_polish_style = "structured".into();
         settings.voice_polish_instructions =
             "中文使用简体，其他语言保持原样。\n保留 API 名称。".into();
@@ -2526,11 +2504,8 @@ mod tests {
             .unwrap();
         let restored = database.load_persistent_settings().unwrap();
         assert!(!restored.voice_polish_enabled);
-        assert_eq!(restored.voice_polish_model, "qwen-plus");
-        assert_eq!(restored.voice_polish_provider, "dashscope");
+        assert_eq!(restored.voice_polish_model, "deepseek-v4-pro");
         assert_eq!(restored.voice_polish_api_key, "polish-test-key");
-        assert_eq!(restored.voice_polish_auth_mode, "api");
-        assert_eq!(restored.voice_polish_region, "singapore");
         assert_eq!(restored.voice_polish_style, "structured");
         assert_eq!(
             restored.voice_polish_instructions,
@@ -2547,10 +2522,7 @@ mod tests {
             .unwrap()
             .remove("voicePolishModel");
         for key in [
-            "voicePolishProvider",
             "voicePolishApiKey",
-            "voicePolishAuthMode",
-            "voicePolishRegion",
             "voicePolishStyle",
             "voicePolishInstructions",
         ] {
@@ -2559,10 +2531,33 @@ mod tests {
         let restored: PersistentSettingsRecord = serde_json::from_value(old_record).unwrap();
         assert!(restored.voice_polish_enabled);
         assert!(restored.voice_polish_model.is_empty());
-        assert_eq!(restored.voice_polish_provider, "deepseek");
         assert!(restored.voice_polish_api_key.is_empty());
         assert_eq!(restored.voice_polish_style, "paragraphs");
         assert!(restored.voice_polish_instructions.is_empty());
+    }
+
+    #[test]
+    fn only_migrates_legacy_deepseek_polish_credentials() {
+        for provider in [None, Some("deepseek"), Some("dashscope"), Some("mimo")] {
+            let database = Database::open_in_memory();
+            {
+                let conn = database.conn.lock();
+                if let Some(provider) = provider {
+                    super::write_setting(&conn, "voice.polishProvider", &provider).unwrap();
+                }
+                super::write_setting(&conn, "voice.polishApiKey", &"test-legacy-key").unwrap();
+            }
+            let mut settings = database.load_persistent_settings().unwrap();
+            let expected = if matches!(provider, None | Some("deepseek")) {
+                "test-legacy-key"
+            } else {
+                ""
+            };
+            assert_eq!(settings.voice_polish_api_key, expected);
+            settings.voice_polish_api_key.clear();
+            database.save_general_persistent_settings(&settings).unwrap();
+            assert!(database.load_persistent_settings().unwrap().voice_polish_api_key.is_empty());
+        }
     }
 
     #[test]

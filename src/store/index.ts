@@ -98,7 +98,7 @@ import {
 import { createVoicePolishSlice } from "./slices/voicePolish";
 import { createAsrLanguageSlice } from "./slices/asrLanguage";
 import { normalizeAsrLanguage } from "@/lib/asrLanguage";
-import { normalizeVoicePolishProvider, normalizeVoicePolishStyle, resolveVoicePolishModel } from "@/lib/voicePolish";
+import { normalizeVoicePolishStyle, resolveVoicePolishModel } from "@/lib/voicePolish";
 import {
   createTerminalCompletionNotificationSlice,
   normalizeTerminalCompletionNotificationThreshold,
@@ -283,13 +283,11 @@ export function getPersistentSettingsSnapshot(): PersistentSettings {
     asrAuthMode: state.asrAuthMode,
     asrModel: state.asrModel,
     asrRegion: state.asrRegion,
+    asrBaseUrl: state.asrBaseUrl,
     asrLanguage: state.asrLanguage,
     voicePolishEnabled: state.voicePolishEnabled,
     voicePolishModel: state.voicePolishModel,
-    voicePolishProvider: state.voicePolishProvider,
     voicePolishApiKey: state.voicePolishApiKey,
-    voicePolishAuthMode: state.voicePolishAuthMode,
-    voicePolishRegion: state.voicePolishRegion,
     voicePolishStyle: state.voicePolishStyle,
     voicePolishInstructions: state.voicePolishInstructions,
     voiceShortcut: state.voiceShortcut,
@@ -355,15 +353,13 @@ export function applyPersistentSettingsToStore(settings: PersistentSettings) {
     asrAuthMode: normalizeMimoAuthMode(settings.asrAuthMode, settings.asrApiKey),
     asrModel: normalizeAsrModel(settings.asrModel),
     asrRegion: normalizeDashScopeRegion(settings.asrRegion),
+    asrBaseUrl: typeof settings.asrBaseUrl === "string" ? settings.asrBaseUrl.trim() : "",
     asrLanguage: normalizeAsrLanguage(settings.asrLanguage),
     voicePolishEnabled: settings.voicePolishEnabled ?? true,
-    voicePolishProvider: normalizeVoicePolishProvider(settings.voicePolishProvider),
     voicePolishApiKey: settings.voicePolishApiKey ?? "",
-    voicePolishAuthMode: settings.voicePolishAuthMode === "token-plan" ? "token-plan" : "api",
-    voicePolishRegion: normalizeDashScopeRegion(settings.voicePolishRegion),
     voicePolishStyle: normalizeVoicePolishStyle(settings.voicePolishStyle),
     voicePolishInstructions: settings.voicePolishInstructions ?? "",
-    voicePolishModel: resolveVoicePolishModel(normalizeVoicePolishProvider(settings.voicePolishProvider), settings.voicePolishModel ?? ""),
+    voicePolishModel: resolveVoicePolishModel(settings.voicePolishModel ?? ""),
     voiceShortcut: settings.voiceShortcut ?? DEFAULT_VOICE_SHORTCUT,
     voiceInputTarget: normalizeVoiceInputTarget(settings.voiceInputTarget),
     voiceTriggerVisible: settings.voiceTriggerVisible ?? true,
@@ -802,6 +798,7 @@ const createAppState = (archiveActions: ArchiveSessionActions): StateCreator<App
       asrAuthMode: DEFAULT_MIMO_AUTH_MODE,
       asrModel: DEFAULT_ASR_MODEL,
       asrRegion: DEFAULT_DASHSCOPE_REGION,
+      asrBaseUrl: "",
       voiceShortcut: DEFAULT_VOICE_SHORTCUT,
       voiceInputTarget: DEFAULT_VOICE_INPUT_TARGET,
       voiceTriggerVisible: true,
@@ -1666,6 +1663,7 @@ const createAppState = (archiveActions: ArchiveSessionActions): StateCreator<App
       setAsrAuthMode: (asrAuthMode) => set({ asrAuthMode: normalizeMimoAuthMode(asrAuthMode) }),
       setAsrModel: (model) => set({ asrModel: normalizeAsrModel(model) }),
       setAsrRegion: (asrRegion) => set({ asrRegion: normalizeDashScopeRegion(asrRegion) }),
+      setAsrBaseUrl: (asrBaseUrl) => set({ asrBaseUrl }),
       setVoiceShortcut: (keys) => set({ voiceShortcut: keys }),
       setVoiceInputTarget: (voiceInputTarget) => set({ voiceInputTarget }),
       setVoiceTriggerVisible: (voiceTriggerVisible) => set({ voiceTriggerVisible }),
@@ -1901,7 +1899,7 @@ const APP_STORAGE_KEY = "krosna-settings";
 function createPersistOptions(storage: StateStorage) {
   return {
     name: APP_STORAGE_KEY,
-    version: 5,
+    version: 6,
     storage: createJSONStorage(() => storage),
     migrate: (persistedState: unknown) =>
       rehydrateMigrationState(persistedState as Partial<AppState> | undefined),
@@ -1967,11 +1965,8 @@ function createPersistOptions(storage: StateStorage) {
         pixelPetFilePath: state.pixelPetFilePath,
         voicePolishEnabled: state.voicePolishEnabled,
         asrLanguage: state.asrLanguage,
-        voicePolishProvider: state.voicePolishProvider,
         voicePolishModel: state.voicePolishModel,
         voicePolishApiKey: state.voicePolishApiKey,
-        voicePolishAuthMode: state.voicePolishAuthMode,
-        voicePolishRegion: state.voicePolishRegion,
         voicePolishStyle: state.voicePolishStyle,
         voicePolishInstructions: state.voicePolishInstructions,
       };
@@ -2066,6 +2061,17 @@ function rehydrateMigrationState(persistedState: Partial<AppState> | undefined) 
     );
     migratedState.asrModel = normalizeAsrModel(migratedState.asrModel);
     migratedState.asrRegion = normalizeDashScopeRegion(migratedState.asrRegion);
+    migratedState.asrBaseUrl =
+      typeof migratedState.asrBaseUrl === "string" ? migratedState.asrBaseUrl.trim() : "";
+    const legacy = migratedState as Record<string, unknown>;
+    if (legacy.voicePolishProvider !== undefined && legacy.voicePolishProvider !== "deepseek") {
+      migratedState.voicePolishApiKey = "";
+      migratedState.voicePolishModel = "";
+    }
+    delete legacy.voicePolishProvider;
+    delete legacy.voicePolishAuthMode;
+    delete legacy.voicePolishRegion;
+    migratedState.voicePolishModel = resolveVoicePolishModel(migratedState.voicePolishModel ?? "");
     migratedState.voicePolishStyle = normalizeVoicePolishStyle(migratedState.voicePolishStyle);
     delete (migratedState as Record<string, unknown>).voicePolishCustomPrompt;
     migratedState.voiceInputTarget = normalizeVoiceInputTarget(

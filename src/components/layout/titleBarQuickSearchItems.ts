@@ -1,4 +1,4 @@
-import type { FileTreeEntry, FileTreeEntryKind, GitFileStatus } from "@/types";
+import type { FileTreeEntryKind, ProjectEntryMatchIndices } from "@/types";
 
 export const MAX_DEFAULT_QUICK_SEARCH_ITEMS = 10;
 export const MAX_PERSISTED_RECENT_FILES = 20;
@@ -11,22 +11,7 @@ export interface QuickSearchItem {
   relativePath: string;
   parentPath: string;
   kind: FileTreeEntryKind;
-  section: "recent" | "search";
-}
-
-export interface OpenFileTabSummary {
-  resourceId: string;
-  title: string;
-  lastActivatedAt: number;
-}
-
-export interface BuildDefaultQuickSearchItemsParams {
-  projectPath: string;
-  openFileTabs: OpenFileTabSummary[];
-  recentFilePaths: string[];
-  gitStatuses: GitFileStatus[];
-  fallbackEntries: FileTreeEntry[];
-  limit?: number;
+  matchIndices?: ProjectEntryMatchIndices;
 }
 
 export function normalizePath(path: string): string {
@@ -44,7 +29,9 @@ export function buildRelativePath(rootPath: string, targetPath: string): string 
   if (normalizedTarget === normalizedRoot) {
     return ".";
   }
-  if (normalizedTarget.startsWith(prefix)) {
+  const compare = /^[a-z]:\//i.test(prefix) ? pathDedupeKey : (value: string) => value;
+  const targetPrefix = normalizedTarget.slice(0, prefix.length);
+  if (targetPrefix.endsWith("/") && compare(targetPrefix) === compare(prefix)) {
     return normalizedTarget.slice(prefix.length);
   }
   return targetPath;
@@ -60,12 +47,6 @@ function getBaseName(path: string): string {
   const normalized = normalizePath(path);
   const separatorIndex = normalized.lastIndexOf("/");
   return separatorIndex < 0 ? normalized : normalized.slice(separatorIndex + 1) || normalized;
-}
-
-function joinProjectPath(rootPath: string, relativePath: string): string {
-  const normalizedRoot = normalizePath(rootPath);
-  const normalizedRelative = normalizePath(relativePath).replace(/^\/+/, "");
-  return normalizedRelative ? `${normalizedRoot}/${normalizedRelative}` : normalizedRoot;
 }
 
 function getStorageKey(projectPath: string): string {
@@ -124,89 +105,31 @@ export function recordRecentQuickSearchPaths(
   return merged;
 }
 
-function createQuickSearchItem(
+export function buildDefaultQuickSearchItems(
   projectPath: string,
-  fullPath: string,
-  name: string,
-  kind: FileTreeEntryKind
-): QuickSearchItem {
-  const relativePath = buildRelativePath(projectPath, fullPath);
-  return {
-    key: `recent:${pathDedupeKey(fullPath)}`,
-    path: fullPath,
-    name,
-    relativePath,
-    parentPath: getParentPath(relativePath),
-    kind,
-    section: "recent",
-  };
+  recentFilePaths: string[],
+): QuickSearchItem[] {
+  return dedupePaths(recentFilePaths, MAX_DEFAULT_QUICK_SEARCH_ITEMS).map((path) => {
+    const relativePath = buildRelativePath(projectPath, path);
+    return {
+      key: pathDedupeKey(path),
+      path,
+      name: getBaseName(path),
+      relativePath,
+      parentPath: getParentPath(relativePath),
+      kind: "file",
+    };
+  });
 }
 
-export function buildDefaultQuickSearchItems({
-  projectPath,
-  openFileTabs,
-  recentFilePaths,
-  gitStatuses,
-  fallbackEntries,
-  limit = MAX_DEFAULT_QUICK_SEARCH_ITEMS,
-}: BuildDefaultQuickSearchItemsParams): QuickSearchItem[] {
-  if (!projectPath || limit <= 0) return [];
-
-  const seen = new Set<string>();
-  const items: QuickSearchItem[] = [];
-
-  const pushItem = (fullPath: string, name: string, kind: FileTreeEntryKind): boolean => {
-    const key = pathDedupeKey(fullPath);
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    items.push(createQuickSearchItem(projectPath, fullPath, name, kind));
-    return items.length >= limit;
-  };
-
-  // 1. Currently open file tabs, most recently activated first
-  const sortedTabs = [...openFileTabs].sort(
-    (left, right) => right.lastActivatedAt - left.lastActivatedAt
-  );
-  for (const tab of sortedTabs) {
-    if (pushItem(tab.resourceId, tab.title || getBaseName(tab.resourceId), "file")) {
-      return items;
-    }
+export function parseQuickSearchQuery(input: string): { keyword: string; line?: number } {
+  const query = input.trim();
+  const suffix = /:(\d+)$/.exec(query);
+  if (!suffix) return { keyword: query };
+  const keyword = query.slice(0, suffix.index).trimEnd();
+  const line = Number(suffix[1]);
+  if (!keyword || !Number.isSafeInteger(line) || line < 1) {
+    return { keyword: query };
   }
-
-  // 2. Persisted recently visited files (survives closing tabs)
-  for (const filePath of recentFilePaths) {
-    if (pushItem(filePath, getBaseName(filePath), "file")) {
-      return items;
-    }
-  }
-
-  // 3. Active Git changed files (excluding deleted files)
-  for (const status of gitStatuses) {
-    if (status.statusType === "deleted") continue;
-    const fullPath = joinProjectPath(projectPath, status.path);
-    if (pushItem(fullPath, getBaseName(fullPath), "file")) {
-      return items;
-    }
-  }
-
-  // 4. Project root fallback entries: non-ignored files first, then remaining files, then directories
-  const sortedFallback = [...fallbackEntries].sort((left, right) => {
-    if (left.kind !== right.kind) {
-      return left.kind === "file" ? -1 : 1;
-    }
-    const leftIgnored = Boolean(left.ignored);
-    const rightIgnored = Boolean(right.ignored);
-    if (leftIgnored !== rightIgnored) {
-      return leftIgnored ? 1 : -1;
-    }
-    return left.name.localeCompare(right.name);
-  });
-
-  for (const entry of sortedFallback) {
-    if (pushItem(entry.path, entry.name, entry.kind)) {
-      return items;
-    }
-  }
-
-  return items;
+  return { keyword, line };
 }

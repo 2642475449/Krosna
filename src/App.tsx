@@ -131,10 +131,7 @@ function App() {
   const asrLanguage = useAppStore((s) => s.asrLanguage);
   const voicePolishEnabled = useAppStore((s) => s.voicePolishEnabled);
   const voicePolishModel = useAppStore((s) => s.voicePolishModel);
-  const voicePolishProvider = useAppStore((s) => s.voicePolishProvider);
   const voicePolishApiKey = useAppStore((s) => s.voicePolishApiKey);
-  const voicePolishAuthMode = useAppStore((s) => s.voicePolishAuthMode);
-  const voicePolishRegion = useAppStore((s) => s.voicePolishRegion);
   const voicePolishStyle = useAppStore((s) => s.voicePolishStyle);
   const voicePolishInstructions = useAppStore((s) => s.voicePolishInstructions);
   const voiceShortcut = useAppStore((s) => s.voiceShortcut);
@@ -213,10 +210,7 @@ function App() {
       asrLanguage,
       voicePolishEnabled,
       voicePolishModel,
-      voicePolishProvider,
       voicePolishApiKey,
-      voicePolishAuthMode,
-      voicePolishRegion,
       voicePolishStyle,
       voicePolishInstructions,
       voiceShortcut,
@@ -239,10 +233,7 @@ function App() {
       asrLanguage,
       voicePolishEnabled,
       voicePolishModel,
-      voicePolishProvider,
       voicePolishApiKey,
-      voicePolishAuthMode,
-      voicePolishRegion,
       voicePolishStyle,
       voicePolishInstructions,
       darkTheme,

@@ -926,13 +926,11 @@ function AppLayout() {
   const asrAuthMode = useAppStore((s) => s.asrAuthMode);
   const asrModel = useAppStore((s) => s.asrModel);
   const asrRegion = useAppStore((s) => s.asrRegion);
+  const asrBaseUrl = useAppStore((s) => s.asrBaseUrl);
   const asrLanguage = useAppStore((s) => s.asrLanguage);
   const voicePolishEnabled = useAppStore((s) => s.voicePolishEnabled);
   const voicePolishModel = useAppStore((s) => s.voicePolishModel);
-  const voicePolishProvider = useAppStore((s) => s.voicePolishProvider);
   const voicePolishApiKey = useAppStore((s) => s.voicePolishApiKey);
-  const voicePolishAuthMode = useAppStore((s) => s.voicePolishAuthMode);
-  const voicePolishRegion = useAppStore((s) => s.voicePolishRegion);
   const voicePolishStyle = useAppStore((s) => s.voicePolishStyle);
   const voicePolishInstructions = useAppStore((s) => s.voicePolishInstructions);
   const voiceShortcut = useAppStore((s) => s.voiceShortcut);
@@ -972,20 +970,18 @@ function AppLayout() {
       authMode: asrAuthMode,
       model: asrModel,
       region: asrRegion,
+      baseUrl: asrBaseUrl,
       language: asrLanguage,
       polishEnabled: voicePolishEnabled,
       polishModel: voicePolishModel,
-      polishProvider: voicePolishProvider,
       polishApiKey: voicePolishApiKey,
-      polishAuthMode: voicePolishAuthMode,
-      polishRegion: voicePolishRegion,
       polishStyle: voicePolishStyle,
       polishInstructions: voicePolishInstructions,
       shortcut: voiceShortcut,
       inputTarget: voiceInputTarget,
     };
     void emit("voice-worker-config", payload).catch(() => undefined);
-  }, [asrApiKey, asrAuthMode, asrModel, asrRegion, asrLanguage, voiceInputTarget, voicePolishEnabled, voicePolishModel, voicePolishProvider, voicePolishApiKey, voicePolishAuthMode, voicePolishRegion, voicePolishStyle, voicePolishInstructions, voiceShortcut]);
+  }, [asrApiKey, asrAuthMode, asrModel, asrRegion, asrBaseUrl, asrLanguage, voiceInputTarget, voicePolishEnabled, voicePolishModel, voicePolishApiKey, voicePolishStyle, voicePolishInstructions, voiceShortcut]);
   useEffect(() => {
     const unlistenPromise = listen<{ text: string }>("voice-worker-result", (event) => {
       const text = event.payload?.text;

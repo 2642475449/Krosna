@@ -1,9 +1,10 @@
 import {
   FileSearchOutlined,
+  FilterOutlined,
   LoadingOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
-import { Button, Input, Modal, Select, Spin, Tooltip } from "antd";
+import { Button, Input, Modal, Spin, Tooltip } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
 import {
   lazy,
@@ -44,12 +45,6 @@ interface GlobalTextSearchDialogProps {
   onClose: () => void;
 }
 
-interface SearchResultGroup {
-  path: string;
-  relativePath: string;
-  matches: ContentSearchMatch[];
-}
-
 const RESULT_FLUSH_INTERVAL_MS = 100;
 // 弹窗常驻以保留搜索状态；仅显示结果预览时加载编辑器。
 const MonacoTextEditor = lazy(() => import("@/components/editors/MonacoTextEditor"));
@@ -65,21 +60,15 @@ function matchKey(match: ContentSearchMatch): string {
   return `${match.path}:${match.lineNumber}:${match.startColumn}:${match.endLineNumber}:${match.endColumn}`;
 }
 
-function buildGroups(matches: ContentSearchMatch[]): SearchResultGroup[] {
-  const groups = new Map<string, SearchResultGroup>();
-  for (const match of matches) {
-    const group = groups.get(match.path);
-    if (group) {
-      group.matches.push(match);
-    } else {
-      groups.set(match.path, {
-        path: match.path,
-        relativePath: match.relativePath,
-        matches: [match],
-      });
-    }
+function splitRelativePath(path: string): { fileName: string; directory: string } {
+  const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (separator < 0) {
+    return { fileName: path, directory: "" };
   }
-  return Array.from(groups.values());
+  return {
+    fileName: path.slice(separator + 1),
+    directory: path.slice(0, separator),
+  };
 }
 
 function HighlightedLine({ match }: { match: ContentSearchMatch }) {
@@ -91,6 +80,40 @@ function HighlightedLine({ match }: { match: ContentSearchMatch }) {
       <mark>{match.lineText.slice(start, end)}</mark>
       {match.lineText.slice(end)}
       {match.lineTextTruncated && "…"}
+    </span>
+  );
+}
+
+function SearchFileLabel({ path }: { path: string }) {
+  const { fileName, directory } = splitRelativePath(path);
+  return (
+    <span className="app-global-search-file-label" title={path}>
+      <span className="sr-only">{path}</span>
+      <span className="app-global-search-file-name" aria-hidden="true">{fileName}</span>
+      {directory && (
+        <span className="app-global-search-file-directory" aria-hidden="true">{directory}</span>
+      )}
+    </span>
+  );
+}
+
+function SearchMatchLocation({
+  relativePath,
+  lineNumber,
+}: {
+  relativePath: string;
+  lineNumber: number;
+}) {
+  const { fileName, directory } = splitRelativePath(relativePath);
+  const fullLabel = `${relativePath}:${lineNumber}`;
+  return (
+    <span className="app-global-search-match-location" title={fullLabel}>
+      <span className="sr-only">{fullLabel}</span>
+      <span className="app-global-search-match-file" aria-hidden="true">{fileName}</span>
+      {directory && (
+        <span className="app-global-search-match-dir" aria-hidden="true">{directory}</span>
+      )}
+      <span className="app-global-search-line-number" aria-hidden="true">:{lineNumber}</span>
     </span>
   );
 }
@@ -159,16 +182,11 @@ function GlobalTextSearchDialog({
 
   const deferredMatches = useDeferredValue(matches);
 
-  const groups = useMemo(() => buildGroups(deferredMatches), [deferredMatches]);
   const selectedIndex = useMemo(() => {
     if (!selectedMatch) return -1;
     const key = matchKey(selectedMatch);
     return matches.findIndex((match) => matchKey(match) === key);
   }, [matches, selectedMatch]);
-  const matchIndexByKey = useMemo(
-    () => new Map(deferredMatches.map((match, index) => [matchKey(match), index])),
-    [deferredMatches]
-  );
   const directoryScopeLabel = useMemo(() => {
     if (!currentProject || !initialScopePath) return null;
     const normalizedRoot = currentProject.path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -389,11 +407,11 @@ function GlobalTextSearchDialog({
     [matches, selectedIndex]
   );
 
-  const updateSplitFromPointer = useCallback((clientX: number) => {
+  const updateSplitFromPointer = useCallback((clientY: number) => {
     const content = searchContentRef.current;
     if (!content) return;
     const bounds = content.getBoundingClientRect();
-    setSplitRatio(globalSearchSplitRatioFromPointer(clientX, bounds.left, bounds.width));
+    setSplitRatio(globalSearchSplitRatioFromPointer(clientY, bounds.top, bounds.height));
   }, []);
 
   const finishSplitDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
@@ -469,6 +487,13 @@ function GlobalTextSearchDialog({
             files: summary.matchedFiles,
           })
         : "";
+  const footerText = error
+    ? error
+    : summary?.truncated
+      ? t("globalSearch.truncated")
+      : selectedMatch
+        ? `${selectedMatch.relativePath}:${selectedMatch.lineNumber}:${selectedMatch.startColumn}`
+        : statusText;
 
   return (
     <Modal
@@ -484,10 +509,6 @@ function GlobalTextSearchDialog({
       closable={false}
     >
       <div ref={windowSurface} className="app-global-search-shell" aria-label={t("globalSearch.title")}>
-        <div className="app-global-search-drag" title={t("globalSearch.moveWindow")}
-          onPointerDown={(event) => startWindowGesture(event, "move")}
-          onPointerMove={moveWindowGesture} onPointerUp={stopWindowGesture}
-          onPointerCancel={stopWindowGesture} onLostPointerCapture={() => { windowGesture.current = null; }} />
         {["n", "s", "e", "w", "ne", "nw", "se", "sw"].map((direction) => (
           <div key={direction} className={`app-global-search-resize app-global-search-resize-${direction}`}
             title={t("globalSearch.resizeWindow")}
@@ -495,11 +516,86 @@ function GlobalTextSearchDialog({
             onPointerMove={moveWindowGesture} onPointerUp={stopWindowGesture}
             onPointerCancel={stopWindowGesture} onLostPointerCapture={() => { windowGesture.current = null; }} />
         ))}
+        <div
+          className="app-global-search-header"
+          title={t("globalSearch.moveWindow")}
+          onPointerDown={(event) => startWindowGesture(event, "move")}
+          onPointerMove={moveWindowGesture}
+          onPointerUp={stopWindowGesture}
+          onPointerCancel={stopWindowGesture}
+          onLostPointerCapture={() => { windowGesture.current = null; }}
+        >
+          <div className="app-global-search-header-lead">
+            <span className="app-global-search-title">{t("globalSearch.title")}</span>
+            {initialScopePath && directoryScopeLabel ? (
+              <div
+                className="app-global-search-scope-tabs"
+                role="group"
+                aria-label={t("globalSearch.title")}
+                onPointerDown={(event) => event.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  className="app-global-search-scope-tab"
+                  aria-pressed={scopeMode === "project"}
+                  title={t("globalSearch.entireProject", { name: currentProject?.name ?? "" })}
+                  onClick={() => setScopeMode("project")}
+                >
+                  {t("globalSearch.entireProject", { name: currentProject?.name ?? "" })}
+                </button>
+                <button
+                  type="button"
+                  className="app-global-search-scope-tab"
+                  aria-pressed={scopeMode === "directory"}
+                  title={t("globalSearch.directoryScope", { path: directoryScopeLabel })}
+                  onClick={() => setScopeMode("directory")}
+                >
+                  {t("globalSearch.directoryScope", { path: directoryScopeLabel })}
+                </button>
+              </div>
+            ) : currentProject?.name ? (
+              <span
+                className="app-global-search-scope-pill"
+                title={t("globalSearch.entireProject", { name: currentProject.name })}
+              >
+                {t("globalSearch.entireProject", { name: currentProject.name })}
+              </span>
+            ) : null}
+            {statusText && (
+              <span
+                className="app-global-search-summary"
+                data-error={error ? "true" : "false"}
+                role="status"
+                title={summary?.truncated ? t("globalSearch.truncated") : statusText}
+              >
+                {statusText}
+              </span>
+            )}
+            {searching ? <Spin indicator={<LoadingOutlined spin />} size="small" /> : null}
+          </div>
+          <div
+            className="app-global-search-header-tools"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <Input
+              className="app-global-search-filter"
+              size="small"
+              prefix={<FilterOutlined />}
+              value={includePatterns}
+              allowClear
+              aria-label={t("globalSearch.fileFilter")}
+              onChange={(event) => setIncludePatterns(event.target.value)}
+              placeholder={t("globalSearch.includePlaceholder")}
+            />
+          </div>
+        </div>
+
         <div className="app-global-search-controls">
           <div className="app-global-search-query">
             <SearchOutlined />
             <Input.TextArea
               className="app-global-search-query-input"
+              variant="borderless"
               aria-label={t("globalSearch.title")}
               ref={inputRef}
               value={query}
@@ -509,7 +605,6 @@ function GlobalTextSearchDialog({
               allowClear
               autoSize={{ minRows: 1, maxRows: 4 }}
             />
-            {searching ? <Spin indicator={<LoadingOutlined spin />} size="small" /> : null}
             <div className="app-global-search-toggles">
               <Tooltip title={<>{t("globalSearch.caseSensitive")} <kbd>Alt+C</kbd></>}>
                 <button
@@ -543,33 +638,6 @@ function GlobalTextSearchDialog({
               </Tooltip>
             </div>
           </div>
-          <div className="app-global-search-options">
-            <Select
-              className="app-global-search-scope"
-              value={scopeMode}
-              onChange={setScopeMode}
-              options={[
-                {
-                  value: "project",
-                  label: t("globalSearch.entireProject", { name: currentProject?.name ?? "" }),
-                },
-                ...(initialScopePath && directoryScopeLabel
-                  ? [{
-                      value: "directory" as const,
-                      label: t("globalSearch.directoryScope", { path: directoryScopeLabel }),
-                    }]
-                  : []),
-              ]}
-            />
-            <Input
-              className="app-global-search-filter"
-              value={includePatterns}
-              allowClear
-              aria-label={t("globalSearch.fileFilter")}
-              onChange={(event) => setIncludePatterns(event.target.value)}
-              placeholder={t("globalSearch.includePlaceholder")}
-            />
-          </div>
         </div>
 
         {matches.length === 0 ? (
@@ -598,50 +666,43 @@ function GlobalTextSearchDialog({
           className="app-global-search-content"
           data-resizing={splitDragging ? "true" : "false"}
           style={{
-            gridTemplateColumns: `minmax(0, ${splitRatio}fr) 8px minmax(0, ${100 - splitRatio}fr)`,
+            gridTemplateRows: `minmax(0, ${splitRatio}fr) 8px minmax(0, ${100 - splitRatio}fr)`,
           }}
         >
-          <div className="app-global-search-results">
-            {
-              groups.map((group) => (
-                <section key={group.path} className="app-global-search-group">
-                  <div className="app-global-search-group-title" title={group.relativePath}>
-                    <span>{group.relativePath}</span>
-                    <span>{group.matches.length}</span>
-                  </div>
-                  {group.matches.map((match) => {
-                    const resultIndex = matchIndexByKey.get(matchKey(match)) ?? -1;
-                    const selected = selectedMatch ? matchKey(selectedMatch) === matchKey(match) : false;
-                    return (
-                      <button
-                        key={`${matchKey(match)}:${resultIndex}`}
-                        type="button"
-                        data-search-result-index={resultIndex}
-                        data-selected={selected ? "true" : "false"}
-                        className="app-global-search-result"
-                        onClick={() => setSelectedMatch(match)}
-                        onDoubleClick={() => handleOpenMatch(match, false)}
-                      >
-                        <span className="app-global-search-line-number">{match.lineNumber}</span>
-                        <HighlightedLine match={match} />
-                      </button>
-                    );
-                  })}
-                </section>
-              ))
-            }
+          <div className="app-global-search-results" role="listbox" aria-label={t("globalSearch.title")}>
+            {deferredMatches.map((match, resultIndex) => {
+              const selected = selectedMatch ? matchKey(selectedMatch) === matchKey(match) : false;
+              const isFileBoundary = resultIndex > 0 && deferredMatches[resultIndex - 1].path !== match.path;
+              return (
+                <button
+                  key={`${matchKey(match)}:${resultIndex}`}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  data-search-result-index={resultIndex}
+                  data-selected={selected ? "true" : "false"}
+                  data-file-boundary={isFileBoundary ? "true" : "false"}
+                  className="app-global-search-result"
+                  onClick={() => setSelectedMatch(match)}
+                  onDoubleClick={() => handleOpenMatch(match, false)}
+                >
+                  <HighlightedLine match={match} />
+                  <SearchMatchLocation relativePath={match.relativePath} lineNumber={match.lineNumber} />
+                </button>
+              );
+            })}
           </div>
 
           <div
             className="app-global-search-splitter"
             data-dragging={splitDragging ? "true" : "false"}
             role="separator"
-            aria-orientation="vertical"
+            aria-orientation="horizontal"
             tabIndex={0}
             onKeyDown={(event) => {
-              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
               event.preventDefault();
-              setSplitRatio((value) => Math.max(MIN_GLOBAL_SEARCH_SPLIT_RATIO, Math.min(MAX_GLOBAL_SEARCH_SPLIT_RATIO, value + (event.key === "ArrowRight" ? 2 : -2))));
+              setSplitRatio((value) => Math.max(MIN_GLOBAL_SEARCH_SPLIT_RATIO, Math.min(MAX_GLOBAL_SEARCH_SPLIT_RATIO, value + (event.key === "ArrowDown" ? 2 : -2))));
             }}
             aria-label={t("globalSearch.splitterLabel")}
             aria-valuemin={MIN_GLOBAL_SEARCH_SPLIT_RATIO}
@@ -654,12 +715,12 @@ function GlobalTextSearchDialog({
               splitDraggingRef.current = true;
               setSplitDragging(true);
               event.currentTarget.setPointerCapture(event.pointerId);
-              updateSplitFromPointer(event.clientX);
+              updateSplitFromPointer(event.clientY);
             }}
             onPointerMove={(event) => {
               if (!splitDraggingRef.current) return;
               event.preventDefault();
-              updateSplitFromPointer(event.clientX);
+              updateSplitFromPointer(event.clientY);
             }}
             onPointerUp={finishSplitDrag}
             onPointerCancel={finishSplitDrag}
@@ -674,9 +735,14 @@ function GlobalTextSearchDialog({
             {selectedMatch ? (
               <>
                 <div className="app-global-search-preview-title">
-                  <span title={selectedMatch.relativePath}><FileSearchOutlined /> {selectedMatch.relativePath}</span>
+                  <div className="app-global-search-preview-file">
+                    <FileSearchOutlined />
+                    <SearchFileLabel path={selectedMatch.relativePath} />
+                  </div>
                   <div className="app-global-search-preview-actions">
-                    <span>{t("globalSearch.position", { line: selectedMatch.lineNumber, column: selectedMatch.startColumn })}</span>
+                    <span className="app-global-search-position">
+                      {t("globalSearch.position", { line: selectedMatch.lineNumber, column: selectedMatch.startColumn })}
+                    </span>
                     <Button
                       type="primary"
                       size="small"
@@ -715,7 +781,7 @@ function GlobalTextSearchDialog({
         </div>
         )}
         <div className="app-global-search-footer">
-          <span className="app-global-search-status" data-error={error ? "true" : "false"} role="status" title={summary?.truncated ? t("globalSearch.truncated") : statusText}>{statusText}</span>
+          <span className="app-global-search-status" data-error={error ? "true" : "false"} title={footerText}>{footerText}</span>
           <div className="app-global-search-keys">
             <span><kbd>↑</kbd><kbd>↓</kbd> {t("globalSearch.navigate")}</span>
             <span><kbd>↵</kbd> {t("globalSearch.open")}</span>

@@ -362,7 +362,10 @@
     "projectSwitcherPlaceholder": "Choose Project",
     "quickSearch": "Search",
     "quickSearchTooltip": "Search",
-    "quickSearchPlaceholder": "Search files or folders",
+    "quickSearchPlaceholder": "Search files and folders · file:line",
+    "quickSearchCount": "Result {{position}} of {{total}}",
+    "quickSearchLimit": "Showing the first {{shown}} of {{total}} matches",
+    "quickSearchRecentUnavailable": "Recent files are temporarily unavailable",
     "quickSearchNoProjectPlaceholder": "Open a project first",
     "quickSearchEmpty": "No matching files or folders",
     "quickSearchIndexUnavailable": "The file list is temporarily unavailable. Try again in a moment.",
@@ -408,7 +411,7 @@
     "scanBackend": "Fast scan",
     "truncated": "The result count or size limit was reached. Showing partial matches; narrow your search.",
     "splitterLabel": "Resize search results and code preview",
-    "splitterHint": "Drag horizontally to resize; double-click to reset"
+    "splitterHint": "Drag vertically to resize; double-click to reset"
   },
   "statusBar": {
     "pixelPet": {
@@ -2932,7 +2935,6 @@
       "polishingKeyMissing": "No API Key configured. Using original transcripts.",
       "polishingKeyPlaceholder": "Enter {{provider}} API Key",
       "polishingKeyDesc": "Enter the selected cleanup provider’s API Key. It is saved separately from the speech recognition Key. Enter a new Key after switching providers.",
-      "polishingProviderDesc": "Choose a text cleanup provider independently of speech recognition.",
       "headerDesc": "Configure voice recognition service, shortcuts, and transcription tests.",
       "polishingLabel": "Smart cleanup",
       "polishingSectionTitle": "Smart transcription cleanup",
@@ -2992,10 +2994,17 @@
         "cloud": "Cloud",
         "realtime": "Real-time",
         "nonRealtime": "Non-real-time",
-        "mimoDescription": "MiMo cloud transcription with Token Plan and API Key support.",
-        "qwenStreamingDescription": "Low-latency streaming transcription for continuous voice input.",
-        "qwenFlashDescription": "Single-clip transcription for audio recorded before processing."
+        "mimoDescription": "Mixed Chinese-English and dialect recognition with Token Plan or API Key.",
+        "qwenStreamingDescription": "Low-latency streaming with language context bias for continuous input.",
+        "funRealtimeDescription": "Low-latency Chinese near-field streaming optimized for noisy environments.",
+        "qwenFlashDescription": "High-accuracy single-clip transcription with language context bias.",
+        "funFlashDescription": "Single-clip transcription with broad dialect and multilingual coverage.",
+        "openaiTranscribeDescription": "High-accuracy English and technical terminology via /v1/audio/transcriptions.",
+        "openaiMiniTranscribeDescription": "Faster, lower-cost lightweight audio transcription."
       },
+      "baseUrlLabel": "Base URL",
+      "baseUrlHint": "Leave blank for the official OpenAI endpoint, or enter an OpenAI-compatible proxy URL. Uses the global network proxy.",
+      "realtimeRegionHint": "Real-time streaming only supports Beijing or Singapore. Please switch regions.",
       "resetModel": "Reset Default",
       "defaultModelHint": "Default model: mimo-v2.5-asr",
       "region": "Region",

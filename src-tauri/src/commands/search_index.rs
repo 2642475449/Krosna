@@ -26,7 +26,7 @@ use scheduling::{ProjectRuntime, SearchActivityGuard, UpdateBatch};
 // update able to account for a file moving between indexed and skipped without
 // rescanning the project.
 // 升级 SQLite 后重建可再生缓存，避免继续写入旧版 FTS5 索引。
-const INDEX_SCHEMA_VERSION: u32 = 3;
+const INDEX_SCHEMA_VERSION: u32 = 4;
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const STATUS_EMIT_INTERVAL: Duration = Duration::from_millis(150);
 const SCHEDULER_TICK: Duration = Duration::from_millis(250);
@@ -42,7 +42,6 @@ const IGNORED_DIRECTORIES: &[&str] = &[
     "coverage",
     "__pycache__",
     ".cache",
-    "vendor",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -124,11 +123,14 @@ impl LiveFileCatalog {
         if self.database.is_none() || self.revision != revision {
             if let (Some(database), Some(paths)) = (&mut self.database, incremental) {
                 let tx = database.transaction().map_err(|error| error.to_string())?;
+                let git = git2::Repository::discover(&project.path).ok();
                 for path in paths {
-                    if let Some(candidate) = candidate_for_existing_path(project, &path)? {
+                    if let Some(candidate) =
+                        candidate_for_existing_path(project, &path, git.as_ref())?
+                    {
                         tx.execute(
-                            "INSERT OR IGNORE INTO indexed_files VALUES (?1)",
-                            [candidate.relative_path],
+                            "INSERT OR REPLACE INTO indexed_files VALUES (?1, ?2)",
+                            params![candidate.relative_path, candidate.is_ignored],
                         )
                         .map_err(|error| error.to_string())?;
                     } else if let Ok(relative) = path.strip_prefix(&project.path) {
@@ -150,16 +152,16 @@ impl LiveFileCatalog {
                 let mut database =
                     Connection::open_in_memory().map_err(|error| error.to_string())?;
                 database
-                    .execute_batch("CREATE TABLE indexed_files(relative_path TEXT PRIMARY KEY)")
+                    .execute_batch("CREATE TABLE indexed_files(relative_path TEXT PRIMARY KEY, is_ignored INTEGER NOT NULL)")
                     .map_err(|error| error.to_string())?;
                 let tx = database.transaction().map_err(|error| error.to_string())?;
                 {
                     let mut insert = tx
-                        .prepare("INSERT INTO indexed_files VALUES (?1)")
+                        .prepare("INSERT INTO indexed_files VALUES (?1, ?2)")
                         .map_err(|error| error.to_string())?;
                     for candidate in candidates {
                         insert
-                            .execute([candidate.relative_path])
+                            .execute(params![candidate.relative_path, candidate.is_ignored])
                             .map_err(|error| error.to_string())?;
                     }
                 }
@@ -232,11 +234,19 @@ struct IndexCandidate {
     relative_path: String,
     size: u64,
     modified_ns: i64,
+    is_ignored: bool,
 }
 
 impl IndexCandidate {
+    fn allows_content_search(&self) -> bool {
+        !self.is_ignored
+            && !self.relative_path.rsplit_once('/').is_some_and(|(parent, _)| {
+                parent.split('/').any(|name| name.eq_ignore_ascii_case("vendor"))
+            })
+    }
+
     fn content_bytes(&self) -> u64 {
-        if self.size <= MAX_FILE_BYTES {
+        if self.allows_content_search() && self.size <= MAX_FILE_BYTES {
             self.size
         } else {
             0
@@ -244,7 +254,7 @@ impl IndexCandidate {
     }
 
     fn read_content(&self, full_text: bool) -> Option<(String, TextEncoding)> {
-        if full_text && self.size <= MAX_FILE_BYTES {
+        if full_text && self.allows_content_search() && self.size <= MAX_FILE_BYTES {
             read_text_file(&self.path).ok()
         } else {
             None
@@ -803,17 +813,27 @@ fn event_requires_rebuild(project_path: &Path, event: &Event) -> bool {
     })
 }
 
-fn is_under_ignored_directory(project_path: &Path, path: &Path) -> bool {
+pub(super) fn is_under_ignored_directory(project_path: &Path, path: &Path) -> bool {
     path.strip_prefix(project_path)
         .ok()
         .is_some_and(|relative| {
-            relative.components().any(|component| {
+            let mut components = relative.components().peekable();
+            while let Some(component) = components.next() {
                 let name = component.as_os_str().to_string_lossy();
-                IGNORED_DIRECTORIES
-                    .iter()
-                    .any(|ignored| name.eq_ignore_ascii_case(ignored))
-            })
+                let excluded_directory = is_hard_excluded_directory(&name)
+                    && (components.peek().is_some() || path.is_dir());
+                if name.eq_ignore_ascii_case(".git") || excluded_directory {
+                    return true;
+                }
+            }
+            false
         })
+}
+
+fn is_hard_excluded_directory(name: &str) -> bool {
+    IGNORED_DIRECTORIES
+        .iter()
+        .any(|ignored| name.eq_ignore_ascii_case(ignored))
 }
 
 fn removed_path_had_indexed_children(
@@ -978,13 +998,17 @@ fn reconciliation_paths(
         Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| format!("Failed to open index for reconciliation: {error}"))?;
     let mut statement = connection
-        .prepare("SELECT relative_path, size, modified_ns FROM indexed_files")
+        .prepare("SELECT relative_path, size, modified_ns, is_ignored FROM indexed_files")
         .map_err(|error| format!("Failed to read indexed file metadata: {error}"))?;
     let rows = statement
         .query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                (row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)?),
+                (
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, bool>(3)?,
+                ),
             ))
         })
         .map_err(|error| format!("Failed to query indexed file metadata: {error}"))?;
@@ -993,7 +1017,8 @@ fn reconciliation_paths(
         .map_err(|error| format!("Failed to collect indexed file metadata: {error}"))?;
     let mut paths: HashSet<PathBuf> = pending_paths.iter().cloned().collect();
     for candidate in candidates {
-        if old.remove(&candidate.relative_path) != Some((candidate.size, candidate.modified_ns)) {
+        let current = (candidate.size, candidate.modified_ns, candidate.is_ignored);
+        if old.remove(&candidate.relative_path) != Some(current) {
             paths.insert(candidate.path);
         }
     }
@@ -1417,25 +1442,28 @@ where
     F: FnMut(u64, u64, u64),
 {
     let filter_root = project.path.clone();
+    let git = git2::Repository::discover(&project.path).ok();
     let mut builder = WalkBuilder::new(&project.path);
     builder
         .hidden(false)
         .follow_links(false)
         .parents(true)
         .ignore(true)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
         .add_custom_ignore_filename(".rgignore")
         .filter_entry(move |entry| {
-            if entry.depth() == 0 || !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            if entry.depth() == 0 {
                 return true;
             }
             let name = entry.file_name().to_string_lossy();
-            let is_builtin = IGNORED_DIRECTORIES
-                .iter()
-                .any(|ignored| name.eq_ignore_ascii_case(ignored));
-            !is_builtin && entry.path().starts_with(&filter_root)
+            if name.eq_ignore_ascii_case(".git") {
+                return false;
+            }
+            let hard_excluded = entry.file_type().is_some_and(|kind| kind.is_dir())
+                && is_hard_excluded_directory(&name);
+            !hard_excluded && entry.path().starts_with(&filter_root)
         });
 
     let mut candidates = Vec::new();
@@ -1479,15 +1507,15 @@ where
             skipped += 1;
             continue;
         };
-        if metadata.len() <= MAX_FILE_BYTES {
-            discovered_bytes = discovered_bytes.saturating_add(metadata.len());
-        }
-        candidates.push(IndexCandidate {
+        let candidate = IndexCandidate {
             path: entry.path().to_path_buf(),
             relative_path,
             size: metadata.len(),
             modified_ns: modified_ns(&metadata),
-        });
+            is_ignored: is_git_ignored(git.as_ref(), entry.path()),
+        };
+        discovered_bytes = discovered_bytes.saturating_add(candidate.content_bytes());
+        candidates.push(candidate);
         progress(candidates.len() as u64, discovered_bytes, skipped);
     }
     Ok(candidates)
@@ -1505,6 +1533,7 @@ fn modified_ns(metadata: &fs::Metadata) -> i64 {
 fn candidate_for_existing_path(
     project: &ResolvedProject,
     path: &Path,
+    git: Option<&git2::Repository>,
 ) -> Result<Option<IndexCandidate>, String> {
     let relative_path = match path
         .strip_prefix(&project.path)
@@ -1520,8 +1549,11 @@ fn candidate_for_existing_path(
         Ok(_) | Err(_) => return Ok(None),
     };
 
-    if is_under_ignored_directory(&project.path, path)
-        || path_is_ignored_by_project_rules(project, path)
+    if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+        || path
+            .parent()
+            .is_some_and(|dir| is_under_ignored_directory(&project.path, dir))
+        || path_is_excluded_by_search_rules(project, path)
     {
         return Ok(None);
     }
@@ -1531,7 +1563,17 @@ fn candidate_for_existing_path(
         relative_path,
         size: metadata.len(),
         modified_ns: modified_ns(&metadata),
+        is_ignored: is_git_ignored(git, path),
     }))
+}
+
+fn is_git_ignored(git: Option<&git2::Repository>, path: &Path) -> bool {
+    super::file_tree::is_entry_git_ignored(
+        git,
+        git.and_then(git2::Repository::workdir),
+        path,
+        false,
+    )
 }
 
 fn first_ignore_file_match(
@@ -1546,7 +1588,7 @@ fn first_ignore_file_match(
             let mut builder = GitignoreBuilder::new(&directory);
             if builder.add(&ignore_path).is_none() {
                 if let Ok(matcher) = builder.build() {
-                    match matcher.matched(path, false) {
+                    match matcher.matched_path_or_any_parents(path, false) {
                         Match::Ignore(_) => return Some(true),
                         Match::Whitelist(_) => return Some(false),
                         Match::None => {}
@@ -1562,38 +1604,11 @@ fn first_ignore_file_match(
     None
 }
 
-fn project_has_git_directory(project: &ResolvedProject) -> bool {
-    let mut directory = Some(project.path.as_path());
-    while let Some(path) = directory {
-        if path.join(".git").exists() {
-            return true;
-        }
-        directory = path.parent();
-    }
-    false
-}
-
-fn path_is_ignored_by_project_rules(project: &ResolvedProject, path: &Path) -> bool {
-    // This mirrors the ignore precedence used by the full walker: .rgignore,
-    // .ignore, repository .gitignore/.git-info-exclude, then global Git
-    // ignore. The closest matching file wins within each rule class.
-    for file_name in [".rgignore", ".ignore"] {
-        if let Some(ignored) = first_ignore_file_match(project, path, file_name) {
-            return ignored;
-        }
-    }
-    if project_has_git_directory(project) {
-        for file_name in [".gitignore", ".git/info/exclude"] {
-            if let Some(ignored) = first_ignore_file_match(project, path, file_name) {
-                return ignored;
-            }
-        }
-        let (global, _) = GitignoreBuilder::new(&project.path).build_global();
-        if global.matched(path, false).is_ignore() {
-            return true;
-        }
-    }
-    false
+fn path_is_excluded_by_search_rules(project: &ResolvedProject, path: &Path) -> bool {
+    [".rgignore", ".ignore"]
+        .into_iter()
+        .find_map(|name| first_ignore_file_match(project, path, name))
+        .unwrap_or(false)
 }
 
 fn update_index_metadata(
@@ -1605,7 +1620,9 @@ fn update_index_metadata(
                 count(*),
                 count(CASE WHEN status = 'indexed' THEN 1 END),
                 count(CASE WHEN status = 'skipped' THEN 1 END),
-                coalesce(sum(CASE WHEN size <= ?1 THEN size ELSE 0 END), 0)
+                coalesce(sum(CASE WHEN size <= ?1 AND is_ignored = 0
+                    AND instr('/' || lower(relative_path), '/vendor/') = 0
+                    THEN size ELSE 0 END), 0)
              FROM indexed_files",
             [MAX_FILE_BYTES],
             |row| {
@@ -1652,6 +1669,7 @@ fn apply_incremental_updates(
         .transaction()
         .map_err(|error| format!("Failed to start incremental index transaction: {error}"))?;
     let has_bigrams = short_queries::ready(&transaction);
+    let git = git2::Repository::discover(&project.path).ok();
     let mut seen = HashSet::new();
     for path in paths {
         let Some(relative_path) = path
@@ -1686,7 +1704,7 @@ fn apply_incremental_updates(
                 .execute("DELETE FROM indexed_files WHERE id = ?1", [row_id])
                 .map_err(|error| format!("Failed to remove outdated index entry: {error}"))?;
         }
-        let Some(candidate) = candidate_for_existing_path(project, path)? else {
+        let Some(candidate) = candidate_for_existing_path(project, path, git.as_ref())? else {
             continue;
         };
         let indexed_at = now_ms() as i64;
@@ -1695,8 +1713,8 @@ fn apply_incremental_updates(
                 transaction
                     .execute(
                         "INSERT INTO indexed_files
-                         (relative_path, size, modified_ns, encoding, status, indexed_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                         (relative_path, size, modified_ns, encoding, status, indexed_at, is_ignored)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                         params![
                             candidate.relative_path,
                             candidate.size as i64,
@@ -1704,6 +1722,7 @@ fn apply_incremental_updates(
                             encoding.as_str(),
                             IndexedFileStatus::Indexed.as_str(),
                             indexed_at,
+                            candidate.is_ignored,
                         ],
                     )
                     .map_err(|error| {
@@ -1725,14 +1744,15 @@ fn apply_incremental_updates(
                 transaction
                     .execute(
                         "INSERT INTO indexed_files
-                         (relative_path, size, modified_ns, encoding, status, indexed_at)
-                         VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+                         (relative_path, size, modified_ns, encoding, status, indexed_at, is_ignored)
+                         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
                         params![
                             candidate.relative_path,
                             candidate.size as i64,
                             candidate.modified_ns,
                             IndexedFileStatus::Skipped.as_str(),
                             indexed_at,
+                            candidate.is_ignored,
                         ],
                     )
                     .map_err(|error| {
@@ -1787,7 +1807,8 @@ where
                modified_ns INTEGER NOT NULL,
                encoding TEXT,
                status TEXT NOT NULL CHECK(status IN ('indexed', 'skipped')),
-               indexed_at INTEGER NOT NULL
+               indexed_at INTEGER NOT NULL,
+               is_ignored INTEGER NOT NULL CHECK(is_ignored IN (0, 1))
              );",
         )
         .map_err(|error| format!("Failed to create project file catalog: {error}"))?;
@@ -1816,8 +1837,8 @@ where
         let mut file_statement = transaction
             .prepare(
                 "INSERT INTO indexed_files
-                 (relative_path, size, modified_ns, encoding, status, indexed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (relative_path, size, modified_ns, encoding, status, indexed_at, is_ignored)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
             .map_err(|error| format!("Failed to prepare indexed file write: {error}"))?;
         let mut fts_statement = full_text
@@ -1843,6 +1864,7 @@ where
                             encoding.as_str(),
                             IndexedFileStatus::Indexed.as_str(),
                             built_at as i64,
+                            candidate.is_ignored,
                         ])
                         .map_err(|error| {
                             format!("Failed to index {}: {error}", candidate.relative_path)
@@ -1871,6 +1893,7 @@ where
                             Option::<String>::None,
                             IndexedFileStatus::Skipped.as_str(),
                             built_at as i64,
+                            candidate.is_ignored,
                         ])
                         .map_err(|error| {
                             format!(
@@ -2354,12 +2377,13 @@ pub(super) fn search_project_entry_index(
     app: &AppHandle,
     project: &ResolvedProject,
     query: &str,
-) -> Result<Vec<super::file_tree::FileTreeEntry>, String> {
+    files_only: bool,
+) -> Result<super::file_tree::ProjectEntrySearchResults, String> {
     if query.trim().is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     with_project_entry_index(app, project, |connection, project| {
-        super::file_tree::search_indexed_project_entries(connection, &project.path, query)
+        super::file_tree::search_indexed_project_entries(connection, &project.path, query, files_only)
     })
 }
 
@@ -2519,11 +2543,12 @@ fn merge_search_candidates(
         })
         .map(|relative| project.path.join(relative))
         .collect();
+    let git = git2::Repository::discover(&project.path).ok();
     paths.extend(pending.into_iter().filter(|path| {
-        candidate_for_existing_path(project, path)
+        candidate_for_existing_path(project, path, git.as_ref())
             .ok()
             .flatten()
-            .is_some()
+            .is_some_and(|candidate| candidate.allows_content_search())
     }));
     paths.into_iter().collect()
 }
@@ -3321,6 +3346,93 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual file search performance benchmark"]
+    fn measure_file_search_first_and_consecutive_queries() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let project = test_project(root);
+        let flag = AtomicBool::new(false);
+        let cache = tempdir().unwrap();
+        let path = cache.path().join("index.sqlite3");
+
+        let cold = Instant::now();
+        let candidates = discover_candidates(&project, &flag, &flag, |_, _, _| {}).unwrap();
+        write_index_database(false, &path, &project, &candidates, &flag, &flag, |_, _, _, _| {})
+            .unwrap();
+        let connection = Connection::open(&path).unwrap();
+        let search = |db, query| {
+            super::super::file_tree::search_indexed_project_entries(db, root, query, false).unwrap()
+        };
+        let first = search(&connection, "frame-");
+        println!("Project: {} paths, cold catalog and first query {:?}, {} matches",
+            candidates.len(), cold.elapsed(), first.total);
+
+        let mut large = Connection::open_in_memory().unwrap();
+        large.execute_batch("CREATE TABLE indexed_files(relative_path TEXT PRIMARY KEY, is_ignored INTEGER NOT NULL)").unwrap();
+        let transaction = large.transaction().unwrap();
+        {
+            let mut insert = transaction.prepare("INSERT INTO indexed_files VALUES (?1, ?2)").unwrap();
+            for n in 0..100_000 {
+                let path = format!("packages/group-{}/feature-{}/src/FileFrameCache-{n}.ts", n % 200, n % 1_000);
+                insert.execute(params![path, n % 10 == 0]).unwrap();
+            }
+        }
+        transaction.commit().unwrap();
+        for query in ["f", "fr", "fra", "frame-", "ffcache", "does-not-exist"] {
+            let started = Instant::now();
+            let result = search(&large, query);
+            println!("100,000 paths: {query:?} {:?}, {} matches", started.elapsed(), result.total);
+        }
+    }
+
+    #[test]
+    fn gitignored_names_remain_searchable_without_indexing_their_contents() {
+        let root = tempdir().unwrap();
+        let cache = tempdir().unwrap();
+        git2::Repository::init(root.path()).unwrap();
+        let rules = root.path().join(".gitignore");
+        fs::write(&rules, "public/vendor/\nprivate/\n").unwrap();
+        let vendor = root.path().join("public/vendor/ppt");
+        let private = root.path().join("private");
+        let dependencies = root.path().join("node_modules");
+        for directory in [&vendor, &private, &dependencies] {
+            fs::create_dir_all(directory).unwrap();
+            fs::write(directory.join("frame-cache.mjs"), "private-needle").unwrap();
+        }
+        let project = test_project(root.path());
+        let flag = AtomicBool::new(false);
+        let candidates = discover_candidates(&project, &flag, &flag, |_, _, _| {}).unwrap();
+        let database = cache.path().join("index.sqlite3");
+        write_index_database(true, &database, &project, &candidates, &flag, &flag, |_, _, _, _| {})
+            .unwrap();
+        let connection = Connection::open(&database).unwrap();
+        let find = |connection: &Connection, project: &ResolvedProject| {
+            super::super::file_tree::search_indexed_project_entries(
+                connection, &project.path, "frame-", true,
+            )
+        };
+        let disk = find(&connection, &project).unwrap();
+        let mut live = LiveFileCatalog::default();
+        let memory = live.query(&project, &flag, find).unwrap();
+        assert_eq!(disk.total, 2);
+        assert_eq!(disk.total, memory.total);
+        assert_eq!(disk.entries[0].relative_path, "private/frame-cache.mjs");
+        assert_eq!(disk.entries[1].relative_path, "public/vendor/ppt/frame-cache.mjs");
+        assert!(disk.entries.iter().chain(&memory.entries).all(|row| row.entry.ignored));
+        assert!(query_candidate_relative_paths(&connection, "private-needle", 10).unwrap().is_empty());
+
+        fs::write(&rules, "public/vendor/\n").unwrap();
+        let dirty = reconciliation_paths(&database, &project, &[]).unwrap();
+        assert!(dirty.contains(&private.join("frame-cache.mjs")));
+        apply_incremental_updates(true, &database, &project, &dirty).unwrap();
+        assert_eq!(
+            query_candidate_relative_paths(&connection, "private-needle", 10).unwrap(),
+            vec!["private/frame-cache.mjs"],
+        );
+        assert!(!find(&connection, &project).unwrap()
+                .entries[0].entry.ignored);
+    }
+
+    #[test]
     fn builds_queryable_trigram_index_and_skips_ignored_and_binary_files() {
         let root = tempdir().unwrap();
         fs::write(root.path().join("source.txt"), "alpha updateWrapper omega").unwrap();
@@ -3412,8 +3524,9 @@ mod tests {
         .unwrap();
         let connection = Connection::open(&db).unwrap();
         let search = |name| {
-            super::super::file_tree::search_indexed_project_entries(&connection, root.path(), name)
+            super::super::file_tree::search_indexed_project_entries(&connection, root.path(), name, false)
                 .unwrap()
+                .entries
                 .len()
         };
         assert_eq!(search("server.log"), 1);
@@ -3449,9 +3562,11 @@ mod tests {
             super::super::file_tree::search_indexed_project_entries(
                 &connection,
                 root.path(),
-                "server.log"
+                "server.log",
+                false,
             )
             .unwrap()
+                .entries
             .len(),
             1
         );
@@ -3493,7 +3608,8 @@ mod tests {
                 connection,
                 &project.path,
                 "child.txt",
-            )
+                false,
+            ).map(|result| result.entries)
         };
         assert!(catalog.query(&project, &cancel, find).unwrap().is_empty());
         let folder = root.path().join("during-pause");

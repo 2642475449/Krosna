@@ -16,7 +16,7 @@ it.each(ASR_LANGUAGES)("preserves mixed-language detection with %s in both HTTP 
   expect(compatible.messages).toHaveLength(count);
   if (context) {
     expect(native.input.messages[0]).toEqual({ role: "system", content: [{ text: context }] });
-    expect(compatible.messages[0]).toEqual({ role: "system", content: context });
+    expect(compatible.messages[0]).toEqual({ role: "system", content: [{ type: "text", text: context }] });
   }
   expect(native.input.messages[count - 1]).toEqual({ role: "user", content: [{ audio: AUDIO }] });
   expect(compatible.messages[count - 1]).toEqual({ role: "user", content: [{ type: "input_audio", input_audio: { data: AUDIO } }] });

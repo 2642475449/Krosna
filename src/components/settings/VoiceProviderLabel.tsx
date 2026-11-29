@@ -1,16 +1,19 @@
-import type { VoicePolishProvider } from "@/lib/voicePolish";
 import deepseekLogo from "@/assets/voice-provider-icons/deepseek.ico";
 import dashscopeLogo from "@/assets/voice-provider-icons/dashscope.ico";
 import mimoLogo from "@/assets/voice-provider-icons/mimo.png";
+import openaiLogo from "@/assets/voice-provider-icons/openai.svg";
 
-const PROVIDER_LOGOS: Record<VoicePolishProvider, string> = {
+export type VoiceProviderIconId = "deepseek" | "dashscope" | "mimo" | "openai";
+
+const PROVIDER_LOGOS: Record<VoiceProviderIconId, string> = {
   deepseek: deepseekLogo,
   dashscope: dashscopeLogo,
   mimo: mimoLogo,
+  openai: openaiLogo,
 };
 
 interface VoiceProviderLabelProps {
-  provider: VoicePolishProvider;
+  provider: VoiceProviderIconId;
   label: string;
 }
 

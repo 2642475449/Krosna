@@ -1,3 +1,4 @@
+import type { VoicePolishStyle } from "@/lib/voicePolish";
 import { invoke } from "@tauri-apps/api/core";
 import type { WebviewAllocations, WebviewMemorySample } from "@/lib/memoryDiagnostics";
 import type { RunnerOutputSnapshot } from "@/lib/runnerOutputSnapshot";
@@ -70,7 +71,7 @@ import type {
   ClaudeMdDetail,
   ClaudeMdScope,
   ClaudeThemeInfo,
-  FileTreeEntry,
+  ProjectEntrySearchResults,
   FileTreeListing,
   PersistentSettings,
   TerminalQuickCommand,
@@ -872,14 +873,16 @@ export async function resolveProjectLink(
   return await invoke("resolve_project_link", { projectPath, path });
 }
 
+export function validateProjectRecentFiles(projectPath: string, paths: string[]): Promise<string[]> {
+  return invoke("validate_project_recent_files", { projectPath, paths });
+}
+
 export async function searchProjectEntries(
   projectPath: string,
-  query: string
-): Promise<FileTreeEntry[]> {
-  return await invoke("search_project_entries", {
-    projectPath,
-    query,
-  });
+  query: string,
+  filesOnly: boolean
+): Promise<ProjectEntrySearchResults> {
+  return await invoke("search_project_entries", { projectPath, query, filesOnly });
 }
 
 export async function renameProjectEntry(
@@ -1440,6 +1443,24 @@ export async function transcribeAudio(options: {
   return invoke<string>("transcribe_audio", options);
 }
 
+export async function transcribeOpenAiAudio(options: {
+  audioBase64: string;
+  mimeType: string;
+  model: string;
+  apiKey: string;
+  baseUrl?: string;
+  prompt?: string | null;
+}): Promise<string> {
+  return invoke<string>("transcribe_openai_audio", {
+    audioBase64: options.audioBase64,
+    mimeType: options.mimeType,
+    model: options.model,
+    apiKey: options.apiKey,
+    baseUrl: options.baseUrl?.trim() ? options.baseUrl.trim() : null,
+    prompt: options.prompt?.trim() ? options.prompt.trim() : null,
+  });
+}
+
 export async function startLiveAsr(
   sessionId: string,
   apiKey: string,
@@ -1467,15 +1488,12 @@ export async function cancelLiveAsr(sessionId: string): Promise<void> {
 
 export async function polishVoiceText(
   text: string,
-  provider: string,
   polishModel: string,
   apiKey: string,
-  authMode: string,
-  region: string,
-  style: string,
+  style: VoicePolishStyle,
   instructions = "",
 ): Promise<string> {
-  return await invoke<string>("polish_voice_text", { text, provider, polishModel, apiKey, authMode, region, style, instructions });
+  return invoke<string>("polish_deepseek_voice_text", { text, polishModel, apiKey, style, instructions });
 }
 
 // Git API

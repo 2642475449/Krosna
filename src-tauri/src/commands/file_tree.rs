@@ -193,7 +193,7 @@ pub fn list_project_directory_blocking(
     })
 }
 
-fn is_entry_git_ignored(
+pub(super) fn is_entry_git_ignored(
     repo: Option<&git2::Repository>,
     workdir: Option<&Path>,
     entry_path: &Path,
@@ -250,14 +250,74 @@ pub fn resolve_project_link(
 }
 
 #[tauri::command]
+pub async fn validate_project_recent_files(
+    project_path: String,
+    paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    crate::commands::run_background_task("validate_project_recent_files", move || {
+        let root = normalize_input_path(&project_path);
+        if !root.is_dir() {
+            return Err("project-directory-unavailable".into());
+        }
+        Ok(filter_recent_project_files(&root, paths))
+    })
+    .await
+}
+
+fn filter_recent_project_files(root: &Path, paths: Vec<String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .take(20)
+        .filter(|path| {
+            let requested = Path::new(path);
+            requested.is_absolute()
+                && !super::search_index::is_under_ignored_directory(root, requested)
+                && resolve_target_path(root, Some(path)).is_ok_and(|target| {
+                    target.is_file()
+                        && !super::search_index::is_under_ignored_directory(root, &target)
+                })
+        })
+        .collect()
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEntrySearchResults {
+    pub entries: Vec<ProjectEntrySearchEntry>,
+    pub total: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEntrySearchEntry {
+    #[serde(flatten)]
+    pub entry: FileTreeEntry,
+    pub relative_path: String,
+    pub match_indices: MatchIndices,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct MatchIndices {
+    // Unicode scalar offsets in the displayed name and parent path.
+    pub name: Vec<usize>,
+    pub path: Vec<usize>,
+}
+
+#[tauri::command]
 pub async fn search_project_entries(
     app: tauri::AppHandle,
     project_path: String,
     query: String,
-) -> Result<Vec<FileTreeEntry>, String> {
+    files_only: Option<bool>,
+) -> Result<ProjectEntrySearchResults, String> {
     let project = super::search_index::capture_search_project(&app, &project_path)?;
     crate::commands::run_background_task("search_project_entries", move || {
-        super::search_index::search_project_entry_index(&app, &project, &query)
+        super::search_index::search_project_entry_index(
+            &app,
+            &project,
+            &query,
+            files_only.unwrap_or(false),
+        )
     })
     .await
 }
@@ -266,8 +326,9 @@ pub(crate) fn search_indexed_project_entries(
     connection: &rusqlite::Connection,
     root_path: &Path,
     query: &str,
-) -> Result<Vec<FileTreeEntry>, String> {
-    entry_search::search(connection, root_path, query)
+    files_only: bool,
+) -> Result<ProjectEntrySearchResults, String> {
+    entry_search::search(connection, root_path, query, files_only)
 }
 
 #[tauri::command]
@@ -1377,79 +1438,6 @@ fn matches_text_extension(path: &Path) -> bool {
 
 const MAX_SEARCH_RESULTS: usize = 200;
 
-#[derive(Debug)]
-struct ProjectEntrySearchMatch {
-    entry: FileTreeEntry,
-    score: usize,
-    depth: usize,
-}
-
-fn fuzzy_match_score(value: &str, keyword: &str) -> Option<usize> {
-    let mut keyword_chars = keyword.chars();
-    let mut expected = keyword_chars.next()?;
-    let mut score = 0;
-    let mut previous_match = 0;
-
-    for (index, character) in value.chars().enumerate() {
-        if character != expected {
-            continue;
-        }
-        score += index.saturating_sub(previous_match);
-        previous_match = index + 1;
-        match keyword_chars.next() {
-            Some(next) => expected = next,
-            None => return Some(score),
-        }
-    }
-
-    None
-}
-
-fn project_entry_match_score(name: &str, relative_path: &str, keyword: &str) -> Option<usize> {
-    let lower_name = name.to_lowercase();
-    let lower_path = relative_path.to_lowercase().replace('\\', "/");
-
-    if lower_name == keyword {
-        return Some(0);
-    }
-    if lower_name.starts_with(keyword) {
-        return Some(100 + lower_name.len().saturating_sub(keyword.len()));
-    }
-    if let Some(index) = lower_name.find(keyword) {
-        return Some(200 + index);
-    }
-    if let Some(index) = lower_path.find(keyword) {
-        return Some(300 + index);
-    }
-    if let Some(score) = fuzzy_match_score(&lower_name, keyword) {
-        return Some(400 + score);
-    }
-    fuzzy_match_score(&lower_path, keyword).map(|score| 600 + score)
-}
-
-fn compare_search_matches(
-    left: &ProjectEntrySearchMatch,
-    right: &ProjectEntrySearchMatch,
-) -> Ordering {
-    left.score
-        .cmp(&right.score)
-        .then_with(|| left.depth.cmp(&right.depth))
-        .then_with(|| compare_entries(&left.entry, &right.entry))
-}
-
-fn push_search_match(
-    results: &mut Vec<ProjectEntrySearchMatch>,
-    candidate: ProjectEntrySearchMatch,
-) {
-    // 保持前 200 项有序，避免每个候选都线性查找最差结果。
-    let index = results.partition_point(|entry| compare_search_matches(entry, &candidate).is_le());
-    if index >= MAX_SEARCH_RESULTS {
-        return;
-    }
-    results.insert(index, candidate);
-    results.truncate(MAX_SEARCH_RESULTS);
-}
-
 fn compare_entries(left: &FileTreeEntry, right: &FileTreeEntry) -> Ordering {
     match (&left.kind, &right.kind) {
         (FileTreeEntryKind::Directory, FileTreeEntryKind::File) => Ordering::Less,
@@ -1623,44 +1611,26 @@ mod tests {
     }
 
     #[test]
-    fn project_entry_search_prefers_exact_and_prefix_matches() {
-        let exact = project_entry_match_score("dist", "dist", "dist").unwrap();
-        let prefix = project_entry_match_score("distance.ts", "src/distance.ts", "dist").unwrap();
-        let contained =
-            project_entry_match_score("redistribution.ts", "src/redistribution.ts", "dist")
-                .unwrap();
-
-        assert!(exact < prefix);
-        assert!(prefix < contained);
-    }
-
-    #[test]
-    fn project_entry_search_matches_paths_and_fuzzy_names() {
-        assert!(
-            project_entry_match_score("main.rs", "src-tauri/src/main.rs", "tauri/src").is_some()
-        );
-        assert!(project_entry_match_score(
-            "TitleBarQuickSearch.tsx",
-            "src/components/TitleBarQuickSearch.tsx",
-            "tbqs"
-        )
-        .is_some());
-    }
-
-    #[test]
-    fn project_search_keeps_best_results_after_reaching_limit() {
-        let mut results = Vec::new();
-        for score in (0..300).rev() {
-            push_search_match(&mut results, ProjectEntrySearchMatch {
-                entry: FileTreeEntry {
-                    name: format!("file-{score}"), path: String::new(),
-                    kind: FileTreeEntryKind::File, has_children: false, ignored: false,
-                }, score, depth: 0,
-            });
+    fn recent_files_preserve_order_and_exclude_missing_directories_and_build_outputs() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let root = normalize_input_path(project.path().to_str().unwrap());
+        for folder in ["dist", "node_modules/react", "public/vendor/ppt"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
         }
-        assert_eq!(results.len(), MAX_SEARCH_RESULTS);
-        assert_eq!(results.iter().map(|entry| entry.score).collect::<Vec<_>>(),
-            (0..MAX_SEARCH_RESULTS).collect::<Vec<_>>());
+        for file in ["main.rs", "dist/index.html", "public/vendor/ppt/frame-cache.mjs"] {
+            fs::write(root.join(file), "").unwrap();
+        }
+        let path = |relative: &str| display_path(root.join(relative));
+        let valid = filter_recent_project_files(&root, vec![
+            path("public/vendor/ppt/frame-cache.mjs"),
+            path("dist/index.html"),
+            path("node_modules/react"),
+            path("missing.rs"),
+            display_path(outside.path()),
+            path("main.rs"),
+        ]);
+        assert_eq!(valid, [path("public/vendor/ppt/frame-cache.mjs"), path("main.rs")]);
     }
 
     #[test]

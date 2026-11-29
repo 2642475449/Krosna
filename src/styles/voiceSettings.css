@@ -15,3 +15,35 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.app-asr-model-mode-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--cs-border);
+  background: var(--cs-bg-hover);
+  color: var(--cs-text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.app-asr-model-mode-tag[data-mode="realtime"] {
+  border-color: color-mix(in srgb, var(--cs-primary) 32%, transparent);
+  background: color-mix(in srgb, var(--cs-primary) 10%, transparent);
+  color: var(--cs-primary);
+}
+
+.app-asr-model-summary {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--cs-text-secondary);
+}
+
+.app-voice-mono-input input,
+.app-voice-mono-input.ant-input {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}

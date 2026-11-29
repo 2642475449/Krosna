@@ -7,5 +7,6 @@
 | `deepseek.ico` | https://www.deepseek.com/favicon.ico |
 | `dashscope.ico` | https://img.alicdn.com/tfs/TB1_ZXuNcfpK1RjSZFOXXa6nFXa-32-32.ico（阿里云官网 favicon） |
 | `mimo.png` | https://mimo.mi.com/favicon.png |
+| `openai.svg` | 复用仓库内官方 OpenAI 图标（`public/agents/codex.svg`） |
 
 Logo 与商标属于各自服务商，仅用于识别对应服务。

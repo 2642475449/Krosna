@@ -1564,27 +1564,24 @@ it("round-trips voice cleanup model and switch through persistent settings", () 
       ...previous,
       asrModel: "qwen3-asr-flash",
       voicePolishEnabled: false,
-      voicePolishProvider: "dashscope",
       voicePolishApiKey: "polish-test-key",
-      voicePolishModel: "qwen-plus",
+      voicePolishModel: "deepseek-v4-pro",
       voicePolishStyle: "structured",
       voicePolishInstructions: "中文使用简体，其他语言保持原样。",
     });
     expect(useAppStore.getState().voicePolishEnabled).toBe(false);
-    expect(getPersistentSettingsSnapshot().voicePolishModel).toBe("qwen-plus");
+    expect(getPersistentSettingsSnapshot().voicePolishModel).toBe("deepseek-v4-pro");
     expect(getPersistentSettingsSnapshot().voicePolishApiKey).toBe("polish-test-key");
     expect(getPersistentSettingsSnapshot().voicePolishStyle).toBe("structured");
     expect(getPersistentSettingsSnapshot().voicePolishInstructions).toBe("中文使用简体，其他语言保持原样。");
     useAppStore.getState().setAsrModel("mimo-v2.5-asr");
-    expect(useAppStore.getState().voicePolishProvider).toBe("dashscope");
-    expect(useAppStore.getState().voicePolishModel).toBe("qwen-plus");
+    expect(useAppStore.getState().voicePolishModel).toBe("deepseek-v4-pro");
     applyPersistentSettingsToStore({
       ...previous,
       asrModel: "qwen3-asr-flash",
       voicePolishModel: "qwen-flash",
-      voicePolishProvider: "dashscope",
     });
-    expect(useAppStore.getState().voicePolishModel).toBe("qwen-plus");
+    expect(useAppStore.getState().voicePolishModel).toBe("deepseek-flash");
   } finally {
     applyPersistentSettingsToStore(previous);
   }
@@ -1598,7 +1595,6 @@ it("restores independent cleanup credentials and presets through Zustand persist
     removeItem: (key: string) => { values.delete(key); },
   };
   const first = createAppStore(storage);
-  first.getState().setVoicePolishProvider("deepseek");
   first.getState().setVoicePolishApiKey("test-only-credential");
   first.getState().setVoicePolishModel("deepseek-v4-pro");
   first.getState().setVoicePolishEnabled(false);
@@ -1614,6 +1610,24 @@ it("restores independent cleanup credentials and presets through Zustand persist
   second.getState().setVoicePolishInstructions("");
   expect(createAppStore(storage).getState().voicePolishInstructions).toBe("");
   expect(restored.asrApiKey).toBe("");
+});
+
+it.each(["deepseek", "dashscope", "mimo"])("isolates the legacy %s cleanup key during migration", (provider) => {
+  const values = new Map<string, string>([["krosna-settings", JSON.stringify({
+    version: 5,
+    state: { voicePolishProvider: provider, voicePolishAuthMode: "api", voicePolishRegion: "beijing",
+      voicePolishModel: provider === "deepseek" ? "deepseek-v4-pro" : "qwen-plus",
+      voicePolishApiKey: "test-only-credential", voicePolishStyle: "structured" },
+  })]]);
+  const store = createAppStore({
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => { values.set(key, value); },
+    removeItem: (key) => { values.delete(key); },
+  });
+  expect(store.getState().voicePolishApiKey).toBe(provider === "deepseek" ? "test-only-credential" : "");
+  expect(store.getState().voicePolishModel).toBe(provider === "deepseek" ? "deepseek-v4-pro" : "deepseek-flash");
+  expect(store.getState().voicePolishStyle).toBe("structured");
+  expect(JSON.parse(values.get("krosna-settings") ?? "{}").state).not.toHaveProperty("voicePolishProvider");
 });
 
 it("migrates the four former styles from v4 while preserving cleanup credentials", () => {
@@ -1632,7 +1646,7 @@ it("migrates the four former styles from v4 while preserving cleanup credentials
     });
     expect(store.getState().voicePolishStyle).toBe(expected);
     expect(store.getState().voicePolishApiKey).toBe("test-only-credential");
-    expect(JSON.parse(values.get("krosna-settings") ?? "{}").version).toBe(5);
+    expect(JSON.parse(values.get("krosna-settings") ?? "{}").version).toBe(6);
   }
 });
 
@@ -1653,7 +1667,7 @@ it("retires saved custom voice prompts when migrating local settings", () => {
     version?: number;
     state?: { voicePolishCustomPrompt?: string };
   };
-  expect(persisted.version).toBe(5);
+  expect(persisted.version).toBe(6);
   expect(persisted.state?.voicePolishCustomPrompt).toBeUndefined();
 });
 

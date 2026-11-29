@@ -1,3 +1,5 @@
+import { isOpenAiAsrModel } from "./openaiAsr";
+
 export const ASR_LANGUAGES = ["auto", "zh", "en", "ja"] as const;
 
 export type AsrLanguage = (typeof ASR_LANGUAGES)[number];
@@ -7,7 +9,12 @@ export function normalizeAsrLanguage(value: unknown): AsrLanguage {
 }
 
 export function supportsAsrLanguagePreference(model: string): boolean {
-  return model.startsWith("qwen3-asr-flash") || model === "qwen-audio-3.0-asr-flash-streaming";
+  const normalized = model.trim();
+  return (
+    normalized.startsWith("qwen3-asr-flash") ||
+    normalized === "qwen-audio-3.0-asr-flash-streaming" ||
+    isOpenAiAsrModel(normalized)
+  );
 }
 
 // 使用识别上下文提供软偏好，不设置会限制单一语种的 language 参数。

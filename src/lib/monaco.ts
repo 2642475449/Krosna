@@ -11,63 +11,52 @@ export const MONACO_SCROLLBAR_OPTIONS = {
   },
 } as const;
 
+// Keep application-specific associations ahead of Monaco's bundled defaults.
+const editorFileNames = new Map([
+  [".gitignore", "shell"],
+  ["gnumakefile", "makefile"],
+  ["makefile", "makefile"],
+]);
+
+const editorExtensions = new Map([
+  // These TextMate languages do not have their own Monaco file associations.
+  [".cs", "csharp"],
+  [".jsx", "jsx"],
+  [".toml", "toml"],
+  [".tsx", "tsx"],
+  [".vue", "vue"],
+  // Preserve existing associations and fill gaps in the bundled metadata.
+  [".cfg", "ini"],
+  [".conf", "ini"],
+  [".cp", "cpp"],
+  [".env", "shell"],
+  [".h", "cpp"],
+  [".pyi", "python"],
+  [".zsh", "shell"],
+]);
+
 export function getMonacoLanguage(filePath: string): string {
   const normalizedPath = filePath.replace(/[\\/]+$/, "");
-  const fileName = normalizedPath.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() ?? "";
-  const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
+  const fileName = normalizedPath.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  const languages = monaco.languages.getLanguages();
+  const namedLanguage = editorFileNames.get(fileName)
+    ?? languages.find(({ filenames }) => filenames?.some((name) => name.toLowerCase() === fileName))?.id;
+  if (namedLanguage) return namedLanguage;
 
-  const directFileMap: Record<string, string> = {
-    ".gitignore": "shell",
-    "dockerfile": "dockerfile",
-    "makefile": "makefile",
-  };
+  const dot = fileName.lastIndexOf(".");
+  const extension = dot < 0 ? "" : fileName.slice(dot);
+  const override = editorExtensions.get(extension);
+  if (override) return override;
 
-  if (directFileMap[fileName]) {
-    return directFileMap[fileName];
+  let bestMatch = { id: "plaintext", length: 0 };
+  for (const language of languages) {
+    for (const suffix of language.extensions ?? []) {
+      if (suffix.length > bestMatch.length && fileName.endsWith(suffix.toLowerCase())) {
+        bestMatch = { id: language.id, length: suffix.length };
+      }
+    }
   }
-
-  const extensionMap: Record<string, string> = {
-    ts: "typescript",
-    tsx: "tsx",
-    js: "javascript",
-    jsx: "jsx",
-    json: "json",
-    md: "markdown",
-    rs: "rust",
-    py: "python",
-    go: "go",
-    java: "java",
-    vue: "vue",
-    c: "c",
-    h: "cpp",
-    cpp: "cpp",
-    hpp: "cpp",
-    css: "css",
-    scss: "scss",
-    less: "less",
-    html: "html",
-    htm: "html",
-    xml: "xml",
-    yml: "yaml",
-    yaml: "yaml",
-    toml: "toml",
-    sh: "shell",
-    bash: "shell",
-    zsh: "shell",
-    ps1: "powershell",
-    bat: "bat",
-    sql: "sql",
-    txt: "plaintext",
-    log: "plaintext",
-    env: "shell",
-    ini: "ini",
-    conf: "ini",
-    cfg: "ini",
-    lock: "plaintext",
-    csv: "plaintext",
-  };
-
-  return extensionMap[extension] ?? "plaintext";
+  return bestMatch.id;
 }
 
 export function getMonacoThemeName(isDark: boolean): string {

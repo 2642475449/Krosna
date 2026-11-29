@@ -4,8 +4,7 @@ use serde_json::{json, Value};
 
 use crate::database::Database;
 
-const MIMO_API_ENDPOINT: &str = "https://api.xiaomimimo.com/v1/chat/completions";
-const MIMO_TOKEN_PLAN_ENDPOINT: &str = "https://token-plan-cn.xiaomimimo.com/v1/chat/completions";
+const DEEPSEEK_POLISH_ENDPOINT: &str = "https://api.deepseek.com/chat/completions";
 const MAX_SOURCE_CHARS: usize = 8_000;
 const MAX_INSTRUCTION_CHARS: usize = 2_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -77,35 +76,8 @@ fn polish_system_prompt(style: &str, instructions: &str) -> Result<String, Strin
     Ok(prompt)
 }
 
-fn polish_endpoint(provider: &str, auth_mode: &str, region: &str) -> (&'static str, &'static str) {
-    if provider == "deepseek" {
-        (
-            "https://api.deepseek.com/chat/completions",
-            "deepseek-flash",
-        )
-    } else if provider == "dashscope" {
-        let endpoint = match region {
-            "singapore" => {
-                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
-            }
-            "us" => "https://dashscope-us.aliyuncs.com/compatible-mode/v1/chat/completions",
-            _ => "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
-        };
-        (endpoint, "qwen-plus")
-    } else if auth_mode == "api" {
-        (MIMO_API_ENDPOINT, "mimo-v2.6-flash")
-    } else {
-        (MIMO_TOKEN_PLAN_ENDPOINT, "mimo-v2.6-flash")
-    }
-}
-
-fn is_allowed_polish_model(provider: &str, model: &str) -> bool {
-    match provider {
-        "deepseek" => matches!(model, "deepseek-flash" | "deepseek-v4-pro"),
-        "dashscope" => model == "qwen-plus",
-        "mimo" => matches!(model, "mimo-v2.6-flash" | "mimo-v2.6-pro"),
-        _ => false,
-    }
+fn is_allowed_polish_model(model: &str) -> bool {
+    matches!(model, "deepseek-flash" | "deepseek-v4-pro")
 }
 
 fn completion_text(payload: &Value) -> Option<&str> {
@@ -162,24 +134,18 @@ fn faithful_review(review: &str) -> bool {
     verdict.len() == 1 && verdict.get("faithful") == Some(&Value::Bool(true))
 }
 
-fn completion_payload(provider: &str, model: &str, messages: Value, max_tokens: usize) -> Value {
-    let mut payload = json!({ "model": model, "messages": messages, "stream": false });
-    // qwen-plus 别名可能映射到不支持 max_completion_tokens 的版本。
-    let token_field = if provider == "mimo" {
-        "max_completion_tokens"
-    } else {
-        "max_tokens"
-    };
-    payload[token_field] = json!(max_tokens);
-    if provider == "deepseek" || provider == "mimo" {
-        payload["thinking"] = json!({ "type": "disabled" });
-    }
-    payload
+fn completion_payload(model: &str, messages: Value, max_tokens: usize) -> Value {
+    json!({
+        "model": model,
+        "messages": messages,
+        "stream": false,
+        "max_tokens": max_tokens,
+        "thinking": { "type": "disabled" },
+    })
 }
 
 async fn polish_with_review<F, Fut>(
     source: &str,
-    provider: &str,
     model: &str,
     style: &str,
     instructions: &str,
@@ -191,7 +157,6 @@ where
 {
     let system_prompt = polish_system_prompt(style, instructions)?;
     let candidate = complete(completion_payload(
-        provider,
         model,
         json!([
             { "role": "system", "content": system_prompt },
@@ -209,7 +174,6 @@ where
         let review_input =
             json!({ "source": source, "result": output, "preferences": instructions });
         let review = complete(completion_payload(
-            provider,
             model,
             json!([
                 { "role": "system", "content": REVIEW_PROMPT },
@@ -227,19 +191,13 @@ where
 
 async fn request_completion(
     client: &reqwest::Client,
-    endpoint: &str,
     payload: Value,
-    provider: &str,
-    auth_mode: &str,
     api_key: &str,
 ) -> Result<String, String> {
-    let request = client.post(endpoint).json(&payload);
-    let request = if provider != "mimo" || auth_mode != "api" {
-        request.bearer_auth(api_key.trim())
-    } else {
-        request.header("api-key", api_key.trim())
-    };
-    let response = request
+    let response = client
+        .post(DEEPSEEK_POLISH_ENDPOINT)
+        .bearer_auth(api_key.trim())
+        .json(&payload)
         .send()
         .await
         .map_err(|error| format!("语音整理请求失败: {error}"))?;
@@ -256,13 +214,10 @@ async fn request_completion(
 }
 
 #[tauri::command]
-pub async fn polish_voice_text(
+pub async fn polish_deepseek_voice_text(
     text: String,
-    provider: String,
     polish_model: String,
     api_key: String,
-    auth_mode: String,
-    region: String,
     style: String,
     instructions: Option<String>,
     database: tauri::State<'_, Arc<Database>>,
@@ -275,13 +230,12 @@ pub async fn polish_voice_text(
         return Err("缺少智能整理服务 API Key".into());
     }
 
-    let (endpoint, default_model) = polish_endpoint(&provider, &auth_mode, &region);
     let model = if polish_model.trim().is_empty() {
-        default_model
+        "deepseek-flash"
     } else {
         polish_model.trim()
     };
-    if !is_allowed_polish_model(&provider, model) {
+    if !is_allowed_polish_model(model) {
         return Err("整理模型不在可选列表中".into());
     }
 
@@ -296,11 +250,10 @@ pub async fn polish_voice_text(
     .map_err(|error| format!("创建语音整理客户端失败: {error}"))?;
     polish_with_review(
         source,
-        &provider,
         model,
         &style,
         instructions.as_deref().unwrap_or_default(),
-        |payload| request_completion(&client, endpoint, payload, &provider, &auth_mode, &api_key),
+        |payload| request_completion(&client, payload, &api_key),
     )
     .await
 }
@@ -310,35 +263,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selects_provider_and_region() {
-        assert_eq!(
-            polish_endpoint("mimo", "api", "beijing").1,
-            "mimo-v2.6-flash"
-        );
-        assert!(polish_endpoint("dashscope", "api", "singapore")
-            .0
-            .contains("dashscope-intl"));
-        assert!(polish_endpoint("dashscope", "api", "us")
-            .0
-            .contains("dashscope-us"));
-    }
-
-    #[test]
-    fn only_allows_models_provided_for_the_selected_provider() {
-        assert!(is_allowed_polish_model("dashscope", "qwen-plus"));
-        assert!(!is_allowed_polish_model("dashscope", "qwen-flash"));
-        assert!(!is_allowed_polish_model("mimo", "qwen-plus"));
-        assert!(is_allowed_polish_model("mimo", "mimo-v2.6-flash"));
-        assert!(is_allowed_polish_model("mimo", "mimo-v2.6-pro"));
-        assert!(!is_allowed_polish_model("mimo", "mimo-v2.5-pro"));
-        assert!(is_allowed_polish_model("deepseek", "deepseek-flash"));
-        assert!(is_allowed_polish_model("deepseek", "deepseek-v4-pro"));
-        assert!(!is_allowed_polish_model("deepseek", "deepseek-chat"));
-        assert!(!is_allowed_polish_model("unknown", "deepseek-flash"));
-        assert_eq!(
-            polish_endpoint("deepseek", "api", "us").0,
-            "https://api.deepseek.com/chat/completions"
-        );
+    fn accepts_only_supported_deepseek_models() {
+        assert!(is_allowed_polish_model("deepseek-flash"));
+        assert!(is_allowed_polish_model("deepseek-v4-pro"));
+        assert!(!is_allowed_polish_model("deepseek-chat"));
+        assert!(!is_allowed_polish_model("qwen-plus"));
     }
 
     #[test]
@@ -368,30 +297,23 @@ mod tests {
             verdict.map(str::to_string).map_err(str::to_string),
         ]));
         let calls = std::cell::Cell::new(0);
-        let result = polish_with_review(
-            source,
-            "deepseek",
-            "deepseek-flash",
-            "paragraphs",
-            "",
-            |payload| {
-                if calls.get() == 1 {
-                    // 审核必须拿到完整原文和候选结果，不能只核对去掉条件后的片段。
-                    let input: Value =
-                        serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap())
-                            .unwrap();
-                    assert_eq!(input["source"], source);
-                    assert_eq!(input["result"], output);
-                }
-                calls.set(calls.get() + 1);
-                std::future::ready(
-                    responses
-                        .borrow_mut()
-                        .pop_front()
-                        .expect("unexpected extra request"),
-                )
-            },
-        )
+        let result = polish_with_review(source, "deepseek-flash", "paragraphs", "", |payload| {
+            if calls.get() == 1 {
+                // 审核必须拿到完整原文和候选结果，不能只核对去掉条件后的片段。
+                let input: Value =
+                    serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap())
+                        .unwrap();
+                assert_eq!(input["source"], source);
+                assert_eq!(input["result"], output);
+            }
+            calls.set(calls.get() + 1);
+            std::future::ready(
+                responses
+                    .borrow_mut()
+                    .pop_front()
+                    .expect("unexpected extra request"),
+            )
+        })
         .await;
         assert_eq!(calls.get(), 2);
         result
@@ -470,12 +392,11 @@ mod tests {
     async fn unchanged_text_does_not_need_an_extra_request() {
         let calls = std::cell::Cell::new(0);
         let source = "他说明天发，我觉得可能还不行。";
-        let result =
-            polish_with_review(source, "mimo", "mimo-v2.6-flash", "paragraphs", "", |_| {
-                calls.set(calls.get() + 1);
-                std::future::ready(Ok(source.to_string()))
-            })
-            .await;
+        let result = polish_with_review(source, "deepseek-flash", "paragraphs", "", |_| {
+            calls.set(calls.get() + 1);
+            std::future::ready(Ok(source.to_string()))
+        })
+        .await;
         assert_eq!(result.unwrap(), source);
         assert_eq!(calls.get(), 1);
     }
@@ -483,17 +404,10 @@ mod tests {
     #[tokio::test]
     async fn invalid_candidate_does_not_trigger_review() {
         let calls = std::cell::Cell::new(0);
-        let result = polish_with_review(
-            "明天见",
-            "deepseek",
-            "deepseek-flash",
-            "paragraphs",
-            "",
-            |_| {
-                calls.set(calls.get() + 1);
-                std::future::ready(Ok("".to_string()))
-            },
-        )
+        let result = polish_with_review("明天见", "deepseek-flash", "paragraphs", "", |_| {
+            calls.set(calls.get() + 1);
+            std::future::ready(Ok("".to_string()))
+        })
         .await;
         assert!(result.is_err());
         assert_eq!(calls.get(), 1);
@@ -537,19 +451,12 @@ mod tests {
     }
 
     #[test]
-    fn uses_provider_compatible_payloads_for_both_requests() {
-        for provider in ["deepseek", "dashscope", "mimo"] {
-            for limit in [128, 2048] {
-                let payload = completion_payload(provider, "model", json!([]), limit);
-                let field = if provider == "mimo" {
-                    "max_completion_tokens"
-                } else {
-                    "max_tokens"
-                };
-                assert_eq!(payload[field], limit);
-                assert_eq!(payload["stream"], false);
-                assert_eq!(payload.get("thinking").is_some(), provider != "dashscope");
-            }
+    fn uses_deepseek_non_thinking_payloads_for_both_requests() {
+        for limit in [128, 2048] {
+            let payload = completion_payload("deepseek-flash", json!([]), limit);
+            assert_eq!(payload["max_tokens"], limit);
+            assert_eq!(payload["thinking"]["type"], "disabled");
+            assert_eq!(payload["stream"], false);
         }
     }
 }

@@ -1,5 +1,6 @@
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -14,9 +15,22 @@ use tokio_tungstenite::{
 const MIMO_API_CHAT_COMPLETIONS_ENDPOINT: &str = "https://api.xiaomimimo.com/v1/chat/completions";
 const MIMO_TOKEN_PLAN_CHAT_COMPLETIONS_ENDPOINT: &str =
     "https://token-plan-cn.xiaomimimo.com/v1/chat/completions";
+const DEFAULT_OPENAI_ASR_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_ASR_LANGUAGE: &str = "auto";
 const LIVE_ASR_START_TIMEOUT: Duration = Duration::from_secs(15);
 const LIVE_ASR_MODEL: &str = "qwen-audio-3.0-asr-flash-streaming";
+const FUN_ASR_REALTIME_MODEL: &str = "fun-asr-realtime-2026-02-28";
+
+fn is_live_asr_model(model: &str) -> bool {
+    matches!(
+        model.trim(),
+        LIVE_ASR_MODEL | FUN_ASR_REALTIME_MODEL | "fun-asr-realtime"
+    )
+}
+
+fn live_asr_supports_context(model: &str) -> bool {
+    model.trim() == LIVE_ASR_MODEL
+}
 
 /// 实时识别会话由后端持有，以便在 WebSocket 握手时安全携带 API Key。
 #[derive(Clone, Default)]
@@ -53,7 +67,7 @@ pub async fn start_live_asr(
     if api_key.trim().is_empty() {
         return Err("请先在设置中配置语音识别 API Key".into());
     }
-    if model.trim() != LIVE_ASR_MODEL {
+    if !is_live_asr_model(&model) {
         return Err("当前模型不支持实时转写".into());
     }
 
@@ -93,7 +107,7 @@ pub async fn start_live_asr(
             .map_err(|error| format!("连接实时语音服务失败: {error}"))?;
         let (mut writer, mut reader) = socket.split();
         let task_id = new_live_asr_task_id();
-        let start = build_live_asr_start(&task_id, language_context.as_deref());
+        let start = build_live_asr_start(&model, &task_id, language_context.as_deref());
         writer
             .send(Message::Text(start.to_string().into()))
             .await
@@ -166,20 +180,22 @@ pub async fn start_live_asr(
     Ok(())
 }
 
-fn build_live_asr_start(task_id: &str, language_context: Option<&str>) -> Value {
+fn build_live_asr_start(model: &str, task_id: &str, language_context: Option<&str>) -> Value {
     let mut input = json!({});
-    if let Some(context) = language_context.map(str::trim).filter(|text| !text.is_empty()) {
-        // 只传背景上下文，保留自动语种检测，避免 language_hints 限制混合语音。
-        input["context"] = json!([{
-            "role": "user",
-            "content": [{ "type": "input_text", "text": context }]
-        }]);
+    if live_asr_supports_context(model) {
+        if let Some(context) = language_context.map(str::trim).filter(|text| !text.is_empty()) {
+            // 只传背景上下文，保留自动语种检测，避免 language_hints 限制混合语音。
+            input["context"] = json!([{
+                "role": "user",
+                "content": [{ "type": "input_text", "text": context }]
+            }]);
+        }
     }
     json!({
         "header": { "action": "run-task", "task_id": task_id, "streaming": "duplex" },
         "payload": {
             "task_group": "audio", "task": "asr", "function": "recognition",
-            "model": LIVE_ASR_MODEL,
+            "model": model.trim(),
             "parameters": { "format": "pcm", "sample_rate": 16000, "max_sentence_silence": 600 },
             "input": input
         }
@@ -414,6 +430,113 @@ pub async fn transcribe_audio(
         .map_err(|e| format!("读取语音转写结果失败: {e}"))
 }
 
+#[tauri::command]
+pub async fn transcribe_openai_audio(
+    audio_base64: String,
+    mime_type: String,
+    model: String,
+    api_key: String,
+    base_url: Option<String>,
+    prompt: Option<String>,
+    database: tauri::State<'_, std::sync::Arc<crate::database::Database>>,
+) -> Result<String, String> {
+    if api_key.trim().is_empty() {
+        return Err("请先在设置中配置语音识别 API Key".into());
+    }
+    if audio_base64.trim().is_empty() {
+        return Err("未识别到语音内容".into());
+    }
+    if model.trim().is_empty() {
+        return Err("请先在设置中配置语音识别模型".into());
+    }
+
+    let endpoint = resolve_openai_transcription_endpoint(base_url.as_deref())?;
+    let audio_bytes = BASE64_STANDARD
+        .decode(audio_base64.trim())
+        .map_err(|e| format!("解码音频数据失败: {e}"))?;
+    if audio_bytes.is_empty() {
+        return Err("未识别到语音内容".into());
+    }
+
+    let normalized_mime = normalize_mime_type(&mime_type);
+    let file_part = reqwest::multipart::Part::bytes(audio_bytes)
+        .file_name("audio.wav")
+        .mime_str(normalized_mime)
+        .map_err(|e| format!("构造音频表单失败: {e}"))?;
+
+    let mut form = reqwest::multipart::Form::new()
+        .part("file", file_part)
+        .text("model", model.trim().to_string())
+        .text("response_format", "json");
+    if let Some(prompt_text) = prompt.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        form = form.text("prompt", prompt_text.to_string());
+    }
+
+    let proxy = super::network_proxy::load_resolved_proxy(&database)?;
+    let client = crate::network_proxy::apply_proxy_to_client_builder(
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60)),
+        &proxy,
+    )?
+    .build()
+    .map_err(|error| format!("创建语音转写客户端失败: {error}"))?;
+
+    let response = client
+        .post(&endpoint)
+        .bearer_auth(api_key.trim())
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("语音转写请求失败: {e}"))?;
+
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(classify_http_error(
+            status.as_u16(),
+            extract_api_error_message(&body),
+        ));
+    }
+
+    if content_type.contains("application/json") {
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|e| format!("解析语音转写结果失败: {e}"))?;
+        return Ok(sanitize_asr_text(&extract_completion_text(&payload)));
+    }
+
+    response
+        .text()
+        .await
+        .map(|text| sanitize_asr_text(text.trim()))
+        .map_err(|e| format!("读取语音转写结果失败: {e}"))
+}
+
+fn resolve_openai_transcription_endpoint(base_url: Option<&str>) -> Result<String, String> {
+    let raw = base_url
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_OPENAI_ASR_BASE_URL);
+    if !raw.starts_with("http://") && !raw.starts_with("https://") {
+        return Err("OpenAI 接口地址必须以 http:// 或 https:// 开头".into());
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.ends_with("/audio/transcriptions") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{trimmed}/audio/transcriptions"))
+    }
+}
+
 fn build_mimo_asr_request(audio_base64: &str, mime_type: &str, model: &str) -> Value {
     json!({
         "model": model.trim(),
@@ -575,8 +698,9 @@ mod live_start_tests {
     #[test]
     fn preferred_language_is_context_without_a_single_language_restriction() {
         let context = "主要为简体中文，夹杂英文单词和日文。";
-        let start = build_live_asr_start("test-task", Some(context));
+        let start = build_live_asr_start(LIVE_ASR_MODEL, "test-task", Some(context));
         assert_eq!(start["header"]["task_id"], "test-task");
+        assert_eq!(start["payload"]["model"], LIVE_ASR_MODEL);
         assert_eq!(start["payload"]["parameters"]["sample_rate"], 16000);
         assert!(start["payload"]["parameters"].get("language").is_none());
         assert!(start["payload"]["parameters"].get("language_hints").is_none());
@@ -586,10 +710,40 @@ mod live_start_tests {
     }
 
     #[test]
+    fn fun_asr_realtime_omits_qwen_only_context() {
+        let start = build_live_asr_start(FUN_ASR_REALTIME_MODEL, "fun-task", Some("中文优先"));
+        assert_eq!(start["payload"]["model"], FUN_ASR_REALTIME_MODEL);
+        assert_eq!(start["payload"]["input"], json!({}));
+    }
+
+    #[test]
     fn automatic_detection_does_not_add_context() {
         for context in [None, Some(""), Some(" \n\t")] {
-            assert_eq!(build_live_asr_start("task", context)["payload"]["input"], json!({}));
+            assert_eq!(
+                build_live_asr_start(LIVE_ASR_MODEL, "task", context)["payload"]["input"],
+                json!({})
+            );
         }
+    }
+
+    #[test]
+    fn resolves_openai_transcription_endpoints() {
+        assert_eq!(
+            resolve_openai_transcription_endpoint(None).unwrap(),
+            "https://api.openai.com/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            resolve_openai_transcription_endpoint(Some("https://proxy.example.com/v1/")).unwrap(),
+            "https://proxy.example.com/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            resolve_openai_transcription_endpoint(Some(
+                "https://proxy.example.com/v1/audio/transcriptions"
+            ))
+            .unwrap(),
+            "https://proxy.example.com/v1/audio/transcriptions"
+        );
+        assert!(resolve_openai_transcription_endpoint(Some("ftp://invalid")).is_err());
     }
 
     #[test]

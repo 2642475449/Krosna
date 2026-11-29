@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { searchProjectEntries } from "@/lib/api";
-import type { FileTreeEntry } from "@/types";
+import type { ProjectEntrySearchResults } from "@/types";
 import { useProjectEntrySearch } from "./useProjectEntrySearch";
 
 vi.mock("@/lib/api", () => ({ searchProjectEntries: vi.fn() }));
@@ -20,11 +20,16 @@ function render(project: string | undefined, query: string) {
 }
 
 function nextReply() {
-  let resolve!: (entries: FileTreeEntry[]) => void;
+  let resolve!: (results: ProjectEntrySearchResults) => void;
   vi.mocked(searchProjectEntries).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-  return async (...paths: string[]) => act(async () => resolve(paths.map((path) => ({
-    kind: "file", path, name: path.split("/").pop()!, hasChildren: false,
-  }))));
+  return async (...paths: string[]) => act(async () => resolve({
+    total: paths.length,
+    entries: paths.map((path) => ({
+      kind: "file", path, name: path.split("/").pop()!, hasChildren: false,
+      relativePath: path.replace("/repo/", ""),
+      matchIndices: { name: [], path: [] },
+    })),
+  }));
 }
 
 beforeEach(() => {
@@ -39,22 +44,22 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("starts immediately, filters existing paths and coalesces a burst to the latest query", async () => {
+it("starts immediately, keeps stale matches out of the current query and coalesces a burst to the latest query", async () => {
   const first = nextReply();
   const second = nextReply();
   const latest = nextReply();
   await render("/repo", "s");
-  expect(searchProjectEntries).toHaveBeenCalledWith("/repo", "s");
+  expect(searchProjectEntries).toHaveBeenCalledWith("/repo", "s", false);
   await first("/repo/src/Builder.ts", "/repo/spec.ts");
   await render("/repo", "sb");
-  expect(state.entries.map((item) => item.name)).toEqual(["Builder.ts"]);
+  expect(state.entries.map((item) => item.name)).toEqual([]);
   expect(state.showLoading).toBe(false);
   await render("/repo", "sbu");
   await render("/repo", "sbui");
   expect(searchProjectEntries).toHaveBeenCalledTimes(2);
   await second("/repo/obsolete.ts");
-  expect(searchProjectEntries).toHaveBeenLastCalledWith("/repo", "sbui");
-  expect(state.entries.map((item) => item.name)).toEqual(["Builder.ts"]);
+  expect(searchProjectEntries).toHaveBeenLastCalledWith("/repo", "sbui", false);
+  expect(state.entries.map((item) => item.name)).toEqual([]);
   await latest("/repo/src/Builder.ts", "/repo/src/BuildTests.ts");
   expect(state.entries).toHaveLength(2);
   expect(state.pending).toBe(false);
@@ -68,7 +73,7 @@ it("delays only loading feedback and isolates project changes, closing and failu
   await act(async () => vi.advanceTimersByTime(200));
   expect(state.showLoading).toBe(true);
   await render("/new", "file");
-  expect(searchProjectEntries).toHaveBeenLastCalledWith("/new", "file");
+  expect(searchProjectEntries).toHaveBeenLastCalledWith("/new", "file", false);
   await old("/old/file.ts");
   expect(state.entries).toEqual([]);
   await render(undefined, "file");
@@ -92,7 +97,7 @@ it("keeps the original input pending across the native catalog timeout", async (
   expect(state.failed).toBe(false);
   await act(async () => vi.advanceTimersByTime(1));
   expect(searchProjectEntries).toHaveBeenCalledTimes(2);
-  expect(searchProjectEntries).toHaveBeenLastCalledWith("/repo", "archive.log");
+  expect(searchProjectEntries).toHaveBeenLastCalledWith("/repo", "archive.log", false);
   await ready("/repo/archive.log");
   expect(state.entries.map((entry) => entry.name)).toEqual(["archive.log"]);
   expect(state.pending).toBe(false);

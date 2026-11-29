@@ -21,6 +21,9 @@ it("limits soft preferences to models with documented recognition context suppor
   expect(supportsAsrLanguagePreference("qwen3-asr-flash")).toBe(true);
   expect(supportsAsrLanguagePreference("qwen3-asr-flash-2026-02-10")).toBe(true);
   expect(supportsAsrLanguagePreference("qwen-audio-3.0-asr-flash-streaming")).toBe(true);
+  expect(supportsAsrLanguagePreference("gpt-4o-transcribe")).toBe(true);
+  expect(supportsAsrLanguagePreference("gpt-4o-mini-transcribe")).toBe(true);
   expect(supportsAsrLanguagePreference("mimo-v2.5-asr")).toBe(false);
   expect(supportsAsrLanguagePreference("fun-asr-flash-2026-06-15")).toBe(false);
+  expect(supportsAsrLanguagePreference("fun-asr-realtime-2026-02-28")).toBe(false);
 });

@@ -78,14 +78,18 @@ import {
   startLiveAsr,
   finishLiveAsr,
   transcribeAudio,
+  transcribeOpenAiAudio,
   polishVoiceText,
 } from "@/lib/api";
 import { VoicePolishModePicker } from "@/components/settings/VoicePolishModePicker";
 import { VoiceSettingsDisclosure, VoiceSettingsField, VoiceSettingsSection } from "@/components/settings/VoiceSettingsLayout";
 import { VoiceLanguagePicker } from "@/components/settings/VoiceLanguagePicker";
 import type { DashScopeAsrModel } from "@/lib/dashscopeAsr";
+import { getAsrLanguageContext } from "@/lib/asrLanguage";
+import { FUN_ASR_REALTIME_MODEL, isLiveAsrModel, LIVE_DASHSCOPE_ASR_MODEL } from "@/lib/asrRuntime";
+import { DEFAULT_OPENAI_ASR_BASE_URL, DEFAULT_OPENAI_ASR_MODEL, isOpenAiAsrModel } from "@/lib/openaiAsr";
 import "@/styles/voiceSettings.css";
-import { availableVoicePolishModels, resolveVoicePolishModel } from "@/lib/voicePolish";
+import { VOICE_POLISH_MODELS, resolveVoicePolishModel } from "@/lib/voicePolish";
 import { VoiceProviderLabel } from "@/components/settings/VoiceProviderLabel";
 import type {
   CommandCatalog,
@@ -586,29 +590,56 @@ type AsrModelOption = {
   descriptionKey: string;
 };
 
-type AsrProvider = "mimo" | "dashscope";
+type AsrProvider = "mimo" | "dashscope" | "openai";
 
 const MIMO_ASR_MODELS: AsrModelOption[] = [
   {
     value: DEFAULT_ASR_MODEL,
     label: "MiMo v2.5 ASR",
-    modeKey: "settings.voiceRecognition.modelOptions.cloud",
+    modeKey: "settings.voiceRecognition.modelOptions.nonRealtime",
     descriptionKey: "settings.voiceRecognition.modelOptions.mimoDescription",
   },
 ];
 
 const DASHSCOPE_ASR_MODELS: AsrModelOption[] = [
   {
-    value: "qwen-audio-3.0-asr-flash-streaming",
+    value: LIVE_DASHSCOPE_ASR_MODEL,
     label: "Qwen-Audio-3.0-ASR-Flash-Streaming",
     modeKey: "settings.voiceRecognition.modelOptions.realtime",
     descriptionKey: "settings.voiceRecognition.modelOptions.qwenStreamingDescription",
+  },
+  {
+    value: FUN_ASR_REALTIME_MODEL,
+    label: "Fun-ASR-Realtime (2026-02-28)",
+    modeKey: "settings.voiceRecognition.modelOptions.realtime",
+    descriptionKey: "settings.voiceRecognition.modelOptions.funRealtimeDescription",
   },
   {
     value: "qwen3-asr-flash",
     label: "Qwen3-ASR-Flash",
     modeKey: "settings.voiceRecognition.modelOptions.nonRealtime",
     descriptionKey: "settings.voiceRecognition.modelOptions.qwenFlashDescription",
+  },
+  {
+    value: "fun-asr-flash-2026-06-15",
+    label: "Fun-ASR-Flash (2026-06-15)",
+    modeKey: "settings.voiceRecognition.modelOptions.nonRealtime",
+    descriptionKey: "settings.voiceRecognition.modelOptions.funFlashDescription",
+  },
+];
+
+const OPENAI_ASR_MODELS: AsrModelOption[] = [
+  {
+    value: DEFAULT_OPENAI_ASR_MODEL,
+    label: "GPT-4o Transcribe",
+    modeKey: "settings.voiceRecognition.modelOptions.nonRealtime",
+    descriptionKey: "settings.voiceRecognition.modelOptions.openaiTranscribeDescription",
+  },
+  {
+    value: "gpt-4o-mini-transcribe",
+    label: "GPT-4o Mini Transcribe",
+    modeKey: "settings.voiceRecognition.modelOptions.nonRealtime",
+    descriptionKey: "settings.voiceRecognition.modelOptions.openaiMiniTranscribeDescription",
   },
 ];
 
@@ -618,13 +649,11 @@ export function VoiceRecognitionPage() {
   const asrAuthMode = useAppStore((s) => s.asrAuthMode);
   const asrModel = useAppStore((s) => s.asrModel);
   const asrRegion = useAppStore((s) => s.asrRegion);
+  const asrBaseUrl = useAppStore((s) => s.asrBaseUrl);
   const asrLanguage = useAppStore((s) => s.asrLanguage);
   const voicePolishEnabled = useAppStore((s) => s.voicePolishEnabled);
   const voicePolishModel = useAppStore((s) => s.voicePolishModel);
-  const voicePolishProvider = useAppStore((s) => s.voicePolishProvider);
   const voicePolishApiKey = useAppStore((s) => s.voicePolishApiKey);
-  const voicePolishAuthMode = useAppStore((s) => s.voicePolishAuthMode);
-  const voicePolishRegion = useAppStore((s) => s.voicePolishRegion);
   const voicePolishStyle = useAppStore((s) => s.voicePolishStyle);
   const voicePolishInstructions = useAppStore((s) => s.voicePolishInstructions);
   const setVoicePolishInstructions = useAppStore((s) => s.setVoicePolishInstructions);
@@ -634,12 +663,10 @@ export function VoiceRecognitionPage() {
   const setAsrAuthMode = useAppStore((s) => s.setAsrAuthMode);
   const setAsrModel = useAppStore((s) => s.setAsrModel);
   const setAsrRegion = useAppStore((s) => s.setAsrRegion);
+  const setAsrBaseUrl = useAppStore((s) => s.setAsrBaseUrl);
   const setVoicePolishEnabled = useAppStore((s) => s.setVoicePolishEnabled);
   const setVoicePolishModel = useAppStore((s) => s.setVoicePolishModel);
-  const setVoicePolishProvider = useAppStore((s) => s.setVoicePolishProvider);
   const setVoicePolishApiKey = useAppStore((s) => s.setVoicePolishApiKey);
-  const setVoicePolishAuthMode = useAppStore((s) => s.setVoicePolishAuthMode);
-  const setVoicePolishRegion = useAppStore((s) => s.setVoicePolishRegion);
   const setVoicePolishStyle = useAppStore((s) => s.setVoicePolishStyle);
   const setVoiceShortcut = useAppStore((s) => s.setVoiceShortcut);
   const setVoiceTriggerVisible = useAppStore((s) => s.setVoiceTriggerVisible);
@@ -650,34 +677,48 @@ export function VoiceRecognitionPage() {
   const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
   const [isPreparingShortcutRecording, setIsPreparingShortcutRecording] = useState(false);
   const previousShortcutRef = useRef<string | null>(null);
-  const asrProvider: AsrProvider =
-    asrModel.startsWith("fun-asr-flash") || asrModel.startsWith("qwen3-asr-flash") || asrModel.startsWith("qwen-audio-3.0-asr")
+  const asrProvider: AsrProvider = isOpenAiAsrModel(asrModel)
+    ? "openai"
+    : asrModel.startsWith("fun-asr-") || asrModel.startsWith("qwen3-asr-flash") || asrModel.startsWith("qwen-audio-3.0-asr")
       ? "dashscope"
       : "mimo";
   const isDashScopeProvider = asrProvider === "dashscope";
+  const isOpenAiProvider = asrProvider === "openai";
   const providerOptions = [
     { label: <VoiceProviderLabel provider="mimo" label="MiMo" />, value: "mimo" },
     { label: <VoiceProviderLabel provider="dashscope" label="DashScope" />, value: "dashscope" },
+    { label: <VoiceProviderLabel provider="openai" label="OpenAI" />, value: "openai" },
   ];
   const mimoAuthOptions = [
     { label: "Token Plan", value: "token-plan" },
     { label: "API", value: "api" },
   ];
-  const currentModelOptions = isDashScopeProvider ? DASHSCOPE_ASR_MODELS : MIMO_ASR_MODELS;
+  const currentModelOptions = isDashScopeProvider
+    ? DASHSCOPE_ASR_MODELS
+    : isOpenAiProvider
+      ? OPENAI_ASR_MODELS
+      : MIMO_ASR_MODELS;
+  const isRealtimeModel = isLiveAsrModel(asrModel);
   const renderAsrModelOption = (option: { data: AsrModelOption }) => {
     const model = option.data;
     const isSelected = model.value === asrModel;
+    const isRealtime = isLiveAsrModel(model.value);
 
     return (
       <div className="flex min-w-0 items-start gap-3 py-1">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate font-medium text-[var(--cs-text-primary)]">{model.label}</span>
-            <span className="shrink-0 text-xs text-[var(--cs-text-tertiary)]">
+            <span
+              className="app-asr-model-mode-tag shrink-0"
+              data-mode={isRealtime ? "realtime" : "batch"}
+            >
               {t(model.modeKey)}
             </span>
           </div>
-
+          <p className="m-0 text-xs leading-4 text-[var(--cs-text-secondary)]">
+            {t(model.descriptionKey)}
+          </p>
         </div>
         {isSelected && <CheckOutlined className="mt-0.5 shrink-0 text-[var(--cs-primary)]" />}
       </div>
@@ -685,9 +726,11 @@ export function VoiceRecognitionPage() {
   };
   const apiKeyPlaceholder = isDashScopeProvider
     ? t("settings.voiceRecognition.polishingKeyPlaceholder", { provider: "DashScope" })
-    : asrAuthMode === "token-plan"
-      ? t("settings.voiceRecognition.layout.tokenPlanKeyPlaceholder")
-      : t("settings.voiceRecognition.polishingKeyPlaceholder", { provider: "MiMo" });
+    : isOpenAiProvider
+      ? t("settings.voiceRecognition.polishingKeyPlaceholder", { provider: "OpenAI" })
+      : asrAuthMode === "token-plan"
+        ? t("settings.voiceRecognition.layout.tokenPlanKeyPlaceholder")
+        : t("settings.voiceRecognition.polishingKeyPlaceholder", { provider: "MiMo" });
   const apiKeyDesc = t("settings.voiceRecognition.apiKeyDesc");
   const shortcutPlaceholder = t("settings.voiceRecognition.shortcutPlaceholder", {
     defaultValue: "未设置快捷键",
@@ -703,7 +746,11 @@ export function VoiceRecognitionPage() {
     : shortcutDisplay || shortcutPlaceholder;
   const handleProviderChange = (provider: AsrProvider) => {
     if (provider === "dashscope") {
-      setAsrModel("qwen-audio-3.0-asr-flash-streaming");
+      setAsrModel(LIVE_DASHSCOPE_ASR_MODEL);
+      return;
+    }
+    if (provider === "openai") {
+      setAsrModel(DEFAULT_OPENAI_ASR_MODEL);
       return;
     }
     setAsrModel(DEFAULT_ASR_MODEL);
@@ -718,11 +765,8 @@ export function VoiceRecognitionPage() {
     try {
       const output = await polishVoiceText(
         t("settings.voiceRecognition.polishingTestSample"),
-        voicePolishProvider,
-        resolveVoicePolishModel(voicePolishProvider, voicePolishModel),
+        resolveVoicePolishModel(voicePolishModel),
         voicePolishApiKey.trim(),
-        voicePolishAuthMode,
-        voicePolishRegion,
         voicePolishStyle,
         voicePolishInstructions,
       );
@@ -811,51 +855,62 @@ export function VoiceRecognitionPage() {
     setTesting(true);
 
     try {
-      if (asrModel.trim() === "qwen-audio-3.0-asr-flash-streaming") {
+      if (isLiveAsrModel(asrModel)) {
         const sessionId = typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
           : `settings-test-${Date.now()}`;
         await startLiveAsr(sessionId, asrApiKey.trim(), asrModel.trim(), asrRegion, asrLanguage);
         await finishLiveAsr(sessionId);
       } else {
-      const probeDataUrl = await createSilentWavDataUrl();
-      if (isDashScopeProvider) {
-        // DashScope 模型：使用 fetch 直接调用
-        const { buildDashScopeAsrRequest, getDashScopeEndpoint, extractDashScopeAsrText } = await import("@/lib/dashscopeAsr");
-        const endpoint = getDashScopeEndpoint(asrRegion);
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${asrApiKey.trim()}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(buildDashScopeAsrRequest(probeDataUrl, {
-            model: asrModel.trim() as DashScopeAsrModel,
-            region: asrRegion,
-            preferredLanguage: asrLanguage,
-          })),
-        });
+        const probeDataUrl = await createSilentWavDataUrl();
+        if (isDashScopeProvider) {
+          // DashScope 模型：使用 fetch 直接调用
+          const { buildDashScopeAsrRequest, getDashScopeEndpoint, extractDashScopeAsrText } = await import("@/lib/dashscopeAsr");
+          const endpoint = getDashScopeEndpoint(asrRegion);
+          const response = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${asrApiKey.trim()}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(buildDashScopeAsrRequest(probeDataUrl, {
+              model: asrModel.trim() as DashScopeAsrModel,
+              region: asrRegion,
+              preferredLanguage: asrLanguage,
+            })),
+          });
 
-        if (!response.ok) {
-          const errorBody = await response.json().catch(() => null);
-          throw new Error(errorBody?.message || `HTTP ${response.status}`);
+          if (!response.ok) {
+            const errorBody = await response.json().catch(() => null);
+            throw new Error(errorBody?.message || `HTTP ${response.status}`);
+          }
+
+          const result = await response.json();
+          extractDashScopeAsrText(result); // 验证响应格式
+        } else if (isOpenAiProvider) {
+          const separatorIndex = probeDataUrl.indexOf(",");
+          const audioBase64 = separatorIndex >= 0 ? probeDataUrl.slice(separatorIndex + 1) : "";
+          await transcribeOpenAiAudio({
+            audioBase64,
+            mimeType: "audio/wav",
+            model: asrModel.trim(),
+            apiKey: asrApiKey.trim(),
+            baseUrl: asrBaseUrl,
+            prompt: getAsrLanguageContext(asrLanguage) ?? null,
+          });
+        } else {
+          // MiMo 模型：使用 Rust 代理
+          const separatorIndex = probeDataUrl.indexOf(",");
+          const audioBase64 = separatorIndex >= 0 ? probeDataUrl.slice(separatorIndex + 1) : "";
+
+          await transcribeAudio({
+            audioBase64,
+            mimeType: "audio/wav",
+            model: asrModel.trim(),
+            apiKey: asrApiKey.trim(),
+            authMode: asrAuthMode,
+          });
         }
-
-        const result = await response.json();
-        extractDashScopeAsrText(result); // 验证响应格式
-      } else {
-        // MiMo 模型：使用 Rust 代理
-        const separatorIndex = probeDataUrl.indexOf(",");
-        const audioBase64 = separatorIndex >= 0 ? probeDataUrl.slice(separatorIndex + 1) : "";
-
-        await transcribeAudio({
-          audioBase64,
-          mimeType: "audio/wav",
-          model: asrModel.trim(),
-          apiKey: asrApiKey.trim(),
-          authMode: asrAuthMode,
-        });
-      }
       }
 
       const successMsg = t("settings.voiceRecognition.testSuccess", {
@@ -962,11 +1017,37 @@ export function VoiceRecognitionPage() {
           </VoiceSettingsField>
           {isDashScopeProvider ? (
             <VoiceSettingsField htmlFor="voice-asr-region" label={t("settings.voiceRecognition.region")}>
-              <Select id="voice-asr-region" className="w-full" value={asrRegion} onChange={setAsrRegion} options={[
-                { value: "beijing", label: t("settings.voiceRecognition.polishingRegionBeijing") },
-                { value: "singapore", label: t("settings.voiceRecognition.polishingRegionSingapore") },
-                { value: "us", label: t("settings.voiceRecognition.polishingRegionUs") },
-              ]} />
+              <Select id="voice-asr-region" className="w-full" value={asrRegion} onChange={setAsrRegion}
+                aria-describedby={isRealtimeModel && asrRegion === "us" ? "voice-asr-region-hint" : undefined}
+                options={[
+                  { value: "beijing", label: t("settings.voiceRecognition.polishingRegionBeijing") },
+                  { value: "singapore", label: t("settings.voiceRecognition.polishingRegionSingapore") },
+                  {
+                    value: "us",
+                    label: t("settings.voiceRecognition.polishingRegionUs"),
+                    disabled: isRealtimeModel,
+                  },
+                ]} />
+              {isRealtimeModel && asrRegion === "us" && (
+                <p id="voice-asr-region-hint" role="status" className="app-asr-model-summary">
+                  {t("settings.voiceRecognition.realtimeRegionHint")}
+                </p>
+              )}
+            </VoiceSettingsField>
+          ) : isOpenAiProvider ? (
+            <VoiceSettingsField htmlFor="voice-asr-base-url" label={t("settings.voiceRecognition.baseUrlLabel")}>
+              <Input
+                id="voice-asr-base-url"
+                name="voice-asr-base-url"
+                className="app-voice-mono-input w-full"
+                value={asrBaseUrl}
+                onChange={(event) => setAsrBaseUrl(event.target.value)}
+                onBlur={() => setAsrBaseUrl(asrBaseUrl.trim())}
+                placeholder={DEFAULT_OPENAI_ASR_BASE_URL}
+                autoComplete="off"
+                spellCheck={false}
+                allowClear
+              />
             </VoiceSettingsField>
           ) : (
             <VoiceSettingsField htmlFor="voice-asr-auth" label={t("settings.voiceRecognition.polishingAuthLabel")}>
@@ -979,54 +1060,35 @@ export function VoiceRecognitionPage() {
       </VoiceSettingsSection>
 
       <VoiceSettingsSection title={t("settings.voiceRecognition.polishingLabel")} actions={
-        <Tooltip title={t("settings.voiceRecognition.polishingDesc")}>
-          <Switch aria-label={t("settings.voiceRecognition.polishingLabel")}
-            checked={voicePolishEnabled} onChange={setVoicePolishEnabled} />
-        </Tooltip>
+        <div className="flex items-center gap-3">
+          <VoiceProviderLabel provider="deepseek" label="DeepSeek" />
+          <Tooltip title={t("settings.voiceRecognition.polishingDesc")}>
+            <Switch aria-label={t("settings.voiceRecognition.polishingLabel")}
+              checked={voicePolishEnabled} onChange={setVoicePolishEnabled} />
+          </Tooltip>
+        </div>
       }>
         {voicePolishEnabled ? (
           <div className="space-y-4">
             <div className="app-voice-settings-grid items-start">
-              <VoiceSettingsField htmlFor="voice-polish-provider" label={t("settings.voiceRecognition.serviceProvider")}>
-                <Select id="voice-polish-provider" className="w-full" value={voicePolishProvider} onChange={setVoicePolishProvider} options={[
-                  { value: "deepseek", label: <VoiceProviderLabel provider="deepseek" label="DeepSeek" /> },
-                  { value: "dashscope", label: <VoiceProviderLabel provider="dashscope" label="DashScope" /> },
-                  { value: "mimo", label: <VoiceProviderLabel provider="mimo" label="MiMo" /> },
-                ]} />
-              </VoiceSettingsField>
-              <VoicePolishModePicker value={voicePolishStyle} onChange={setVoicePolishStyle} />
               <VoiceSettingsField htmlFor="voice-polish-api-key" label={t("settings.voiceRecognition.apiKey")}>
-                <div className="flex min-w-0 gap-2">
-                <Input.Password id="voice-polish-api-key" name="voice-polish-api-key" className="min-w-0 flex-1" value={voicePolishApiKey}
+                <Input.Password id="voice-polish-api-key" name="voice-polish-api-key" className="w-full" value={voicePolishApiKey}
                   onChange={(event) => setVoicePolishApiKey(event.target.value)} autoComplete="off" spellCheck={false}
-                  placeholder={t("settings.voiceRecognition.polishingKeyPlaceholder", { provider: voicePolishProvider === "deepseek" ? "DeepSeek" : voicePolishProvider === "dashscope" ? "DashScope" : "MiMo" })} />
-                {voicePolishProvider === "mimo" && (
-                  <Select id="voice-polish-auth" aria-label={t("settings.voiceRecognition.polishingAuthLabel")}
-                    className="w-32 shrink-0" value={voicePolishAuthMode} onChange={setVoicePolishAuthMode} options={mimoAuthOptions} />
-                )}
-                {voicePolishProvider === "dashscope" && (
-                  <Select id="voice-polish-region" aria-label={t("settings.voiceRecognition.region")}
-                    className="w-40 shrink-0" value={voicePolishRegion} onChange={setVoicePolishRegion} options={[
-                      { value: "beijing", label: t("settings.voiceRecognition.polishingRegionBeijing") },
-                      { value: "singapore", label: t("settings.voiceRecognition.polishingRegionSingapore") },
-                      { value: "us", label: t("settings.voiceRecognition.polishingRegionUs") },
-                    ]} />
-                )}
-                </div>
+                  placeholder={t("settings.voiceRecognition.polishingKeyPlaceholder", { provider: "DeepSeek" })} />
               </VoiceSettingsField>
               <VoiceSettingsField htmlFor="voice-polish-model" label={t("settings.voiceRecognition.polishingModelLabel")}>
                 <div className="flex min-w-0 items-center gap-2">
                   <Select id="voice-polish-model" className="min-w-0 flex-1"
-                    value={resolveVoicePolishModel(voicePolishProvider, voicePolishModel)} onChange={setVoicePolishModel}
-                    options={availableVoicePolishModels(voicePolishProvider).map((model) => ({ value: model, label: model }))} showSearch={false} />
+                    value={resolveVoicePolishModel(voicePolishModel)} onChange={setVoicePolishModel}
+                    options={VOICE_POLISH_MODELS.map((model) => ({ value: model, label: model }))} showSearch={false} />
                   <Tooltip title={t("settings.voiceRecognition.polishingModelDesc")}>
                     <Button className="shrink-0" loading={polishTesting} onClick={() => void handlePolishTest()}
                       aria-label={t("settings.voiceRecognition.polishingTest")}>{t("settings.voiceRecognition.testButton")}</Button>
                   </Tooltip>
                 </div>
               </VoiceSettingsField>
+              <VoicePolishModePicker value={voicePolishStyle} onChange={setVoicePolishStyle} />
             </div>
-            {!voicePolishApiKey.trim() && <p role="status" className="m-0 text-xs text-[var(--cs-text-secondary)]">{t("settings.voiceRecognition.polishingKeyMissing")}</p>}
             <div className="space-y-2">
               <VoiceSettingsDisclosure title={t("settings.voiceRecognition.polishingInstructionsLabel")}>
                 <Input.TextArea id="voice-polish-instructions" name="voice-polish-instructions" value={voicePolishInstructions}

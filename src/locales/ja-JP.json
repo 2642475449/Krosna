@@ -362,7 +362,10 @@
     "projectSwitcherPlaceholder": "プロジェクトを選択",
     "quickSearch": "検索",
     "quickSearchTooltip": "検索",
-    "quickSearchPlaceholder": "ファイルまたはフォルダーを検索",
+    "quickSearchPlaceholder": "ファイルやフォルダーを検索 · ファイル:行番号",
+    "quickSearchCount": "{{total}} 件中 {{position}} 件目",
+    "quickSearchLimit": "全 {{total}} 件のうち先頭 {{shown}} 件を表示",
+    "quickSearchRecentUnavailable": "最近開いたファイルを取得できません",
     "quickSearchNoProjectPlaceholder": "先にプロジェクトを開いてください",
     "quickSearchEmpty": "一致するファイルまたはフォルダーはありません",
     "quickSearchIndexUnavailable": "ファイル一覧を利用できません。しばらくしてから再試行してください。",
@@ -408,7 +411,7 @@
     "scanBackend": "高速スキャン",
     "truncated": "結果の件数または容量が上限に達しました。一部の一致のみ表示しています。検索範囲を絞ってください。",
     "splitterLabel": "検索結果とコードプレビューの高さを調整",
-    "splitterHint": "左右にドラッグして幅を変更、ダブルクリックでリセット"
+    "splitterHint": "上下にドラッグして高さを変更、ダブルクリックでリセット"
   },
   "statusBar": {
     "pixelPet": {
@@ -2932,7 +2935,6 @@
       "polishingKeyMissing": "API Key 未設定。元の文字起こしを使用します。",
       "polishingKeyPlaceholder": "{{provider}} API Key を入力",
       "polishingKeyDesc": "選択した整理サービスの API Key を入力してください。音声認識とは別に保存します。サービス変更後は Key の再入力が必要です。",
-      "polishingProviderDesc": "音声認識とは独立してテキスト整理サービスを選択します。",
       "headerDesc": "音声認識サービス、ショートカット、文字起こしテストを設定します。",
       "polishingLabel": "スマート整理",
       "polishingSectionTitle": "音声テキストの最適化と整理",
@@ -2992,10 +2994,17 @@
         "cloud": "クラウド",
         "realtime": "リアルタイム",
         "nonRealtime": "バッチ",
-        "mimoDescription": "MiMo クラウド音声認識、Token Plan および API Key に対応。",
-        "qwenStreamingDescription": "連続音声入力に適した低遅延ストリーミング認識。",
-        "qwenFlashDescription": "録音完了後の書き起こしに適した単一クリップ音声認識。"
+        "mimoDescription": "中英混在・方言対応のクラウド音声認識（Token Plan / API Key 対応）。",
+        "qwenStreamingDescription": "言語コンテキスト優先に対応した低遅延ストリーミング認識。",
+        "funRealtimeDescription": "近距離・雑音環境に最適化した低遅延ストリーミング認識。",
+        "qwenFlashDescription": "言語コンテキスト優先に対応した高精度バッチ文字起こし。",
+        "funFlashDescription": "多言語・方言カバーに優れたバッチ文字起こし。",
+        "openaiTranscribeDescription": "英語・技術用語に強い高精度文字起こし（/v1/audio/transcriptions）。",
+        "openaiMiniTranscribeDescription": "低遅延・低コストの軽量文字起こし。"
       },
+      "baseUrlLabel": "ベース URL",
+      "baseUrlHint": "空欄で OpenAI 公式エンドポイントを使用。互換プロキシ URL を指定でき、グローバルプロキシを経由します。",
+      "realtimeRegionHint": "リアルタイム認識は北京またはシンガポールリージョンのみ対応しています。",
       "resetModel": "デフォルトに戻す",
       "defaultModelHint": "デフォルトモデル: mimo-v2.5-asr",
       "region": "リージョン",

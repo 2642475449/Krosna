@@ -23,13 +23,11 @@ interface VoiceWorkerConfigPayload {
   authMode: MimoAuthMode;
   model: string;
   region?: "beijing" | "singapore" | "us";
+  baseUrl?: string;
   language: AsrLanguage;
   polishEnabled: boolean;
   polishModel: string;
-  polishProvider: VoicePolishConfig["provider"];
   polishApiKey: VoicePolishConfig["apiKey"];
-  polishAuthMode: VoicePolishConfig["authMode"];
-  polishRegion: VoicePolishConfig["region"];
   polishStyle: VoicePolishConfig["style"];
   polishInstructions: string;
   shortcut: string;
@@ -49,13 +47,11 @@ function VoiceWorkerWindow() {
   const asrAuthMode = useAppStore((s) => s.asrAuthMode);
   const asrModel = useAppStore((s) => s.asrModel);
   const asrRegion = useAppStore((s) => s.asrRegion);
+  const asrBaseUrl = useAppStore((s) => s.asrBaseUrl);
   const asrLanguage = useAppStore((s) => s.asrLanguage);
   const voicePolishEnabled = useAppStore((s) => s.voicePolishEnabled);
   const voicePolishModel = useAppStore((s) => s.voicePolishModel);
-  const voicePolishProvider = useAppStore((s) => s.voicePolishProvider);
   const voicePolishApiKey = useAppStore((s) => s.voicePolishApiKey);
-  const voicePolishAuthMode = useAppStore((s) => s.voicePolishAuthMode);
-  const voicePolishRegion = useAppStore((s) => s.voicePolishRegion);
   const voicePolishStyle = useAppStore((s) => s.voicePolishStyle);
   const voicePolishInstructions = useAppStore((s) => s.voicePolishInstructions);
   const voiceShortcut = useAppStore((s) => s.voiceShortcut);
@@ -65,13 +61,11 @@ function VoiceWorkerWindow() {
     authMode: asrAuthMode,
     model: asrModel,
     region: asrRegion,
+    baseUrl: asrBaseUrl,
     language: asrLanguage,
     polishEnabled: voicePolishEnabled,
     polishModel: voicePolishModel,
-    polishProvider: voicePolishProvider,
     polishApiKey: voicePolishApiKey,
-    polishAuthMode: voicePolishAuthMode,
-    polishRegion: voicePolishRegion,
     polishStyle: voicePolishStyle,
     polishInstructions: voicePolishInstructions,
     shortcut: voiceShortcut,
@@ -83,14 +77,12 @@ function VoiceWorkerWindow() {
     authMode: config.authMode,
     model: config.model,
     region: config.region,
+    baseUrl: config.baseUrl,
     language: config.language,
     polishEnabled: config.polishEnabled,
     polishConfig: {
-      provider: config.polishProvider,
       model: config.polishModel,
       apiKey: config.polishApiKey,
-      authMode: config.polishAuthMode,
-      region: config.polishRegion,
       style: config.polishStyle,
       instructions: config.polishInstructions,
     },
@@ -152,20 +144,18 @@ function VoiceWorkerWindow() {
       authMode: asrAuthMode,
       model: asrModel,
       region: asrRegion,
+      baseUrl: asrBaseUrl,
       language: asrLanguage,
       polishEnabled: voicePolishEnabled,
       polishModel: voicePolishModel,
-      polishProvider: voicePolishProvider,
       polishApiKey: voicePolishApiKey,
-      polishAuthMode: voicePolishAuthMode,
-      polishRegion: voicePolishRegion,
       polishStyle: voicePolishStyle,
       polishInstructions: voicePolishInstructions,
       shortcut: voiceShortcut,
       inputTarget: voiceInputTarget,
     };
     setConfig(nextConfig);
-  }, [asrApiKey, asrAuthMode, asrModel, asrRegion, asrLanguage, voiceInputTarget, voicePolishEnabled, voicePolishModel, voicePolishProvider, voicePolishApiKey, voicePolishAuthMode, voicePolishRegion, voicePolishStyle, voicePolishInstructions, voiceShortcut]);
+  }, [asrApiKey, asrAuthMode, asrModel, asrRegion, asrBaseUrl, asrLanguage, voiceInputTarget, voicePolishEnabled, voicePolishModel, voicePolishApiKey, voicePolishStyle, voicePolishInstructions, voiceShortcut]);
 
   useEffect(() => {
     let disposed = false;

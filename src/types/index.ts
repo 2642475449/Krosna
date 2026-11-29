@@ -114,13 +114,11 @@ export interface PersistentSettings {
   asrAuthMode: string;
   asrModel: string;
   asrRegion: string;
+  asrBaseUrl?: string;
   asrLanguage?: string;
   voicePolishEnabled: boolean;
   voicePolishModel: string;
-  voicePolishProvider: VoicePolishConfig["provider"];
   voicePolishApiKey: VoicePolishConfig["apiKey"];
-  voicePolishAuthMode: VoicePolishConfig["authMode"];
-  voicePolishRegion: VoicePolishConfig["region"];
   voicePolishStyle: VoicePolishConfig["style"];
   voicePolishInstructions: string;
   voiceShortcut: string;
@@ -679,6 +677,21 @@ export interface FileTreeEntry {
   kind: FileTreeEntryKind;
   hasChildren: boolean;
   ignored?: boolean;
+}
+
+export interface ProjectEntryMatchIndices {
+  name: number[];
+  path: number[];
+}
+
+export interface ProjectEntrySearchEntry extends FileTreeEntry {
+  relativePath: string;
+  matchIndices: ProjectEntryMatchIndices;
+}
+
+export interface ProjectEntrySearchResults {
+  entries: ProjectEntrySearchEntry[];
+  total: number;
 }
 
 export interface FileTreeListing {

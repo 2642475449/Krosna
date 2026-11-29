@@ -1,6 +1,15 @@
-export type AsrTransport = "dashscope" | "native-proxy";
+import { isOpenAiAsrModel } from "./openaiAsr";
+
+export type AsrTransport = "dashscope" | "openai" | "native-proxy";
 
 export const LIVE_DASHSCOPE_ASR_MODEL = "qwen-audio-3.0-asr-flash-streaming";
+export const FUN_ASR_REALTIME_MODEL = "fun-asr-realtime-2026-02-28";
+
+const LIVE_DASHSCOPE_ASR_MODELS = new Set([
+  LIVE_DASHSCOPE_ASR_MODEL,
+  FUN_ASR_REALTIME_MODEL,
+  "fun-asr-realtime",
+]);
 
 export type AsrErrorCode =
   | "permission_denied"
@@ -24,11 +33,11 @@ const DASHSCOPE_MODELS = new Set([
   "qwen3-asr-flash",
   "qwen3-asr-flash-2026-02-10",
   "qwen3-asr-flash-2025-09-08",
-  LIVE_DASHSCOPE_ASR_MODEL,
+  ...LIVE_DASHSCOPE_ASR_MODELS,
 ]);
 
 export function isLiveAsrModel(model: string): boolean {
-  return model.trim() === LIVE_DASHSCOPE_ASR_MODEL;
+  return LIVE_DASHSCOPE_ASR_MODELS.has(model.trim());
 }
 
 const ASR_ERROR_CODES = new Set<AsrErrorCode>([
@@ -45,7 +54,10 @@ const ASR_ERROR_CODES = new Set<AsrErrorCode>([
 ]);
 
 export function getAsrTransport(model: string): AsrTransport {
-  return DASHSCOPE_MODELS.has(model) ? "dashscope" : "native-proxy";
+  const normalized = model.trim();
+  if (DASHSCOPE_MODELS.has(normalized)) return "dashscope";
+  if (isOpenAiAsrModel(normalized)) return "openai";
+  return "native-proxy";
 }
 
 function nonEmptyString(value: unknown): string | null {

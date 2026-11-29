@@ -103,7 +103,7 @@ export function buildOpenAICompatibleAsrRequest(
   return {
     model,
     messages: [
-      ...(context ? [{ role: "system", content: context }] : []),
+      ...(context ? [{ role: "system", content: [{ type: "text", text: context }] }] : []),
       {
         role: "user",
         content: [

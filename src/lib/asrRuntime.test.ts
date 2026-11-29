@@ -10,13 +10,21 @@ describe("getAsrTransport", () => {
     expect(getAsrTransport("qwen3-asr-flash")).toBe("dashscope");
     expect(getAsrTransport("fun-asr-flash-2026-06-15")).toBe("dashscope");
     expect(getAsrTransport("qwen-audio-3.0-asr-flash-streaming")).toBe("dashscope");
+    expect(getAsrTransport("fun-asr-realtime-2026-02-28")).toBe("dashscope");
+  });
+
+  it("routes OpenAI transcription models to the OpenAI transport", () => {
+    expect(getAsrTransport("gpt-4o-transcribe")).toBe("openai");
+    expect(getAsrTransport("gpt-4o-mini-transcribe")).toBe("openai");
   });
 });
 
 describe("isLiveAsrModel", () => {
-  it("only enables streaming for the supported real-time DashScope model", () => {
+  it("enables streaming for supported real-time DashScope models", () => {
     expect(isLiveAsrModel("qwen-audio-3.0-asr-flash-streaming")).toBe(true);
+    expect(isLiveAsrModel("fun-asr-realtime-2026-02-28")).toBe(true);
     expect(isLiveAsrModel("qwen3-asr-flash")).toBe(false);
+    expect(isLiveAsrModel("gpt-4o-transcribe")).toBe(false);
   });
 });
 

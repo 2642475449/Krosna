@@ -65,7 +65,7 @@ export function SettingsDisclosure({ title, children }: { title: string; childre
         <DownOutlined aria-hidden="true" className="app-settings-disclosure__chevron text-[10px]" />
         <span>{title}</span>
       </button>
-      <div id={panelId} className="app-accordion" data-open={open ? "true" : "false"} aria-hidden={!open}>
+      <div id={panelId} className="app-accordion" data-open={open ? "true" : "false"} aria-hidden={!open} inert={!open}>
         <div className="app-accordion__inner">
           <div className="pt-3">{children}</div>
         </div>
