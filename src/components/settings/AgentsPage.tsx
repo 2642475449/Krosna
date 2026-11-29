@@ -678,7 +678,7 @@ export function AgentsPage() {
                                     `${agent.id}:launch`,
                                     launchCommand,
                                     t("settings.agents.launchCommandCopied"),
-                                    t("settings.agents.installCommandCopyFailed"),
+                                    t("newSession.commandCopyFailed"),
                                   )}
                                 >
                                   <CopyFeedbackIcon copied={isCopied(`${agent.id}:launch`)} />{" "}

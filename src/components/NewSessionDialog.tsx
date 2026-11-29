@@ -3,8 +3,8 @@ import { Button, Input, Modal, Select, Spin, Tooltip, message } from "antd";
 import type { InputRef } from "antd";
 import { EnterOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
-import { getCachedAgentClis, getClaudeEffortInfo, inspectAgentClis, getClaudeRateLimits, getCodexRateLimits, getAntigravityUsage, getQoderUsage } from "@/lib/api";
-import { formatAgentVersion, getAgentCommandPreview, getDefaultAgentLaunchOptions, isAgentYoloEnabled, supportsAgentCapability } from "@/lib/agents";
+import { getCachedAgentClis, getClaudeEffortInfo, inspectAgentClis, getClaudeRateLimits, getCodexRateLimits, getAntigravityUsage, getQoderUsage, getGrokUsage } from "@/lib/api";
+import { formatAgentVersion, getAgentCommandPreview, getDefaultAgentLaunchOptions, getPermissionDefaultsForLaunch, isAgentYoloEnabled, supportsAgentCapability } from "@/lib/agents";
 import { quotaWindows } from "@/lib/usageQuota";
 import { getAntigravityGeminiQuotaWindows } from "@/lib/antigravityQuota";
 import type { AgentCliInfo, AiAgentId, ClaudeEffortInfo, Session, SessionLaunchOptions } from "@/types";
@@ -43,6 +43,7 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
   const [selectOpen, setSelectOpen] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [detectionAttempt, setDetectionAttempt] = useState(0);
   const [overrides, setOverrides] = useState<Partial<Record<AiAgentId, string>>>({});
   const [effortInfo, setEffortInfo] = useState<ClaudeEffortInfo | null>(null);
   const [quotas, setQuotas] = useState<Partial<Record<AiAgentId, number>>>({});
@@ -59,12 +60,12 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
     const filter = (items: AgentCliInfo[]) => items.filter(a => a.installed && supportsAgentCapability(a.id, "interactiveTerminal"));
     const cached = getCachedAgentClis();
     setAgents(filter(cached ?? [])); setDetecting(cached === null);
-    void inspectAgentClis().then(items => { if (!disposed) setAgents(filter(items)); }).catch(error => {
+    void inspectAgentClis({ forceRefresh: detectionAttempt > 0 }).then(items => { if (!disposed) setAgents(filter(items)); }).catch(error => {
       console.error("Failed to inspect launcher agents", error);
-      if (!disposed && !cached) setFailed(true);
+      if (!disposed && !filter(cached ?? []).length) setFailed(true);
     }).finally(() => { if (!disposed) setDetecting(false); });
     return () => { disposed = true; };
-  }, [open, t]);
+  }, [open, t, detectionAttempt]);
   useEffect(() => {
     if (editingName) nameInputRef.current?.focus({ cursor: "all" });
   }, [editingName]);
@@ -83,6 +84,7 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
     const percent = (windows: { usedPercent: number }[]) => windows.length ? Math.min(...windows.map(w => 100 - w.usedPercent)) : null;
     if (ids.has("claude") && session) requests.push(["claude", getClaudeRateLimits(session.id).then(v => v.status === "ok" ? percent(quotaWindows(v)) : null)]);
     if (ids.has("codex")) requests.push(["codex", getCodexRateLimits().then(v => v.status === "ok" ? percent(quotaWindows(v)) : null)]);
+    if (ids.has("grok")) requests.push(["grok", getGrokUsage().then(v => v.status === "ok" ? percent(quotaWindows(v)) : null)]);
     if (ids.has("antigravity")) requests.push(["antigravity", getAntigravityUsage().then(v => { const windows = getAntigravityGeminiQuotaWindows(v.windows); return v.status === "ok" && windows.length ? Math.min(...windows.map(w => w.remainingPercent)) : null; })]);
     if (ids.has("qoder")) requests.push(["qoder", getQoderUsage().then(v => { const used = v.totalUsagePercentage ?? v.userQuota?.percentage; return v.status === "ok" && used != null ? 100 - used : null; })]);
     for (const [id, request] of requests) void request.then(value => { if (!disposed && value != null && Number.isFinite(value)) setQuotas(current => ({ ...current, [id]: Math.max(0, Math.min(100, Math.round(value))) })); }).catch(error => console.warn("Launcher quota unavailable", id, error));
@@ -95,12 +97,17 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
   const taskValue = agentId ? overrides[agentId] ?? "inherit" : "inherit";
   const launchOptions = base && taskValue !== "inherit" ? { ...base, [taskKey]: taskValue } as SessionLaunchOptions : base;
   const command = selected ? getAgentCommandPreview(selected.id, launchOptions) : "";
-  const copyCommand = () => {
+  const yoloEnabled = selected ? isAgentYoloEnabled(selected.id, getPermissionDefaultsForLaunch(selected.id, launchOptions)) : false;
+  const copyCommand = async () => {
     if (!command) return;
-    void navigator.clipboard.writeText(command).then(() => {
+    try {
+      await navigator.clipboard.writeText(command);
       markCopied("command");
       message.success(t("newSession.commandCopied"));
-    });
+    } catch (error) {
+      console.error("Failed to copy startup command", error);
+      message.error(t("newSession.commandCopyFailed"));
+    }
   };
   const sessionName = nameEdited ? name : selected ? getDefaultSessionTitle(selected.name, defaultTitleTimestamp) : "";
   const finishNameEditing = () => {
@@ -182,13 +189,17 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
           onClick={() => { setNameDraft(sessionName); setEditingName(true); }}
           onKeyDown={event => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
         >{sessionName || title || t("newSession.title")}</button>}
-        {selected && !["pi", "opencode"].includes(selected.id) && <Tooltip title={t("newSession.permissionManagedInSettings")}><button type="button" className="app-launcher-permission" disabled={creating} data-yolo={isAgentYoloEnabled(selected.id, defaults)} onClick={() => { onCancel(); openSettingsPage("agents"); }}>{isAgentYoloEnabled(selected.id, defaults) ? t("newSession.yoloActive") : t("newSession.manualActive")}</button></Tooltip>}
+        {selected && !["pi", "opencode"].includes(selected.id) && <Tooltip title={t("newSession.permissionManagedInSettings")}><button type="button" className="app-launcher-permission" disabled={creating} data-yolo={yoloEnabled} onClick={() => { onCancel(); openSettingsPage("agents"); }}>{yoloEnabled ? t("newSession.yoloActive") : t("newSession.manualActive")}</button></Tooltip>}
       </div>
       <div className="app-launcher-body"><div className="mb-2 text-xs text-[var(--cs-text-secondary)]">{t("newSession.agent")}</div>
-        {!detecting && !agents.length ? <p role="status" className="mb-0 text-xs text-[var(--cs-text-secondary)]">{t(failed ? "newSession.detectionFailed" : "newSession.noAgents")}</p> : (
+        {!detecting && !agents.length ? <div><p role="status" className="mb-0 text-xs text-[var(--cs-text-secondary)]">{t(failed ? "newSession.detectionFailed" : "newSession.noAgents")}</p>{failed && <Button size="small" className="mt-2" disabled={creating} onClick={() => setDetectionAttempt(attempt => attempt + 1)}>{t("common.retry")}</Button>}</div> : (
           <Select<AiAgentId>
             className="app-launcher-select w-full"
             classNames={{ popup: { root: "app-launcher-select-dropdown" } }}
+            // 智能体数量很少，完整渲染并容纳 40px 选项，避免默认 256px 列表裁掉末项。
+            virtual={false}
+            listHeight={320}
+            styles={{ popup: { list: { maxHeight: "min(320px, calc(50dvh - 24px))" } } }}
             size="large"
             aria-label={t("newSession.agent")}
             value={agentId ?? undefined}
@@ -232,7 +243,7 @@ export function NewSessionDialog({ open, creating, title, onCancel, onCreate }: 
       </div>
       <div className="app-accordion" data-open={taskOpen ? "true" : "false"} aria-hidden={!taskOpen}>
         <div className="app-accordion__inner">
-          {displayTask && <div className="app-launcher-task"><div className="mb-2 flex justify-between gap-2 text-xs text-[var(--cs-text-secondary)]"><span>{t(displayTask.agentId === "qoder" ? "newSession.qoderPermissionMode" : displayTask.agentId === "grok" ? "newSession.grokPermissionMode" : displayTask.agentId === "antigravity" ? "newSession.antigravityMode" : "newSession.effort")}</span><span>{t("newSession.defaultValue", { value: displayTask.defaultLabel })}</span></div><div className="app-launcher-pills">{displayTask.choices.filter(value => value !== "dont_ask" && value !== "dontAsk").map(value => <button type="button" key={value} disabled={creating || !taskOpen} aria-pressed={(overrides[displayTask.agentId] ?? "inherit") === value} onClick={() => setOverrides(current => ({ ...current, [displayTask.agentId]: value }))}>{choiceLabel(displayTask.agentId, value)}</button>)}</div></div>}
+          {displayTask && <div className="app-launcher-task"><div className="mb-2 flex justify-between gap-2 text-xs text-[var(--cs-text-secondary)]"><span>{t(displayTask.agentId === "qoder" ? "newSession.qoderPermissionMode" : displayTask.agentId === "grok" ? "newSession.grokPermissionMode" : displayTask.agentId === "antigravity" ? "newSession.antigravityMode" : "newSession.effort")}</span><span>{t("newSession.defaultValue", { value: displayTask.defaultLabel })}</span></div><div className="app-launcher-pills">{displayTask.choices.filter(value => value !== "dont_ask").map(value => <button type="button" key={value} disabled={creating || !taskOpen} aria-pressed={(overrides[displayTask.agentId] ?? "inherit") === value} onClick={() => setOverrides(current => ({ ...current, [displayTask.agentId]: value }))}>{choiceLabel(displayTask.agentId, value)}</button>)}</div></div>}
         </div>
       </div>
       <div className="app-launcher-footer">

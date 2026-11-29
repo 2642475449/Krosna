@@ -1,0 +1,17 @@
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { ConfigProvider, theme } from 'antd';
+import { ANTD_COMPONENT_OVERRIDES, ANTD_TEXT_LIGHT_SOLID } from './src/lib/antdTheme';
+import { AI_AGENT_ORDER, AGENT_DEFINITIONS } from './src/lib/agents';
+import './src/i18n';
+import i18n from './src/i18n';
+import './src/styles/global.css';
+import './src/styles/settings.css';
+import { useAppStore } from './src/store';
+import { NewSessionDialog } from './src/components/NewSessionDialog';
+const agent = { id: 'grok', name: 'Grok Build', command: 'grok', installed: true, version: '1.0.0', executablePath: null, checkedAt: Date.now(), error: null };
+(window as any).__TAURI_INTERNALS__ = { invoke: async (command: string) => command === 'inspect_agent_clis' ? AI_AGENT_ORDER.map(id => ({ ...agent, id, name: AGENT_DEFINITIONS[id].displayName, installed: id === 'grok' })) : null };
+useAppStore.setState({ defaultAgentId: 'grok', agentPermissionDefaults: { grok: { alwaysApprove: true, sandbox: 'workspace', permissionMode: 'inherit' } } });
+document.documentElement.dataset.theme = 'dark-starry';
+await i18n.changeLanguage(new URLSearchParams(location.search).get('lang') ?? 'zh-CN');
+createRoot(document.getElementById('root')!).render(<ConfigProvider theme={{ algorithm: theme.darkAlgorithm, token: { colorPrimary: '#8198ff', colorTextLightSolid: ANTD_TEXT_LIGHT_SOLID }, components: ANTD_COMPONENT_OVERRIDES }}><NewSessionDialog open creating={false} onCancel={() => {}} onCreate={() => {}} /></ConfigProvider>);

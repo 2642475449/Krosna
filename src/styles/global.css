@@ -4939,6 +4939,8 @@ html, body, #root {
 .app-launcher-select .ant-select-selection-item { display: flex; align-items: center; line-height: 1.4; }
 .app-launcher-agent-option { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-width: 0; padding-right: 4px; font-size: 13px; }
 .app-launcher-select-dropdown { padding: 6px; }
+/* rc-select 的滚动容器带内联固定高度，需同步外层按视口计算的上限，保留小窗口滚动。 */
+.app-launcher-select-dropdown .ant-select-dropdown-list-holder { max-height: inherit !important; }
 .app-launcher-select-dropdown .ant-select-item { min-height: 40px; padding: 8px 10px; border-radius: 8px; display: flex; align-items: center; }
 .app-launcher-select-dropdown .ant-select-item-option-content { display: flex; align-items: center; width: 100%; min-width: 0; }
 .app-launcher-pills button:focus-visible, .app-launcher-command:focus-visible { outline: 2px solid var(--cs-primary); outline-offset: 2px; }

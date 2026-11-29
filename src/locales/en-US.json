@@ -1406,6 +1406,7 @@
     "commandPreview": "Startup Command",
     "commandCopyHint": "Click to copy startup command",
     "commandCopied": "Startup command copied",
+    "commandCopyFailed": "Could not copy the startup command. Try again.",
     "codexYolo": "Bypass approvals and sandbox (YOLO)",
     "approvalMode": "Approval mode",
     "sandboxMode": "Sandbox mode",

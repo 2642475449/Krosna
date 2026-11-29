@@ -1406,6 +1406,7 @@
     "commandPreview": "起動コマンド",
     "commandCopyHint": "クリックして起動コマンドをコピー",
     "commandCopied": "起動コマンドをコピーしました",
+    "commandCopyFailed": "起動コマンドをコピーできませんでした。もう一度お試しください。",
     "codexYolo": "承認とサンドボックスを省略 (YOLO)",
     "approvalMode": "承認モード",
     "sandboxMode": "サンドボックスモード",

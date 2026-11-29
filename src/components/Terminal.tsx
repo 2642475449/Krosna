@@ -121,6 +121,7 @@ import { loadTerminalRecovery, markTerminalRecoveryDirty, markTerminalRecoveryRe
 import { useTerminalDiagnosticsStore } from "@/store/slices/terminalDiagnosticsSlice";
 import { createTerminalCommandWatcher } from "@/lib/terminalCommandWatcher";
 import { installTerminalTextSelection } from "@/lib/terminalTextSelection";
+import { installTerminalLinkMouseSuppression } from "@/lib/terminalLinkMouse";
 import { createTerminalWheelHandler } from "@/lib/terminalWheel";
 import {
   createTerminalPasteGate,
@@ -999,8 +1000,8 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
       minimumContrastRatio: initialTheme.minimumContrastRatio,
       cursorBlink: forceStableCursor ? false : cursorBlink,
       scrollback: terminalScrollback,
-      // 普通拖选始终选择文字；应用鼠标交互可通过 Alt 使用。
-      mouseEventsRequireAlt: true,
+      // TUI 开启鼠标协议后，普通点击直接传给应用；Shift 拖选沿用 xterm 原生行为。
+      mouseEventsRequireAlt: false,
       disableStdin: !currentSession?.active || currentSession?.status === "starting",
       // OSC 8 超链接优先于文本链接，必须显式接入应用的确认及原生打开流程。
       linkHandler: webLinkHandler,
@@ -1037,6 +1038,7 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
     const filePathDisposable = term.registerLinkProvider(filePathProvider);
     // FitAddon 读取 parentElement 尺寸，必须挂载到无内边距、无边框的宿主节点。
     term.open(terminalHost);
+    const disposeLinkMouseSuppression = installTerminalLinkMouseSuppression(term);
     const detachScrollbar = attachTerminalScrollbar(container, term);
     const disposeTextSelection = installTerminalTextSelection(term);
     term.attachCustomWheelEventHandler(createTerminalWheelHandler(() => {
@@ -1915,6 +1917,7 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
     const unregisterMemory = registerMemoryDiagnosticTerminal(term);
     return () => {
       unregisterMemory();
+      disposeLinkMouseSuppression();
       container.removeEventListener("mousedown", handleMouseShortcut, true);
       isTerminalDisposed = true;
       unregisterTerminalRecovery();

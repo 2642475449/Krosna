@@ -16,6 +16,30 @@ import {
 } from "./agents";
 
 describe("getDefaultAgentLaunchOptions", () => {
+  it("keeps Grok permission indicators consistent with explicit launch modes", () => {
+    for (const permissionMode of ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"] as const) {
+      const options = { alwaysApprove: true, sandbox: "read-only", permissionMode } as const;
+      const defaults = { grok: options };
+      const expectedYolo = permissionMode === "bypassPermissions";
+      expect(isAgentYoloEnabled("grok", defaults)).toBe(expectedYolo);
+      expect(getDefaultAgentLaunchOptions("grok", defaults)).toMatchObject({ alwaysApprove: false, permissionMode });
+      expect(getPermissionDefaultsForLaunch("grok", options).grok).toMatchObject({ alwaysApprove: false, permissionMode });
+      const command = getAgentStartupCommand("grok", undefined, null, null, options);
+      expect(command).toBe(getAgentCommandPreview("grok", options));
+      expect(command?.includes("--always-approve")).toBe(expectedYolo);
+      if (!expectedYolo) expect(command).toContain(`--permission-mode ${permissionMode}`);
+    }
+    expect(isAgentYoloEnabled("grok", { grok: { alwaysApprove: true, permissionMode: "inherit" } })).toBe(true);
+  });
+
+  it("rejects unsupported Grok flags restored from untyped settings or sessions", () => {
+    const options = { alwaysApprove: "false", sandbox: "workspace; unexpected", permissionMode: "unknown" } as unknown as import("@/types").GrokSessionLaunchOptions;
+    expect(getDefaultAgentLaunchOptions("grok", { grok: options })).toEqual({ alwaysApprove: false, sandbox: "inherit", permissionMode: "inherit" });
+    expect(getPermissionDefaultsForLaunch("grok", options).grok).toEqual({ alwaysApprove: false, sandbox: "inherit", permissionMode: "inherit" });
+    expect(getAgentCommandPreview("grok", options)).toBe("grok");
+    expect(getAgentStartupCommand("grok", undefined, null, null, options)).toBe("grok");
+  });
+
   it("migrates legacy approvals at both launch and persistence boundaries", () => {
     const legacy = { yolo: false, approvalMode: "untrusted", sandboxMode: "read-only", effort: "inherit" } as const;
     expect(getDefaultAgentLaunchOptions("codex", { codex: legacy })).toMatchObject({ approvalMode: "on-request", sandboxMode: "read-only" });

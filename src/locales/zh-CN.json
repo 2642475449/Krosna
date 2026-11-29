@@ -1406,6 +1406,7 @@
     "commandPreview": "启动命令",
     "commandCopyHint": "点击复制启动命令",
     "commandCopied": "已复制启动命令",
+    "commandCopyFailed": "无法复制启动命令，请重试。",
     "codexYolo": "跳过审批和沙箱 (YOLO)",
     "approvalMode": "审批模式",
     "sandboxMode": "沙箱模式",

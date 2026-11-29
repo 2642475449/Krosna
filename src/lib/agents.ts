@@ -312,11 +312,7 @@ export function getDefaultAgentLaunchOptions(
         permissionMode: permissionDefaults.qoder?.permissionMode ?? "inherit",
       };
     case "grok":
-      return {
-        alwaysApprove: permissionDefaults.grok?.alwaysApprove ?? false,
-        sandbox: permissionDefaults.grok?.sandbox ?? "inherit",
-        permissionMode: permissionDefaults.grok?.permissionMode ?? "inherit",
-      };
+      return normalizeGrokLaunchOptions(permissionDefaults.grok);
   }
 }
 
@@ -357,13 +353,7 @@ export function getPermissionDefaultsForLaunch(
     }
     case "grok": {
       const options = launchOptions as GrokSessionLaunchOptions | undefined;
-      return {
-        grok: {
-          alwaysApprove: options?.alwaysApprove ?? false,
-          sandbox: options?.sandbox ?? "inherit",
-          permissionMode: options?.permissionMode ?? "inherit",
-        },
-      };
+      return { grok: normalizeGrokLaunchOptions(options) };
     }
     case "opencode":
     case "pi":
@@ -375,7 +365,22 @@ export function getAgentDisplayName(agentId: AiAgentId): string {
   return AGENT_DEFINITIONS[agentId].displayName;
 }
 
-function appendGrokLaunchArgs(parts: string[], options?: GrokSessionLaunchOptions): void {
+/** Restored sessions and persisted settings can predate the current option schema. */
+function normalizeGrokLaunchOptions(options?: Partial<GrokSessionLaunchOptions>): GrokSessionLaunchOptions {
+  const permissionMode = options?.permissionMode && ["inherit", "default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"].includes(options.permissionMode)
+    ? options.permissionMode : "inherit";
+  const sandbox = options?.sandbox && ["inherit", "off", "workspace", "read-only", "strict"].includes(options.sandbox)
+    ? options.sandbox : "inherit";
+  return {
+    // Explicit per-session modes take precedence over the legacy approval switch.
+    alwaysApprove: permissionMode === "inherit" && options?.alwaysApprove === true,
+    permissionMode,
+    sandbox,
+  };
+}
+
+function appendGrokLaunchArgs(parts: string[], rawOptions?: GrokSessionLaunchOptions): void {
+  const options = normalizeGrokLaunchOptions(rawOptions);
   if (options?.permissionMode && options.permissionMode !== "inherit") {
     if (options.permissionMode === "bypassPermissions") {
       parts.push("--always-approve");
@@ -426,7 +431,10 @@ export function isAgentYoloEnabled(agentId: AiAgentId, defaults: AgentPermission
     case "codex": return Boolean(defaults.codex?.yolo);
     case "antigravity": return Boolean(defaults.antigravity?.dangerouslySkipPermissions);
     case "qoder": return defaults.qoder?.permissionMode === "bypass_permissions";
-    case "grok": return Boolean(defaults.grok?.alwaysApprove) || defaults.grok?.permissionMode === "bypassPermissions";
+    case "grok": {
+      const options = normalizeGrokLaunchOptions(defaults.grok);
+      return options.alwaysApprove || options.permissionMode === "bypassPermissions";
+    }
     default: return false;
   }
 }
