@@ -8,6 +8,7 @@ mod commands;
 mod database;
 mod events;
 mod external_drag;
+mod grok_usage;
 mod hook_ingest;
 mod network_proxy;
 mod opencode_control;
@@ -388,6 +389,7 @@ pub fn run() {
             codex_rate_limits::get_codex_rate_limits,
             opencode_usage::get_opencode_usage,
             antigravity_usage::get_antigravity_usage,
+            grok_usage::get_grok_usage,
             qoder_usage::get_qoder_usage,
             claude_rate_limits::get_claude_rate_limits,
             commands::claude_config::get_claude_md_detail,

@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { formatQuotaDateTime, formatQuotaResetTime } from "@/lib/quotaDateTime";
 import { QuotaUsageRing } from "./QuotaUsageRing";
 import { AgentIcon } from "@/components/AgentIcon";
-import type { ClaudeRateLimits, CodexRateLimits, CodexRateLimitWindow, CodexRateLimitResetCredit, OpenCodeUsage, UsageQuotaDetails } from "@/types";
+import type { ClaudeRateLimits, CodexRateLimits, CodexRateLimitWindow, CodexRateLimitResetCredit, GrokUsage, OpenCodeUsage, UsageQuotaDetails } from "@/types";
 import { hasQuotaData, legacyQuotaDetails, quotaPlanLabel, quotaWindowLabel, quotaWindows, remainingQuota } from "@/lib/usageQuota";
 
 export function QuotaUsageStatus({
@@ -16,8 +16,8 @@ export function QuotaUsageStatus({
   error,
   onRefresh,
 }: {
-  agentId: "claude" | "codex" | "opencode";
-  limits: ClaudeRateLimits | CodexRateLimits | OpenCodeUsage | null;
+  agentId: "claude" | "codex" | "opencode" | "grok";
+  limits: ClaudeRateLimits | CodexRateLimits | OpenCodeUsage | GrokUsage | null;
   isLoading: boolean;
   error: string | null;
   onRefresh: () => void;
@@ -29,10 +29,18 @@ export function QuotaUsageStatus({
     const timer = setInterval(() => setClock((n) => n + 1), 30_000);
     return () => clearInterval(timer);
   }, []);
-  const translationRoot = `statusBar.${agentId === "claude" ? "claudeUsage" : agentId === "opencode" ? "opencodeUsage" : "codexUsage"}`;
+  const translationRoot = `statusBar.${
+    agentId === "claude"
+      ? "claudeUsage"
+      : agentId === "opencode"
+        ? "opencodeUsage"
+        : agentId === "grok"
+          ? "grokUsage"
+          : "codexUsage"
+  }`;
   const codexLimits = agentId === "codex" ? limits as CodexRateLimits | null : null;
   const openCode = agentId === "opencode" ? limits as OpenCodeUsage | null : null;
-  const details = legacyQuotaDetails(agentId === "opencode" ? null : limits as ClaudeRateLimits | CodexRateLimits | null);
+  const details = legacyQuotaDetails(agentId === "opencode" ? null : limits as ClaudeRateLimits | CodexRateLimits | GrokUsage | null);
   const windows = quotaWindows(details);
   const hasData = openCode ? openCode.accounts.some(hasQuotaData) : hasQuotaData(details) || Boolean(codexLimits?.rateLimitResetCredits);
   const statusError = error ?? (agentId === "opencode" && limits?.error ? t(`statusBar.quota.${limits.error}`, { defaultValue: limits.error }) : limits?.error);
@@ -44,7 +52,10 @@ export function QuotaUsageStatus({
   const summary = [planLabel, t(`${translationRoot}.title`), ...compactWindows.map((window) =>
     `${quotaWindowLabel(window, t)} · ${t("statusBar.codexUsage.remaining", { value: remainingQuota(window) })}`,
   )].filter(Boolean).join(" · ");
-  const stale = hasData && (Boolean(statusError) || Boolean(limits?.updatedAt && Date.now() - limits.updatedAt > 10 * 60_000));
+  const stale = hasData && (
+    Boolean(statusError)
+    || (agentId !== "grok" && Boolean(limits?.updatedAt && Date.now() - limits.updatedAt > 10 * 60_000))
+  );
 
   const popoverContent = (
     <div
@@ -101,7 +112,19 @@ export function QuotaUsageStatus({
             {!openCode?.accounts.length && <p className="text-[12px]">{t(isLoading ? "statusBar.quota.loading" : "statusBar.opencodeUsage.unavailable")}</p>}
           </>
         ) : (
-          <QuotaDetailsContent details={details} emptyLabel={statusError ?? (isLoading ? t("statusBar.quota.loading") : agentId === "claude" ? t("statusBar.claudeUsage.unavailable") : undefined)} />
+          <QuotaDetailsContent
+            details={details}
+            emptyLabel={
+              statusError
+              ?? (isLoading
+                ? t("statusBar.quota.loading")
+                : agentId === "claude"
+                  ? t("statusBar.claudeUsage.unavailable")
+                  : agentId === "grok" && !details.emptyReason
+                    ? t("statusBar.grokUsage.unavailable")
+                    : undefined)
+            }
+          />
         )}
         {agentId === "opencode" && statusError && <p role="status" className="text-[11px]" style={{ color: "var(--cs-warning)" }}>{statusError}</p>}
 

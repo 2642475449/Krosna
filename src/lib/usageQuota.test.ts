@@ -14,6 +14,8 @@ test.each([
   ["prolite", "Prolite"],
   ["  future_premium-v2  ", "Future Premium V2"],
   ["CHATGPT__pro---lite", "ChatGPT Pro Lite"],
+  ["SuperGrok", "SuperGrok"],
+  ["supergrok", "SuperGrok"],
   ["新套餐", "新套餐"],
   ["", null], ["   ", null], ["_-", null], [null, null], [undefined, null],
 ])("provider plan %s can be displayed without a registered name", (raw, expected) => {

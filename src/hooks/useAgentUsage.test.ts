@@ -3,7 +3,7 @@ import type { UsageAgentId, UsageDataByAgent } from "@/lib/agentUsage";
 
 const api = vi.hoisted(() => ({
   getOpenCodeUsage: vi.fn(), getCodexRateLimits: vi.fn(), getClaudeRateLimits: vi.fn(),
-  getQoderUsage: vi.fn(), getAntigravityUsage: vi.fn(), isUsageWindowVisible: vi.fn(),
+  getQoderUsage: vi.fn(), getAntigravityUsage: vi.fn(), getGrokUsage: vi.fn(), isUsageWindowVisible: vi.fn(),
 }));
 vi.mock("@/lib/api", () => api);
 import { refreshAgentUsage } from "./useAgentUsage";
@@ -19,10 +19,12 @@ const fixtures: UsageDataByAgent = {
     status: "ok", error: null, accountLabel: "a" },
   antigravity: { windows: [{ id: "weekly", scope: "Gemini", window: "weekly", remainingPercent: 80, resetDescription: null }],
     updatedAt: 1, checkedAt: 1, status: "ok", error: null },
+  grok: { quotaWindows: [{ ...window, id: "grok:credits", bucketId: "grok", bucketName: null, label: null, windowMinutes: 10080 }],
+    planType: "SuperGrok", updatedAt: 1, checkedAt: 1, status: "ok", error: null },
 };
 const request = (agent: UsageAgentId) => ({
   opencode: api.getOpenCodeUsage, codex: api.getCodexRateLimits, claude: api.getClaudeRateLimits,
-  qoder: api.getQoderUsage, antigravity: api.getAntigravityUsage,
+  qoder: api.getQoderUsage, antigravity: api.getAntigravityUsage, grok: api.getGrokUsage,
 })[agent];
 
 beforeEach(() => {
@@ -33,7 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); });
 
-test.each<UsageAgentId>(["codex", "claude", "qoder", "antigravity", "opencode"])("%s retains success on IPC failure, backs off and recovers", async (agent) => {
+test.each<UsageAgentId>(["codex", "claude", "qoder", "antigravity", "opencode", "grok"])("%s retains success on IPC failure, backs off and recovers", async (agent) => {
   const key = agent === "claude" ? "claude:session" : agent;
   const mock = request(agent);
   mock.mockResolvedValueOnce(fixtures[agent]);

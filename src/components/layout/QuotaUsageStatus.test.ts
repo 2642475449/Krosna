@@ -127,3 +127,41 @@ test.each([
   expect(visibleText).toBe("80");
   expect(visibleText).not.toMatch(/Codex|GPT model|Free|Plus|Pro/);
 });
+
+test("Grok Build quota renders ring, SuperGrok plan, and avoids stale warning for older passive snapshots", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const refresh = vi.fn();
+  try {
+    const oneHourAgo = Date.now() - 60 * 60_000;
+    await act(async () => root.render(createElement(QuotaUsageStatus, {
+      agentId: "grok",
+      isLoading: false,
+      error: null,
+      onRefresh: refresh,
+      limits: {
+        status: "ok",
+        error: null,
+        updatedAt: oneHourAgo,
+        planType: "SuperGrok",
+        quotaWindows: [{ ...window(10080, 2), id: "grok:credits", bucketId: "grok", resetsAt: new Date(2026, 11, 6, 9, 30, 0).getTime() }],
+      },
+    })));
+    const button = host.querySelector("button")!;
+    expect(button.textContent).toContain("98");
+    expect(button.querySelector('[aria-label="Quota attention"]')).toBeNull();
+    await act(async () => button.click());
+    const popup = document.querySelector(".ant-popover");
+    expect(popup?.textContent).toContain("Grok Build usage");
+    expect(popup?.textContent).toContain("Plan · SuperGrok");
+    expect(popup?.textContent).toContain("Weekly");
+    expect(popup?.textContent).toContain("98% remaining");
+    expect(popup?.textContent).toContain("2026-12-06 09:30");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});

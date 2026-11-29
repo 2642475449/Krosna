@@ -654,6 +654,14 @@ export interface AntigravityUsage extends UsageRefreshState {
   status: AntigravityUsageStatus;
 }
 
+export type GrokUsageStatus = "ok" | "error" | "unavailable";
+
+export interface GrokUsage extends UsageRefreshState, UsageQuotaDetails {
+  updatedAt: number;
+  error: string | null;
+  status: GrokUsageStatus;
+}
+
 export type ClaudeRateLimitStatus = "ok" | "unavailable";
 
 export interface ClaudeRateLimits extends UsageRefreshState, UsageQuotaDetails {

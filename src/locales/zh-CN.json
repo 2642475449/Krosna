@@ -508,6 +508,13 @@
       "unavailable": "启动 Antigravity 会话并发送消息后显示额度",
       "unavailableShort": "用量不可用"
     },
+    "grokUsage": {
+      "title": "Grok Build 用量",
+      "loading": "Grok Build 用量…",
+      "pending": "等待首次额度同步",
+      "unavailable": "启动 Grok Build 会话、发送消息或在会话内运行 /usage 后显示额度",
+      "unavailableShort": "用量不可用"
+    },
     "usage": {
       "stale": "数据已过期"
     },

@@ -25,7 +25,7 @@ import {
 import { formatAgentVersion, getAgentDisplayName, isAiAgentId } from "@/lib/agents";
 import { useProjectLauncher } from "@/hooks/useProjectLauncher";
 import { useAppStore } from "@/store";
-import { useAgentUsage } from "@/hooks/useAgentUsage";
+import { refreshAgentUsage, useAgentUsage } from "@/hooks/useAgentUsage";
 import { hasUsageData } from "@/lib/agentUsage";
 import type { AiAgentId, AntigravityQuotaWindow, AntigravityUsage, GitCloneEventPayload, GitCloneTask, ProjectSearchIndexStatus, QoderQuotaBucket, QoderUsage } from "@/types";
 import { antigravityQuotaLabel, antigravityQuotaPeriodLabel } from "@/lib/antigravityQuota";
@@ -83,11 +83,32 @@ function StatusBar() {
   const showQoderUsage = shouldLoadQoderUsage(activeSession);
   const showOpenCodeUsage = activeSession?.active === true && activeSession.agentId === "opencode";
   const showAntigravityUsage = activeSession?.active === true && activeSession.agentId === "antigravity";
+  const showGrokUsage = activeSession?.active === true && activeSession.agentId === "grok";
   const { value: openCodeUsage, loading: openCodeUsageLoading, error: openCodeUsageError, refresh: refreshOpenCodeUsage } = useAgentUsage("opencode", showOpenCodeUsage);
   const { value: codexRateLimits, loading: codexUsageLoading, error: codexUsageError, refresh: handleRefreshCodexUsage } = useAgentUsage("codex", showCodexUsage);
   const { value: claudeRateLimits, loading: claudeUsageLoading, error: claudeUsageError, refresh: handleRefreshClaudeUsage } = useAgentUsage("claude", showClaudeUsage && Boolean(claudeUsageSession), claudeUsageSession?.id);
   const { value: qoderUsage, loading: qoderUsageLoading, error: qoderUsageError, refresh: handleRefreshQoderUsage } = useAgentUsage("qoder", showQoderUsage);
   const { value: antigravityUsage, loading: antigravityUsageLoading, error: antigravityUsageError, refresh: handleRefreshAntigravityUsage } = useAgentUsage("antigravity", showAntigravityUsage);
+  const { value: grokUsage, loading: grokUsageLoading, error: grokUsageError, refresh: handleRefreshGrokUsage } = useAgentUsage("grok", showGrokUsage);
+  const grokSessionActivityKey = showGrokUsage
+    ? `${activeSession?.id ?? ""}:${activeSession?.status ?? ""}:${activeSession?.statusRevision ?? 0}:${activeSession?.lastActivityAt ?? 0}`
+    : null;
+
+  useEffect(() => {
+    if (!grokSessionActivityKey) return;
+    // Grok 在会话启动或对话结束后数秒内将最新 credits 配置写入 unified.jsonl；
+    // 通过非强制检查配合后端文件元数据变更校验，可及时更新状态栏而不重复扫描未变化日志。
+    const timers = [2_000, 6_000].map((delay) =>
+      setTimeout(() => {
+        if (document.visibilityState !== "hidden") {
+          void refreshAgentUsage("grok", undefined, false);
+        }
+      }, delay),
+    );
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, [grokSessionActivityKey]);
   const effectiveAgentId = useMemo<AiAgentId | null>(() => {
     if (isAiAgentId(activeSession?.agentId)) {
       return activeSession.agentId;
@@ -547,6 +568,7 @@ function StatusBar() {
           {showAntigravityUsage && <AntigravityUsageStatus usage={antigravityUsage} isLoading={antigravityUsageLoading} error={antigravityUsageError} onRefresh={handleRefreshAntigravityUsage} />}
           {showQoderUsage && <QoderUsageStatus usage={qoderUsage} isLoading={qoderUsageLoading} error={qoderUsageError} onRefresh={handleRefreshQoderUsage} />}
           {showOpenCodeUsage && <QuotaUsageStatus agentId="opencode" limits={openCodeUsage} isLoading={openCodeUsageLoading} error={openCodeUsageError} onRefresh={refreshOpenCodeUsage} />}
+          {showGrokUsage && <QuotaUsageStatus agentId="grok" limits={grokUsage} isLoading={grokUsageLoading} error={grokUsageError} onRefresh={handleRefreshGrokUsage} />}
         </div>
         </WorkbenchFeedback>
       </div>

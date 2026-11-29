@@ -10,6 +10,7 @@ const fixture = vi.hoisted(() => ({
     { id: "gemini-1", agentId: "antigravity", active: true },
     { id: "qoder-1", agentId: "qoder", active: false },
     { id: "opencode-1", agentId: "opencode", active: true },
+    { id: "grok-1", agentId: "grok", active: true },
   ],
   activeSessionId: "codex-1", defaultAgentId: "codex", gitCloneTasks: [],
   focusedTabId: null, tabsById: {}, currentProject: null,
@@ -17,7 +18,10 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock("@/store", () => ({ useAppStore: (select: (state: typeof fixture) => unknown) => select(fixture) }));
 vi.mock("@/hooks/useProjectLauncher", () => ({ useProjectLauncher: () => ({ openProject: vi.fn() }) }));
-vi.mock("@/hooks/useAgentUsage", () => ({ useAgentUsage: () => ({ value: null, loading: false, error: null, refresh: vi.fn() }) }));
+vi.mock("@/hooks/useAgentUsage", () => ({
+  useAgentUsage: () => ({ value: null, loading: false, error: null, refresh: vi.fn() }),
+  refreshAgentUsage: vi.fn(),
+}));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("./WorkbenchFeedback", () => ({ WorkbenchFeedback: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./FileStatusBar", () => ({ FileStatusPath: () => null, FileStatusDetails: () => null }));
@@ -42,12 +46,12 @@ test("pet toggle reflects the selected pet frame and palette", () => {
   expect(markup).not.toContain('fill="#38bdf8"');
 });
 
-test.each(["codex", "claude", "antigravity", "qoder", "opencode"])("status bar only displays the selected %s session's quota", (agentId) => {
+test.each(["codex", "claude", "antigravity", "qoder", "opencode", "grok"])("status bar only displays the selected %s session's quota", (agentId) => {
   const selected = fixture.sessions.find((session) => session.agentId === agentId)!;
   selected.active = true;
   fixture.activeSessionId = selected.id;
   const markup = renderToStaticMarkup(createElement(StatusBar));
-  for (const agent of ["codex", "claude", "antigravity", "qoder", "opencode"]) {
+  for (const agent of ["codex", "claude", "antigravity", "qoder", "opencode", "grok"]) {
     if (agent === agentId) expect(markup).toContain(`statusBar.${agent}Usage.title`);
     else expect(markup).not.toContain(`statusBar.${agent}Usage.title`);
   }
@@ -56,7 +60,7 @@ test.each(["codex", "claude", "antigravity", "qoder", "opencode"])("status bar o
 test.each(["qoder-1", "terminal-1"])("does not fall back to other open agents for selected session %s", (sessionId) => {
   fixture.activeSessionId = sessionId;
   const markup = renderToStaticMarkup(createElement(StatusBar));
-  for (const agent of ["codex", "claude", "antigravity", "qoder", "opencode"]) {
+  for (const agent of ["codex", "claude", "antigravity", "qoder", "opencode", "grok"]) {
     expect(markup).not.toContain(`statusBar.${agent}Usage.title`);
   }
 });
@@ -64,7 +68,7 @@ test.each(["qoder-1", "terminal-1"])("does not fall back to other open agents fo
 test("no usage is displayed when all sessions are inactive", () => {
   for (const session of fixture.sessions) session.active = false;
   const markup = renderToStaticMarkup(createElement(StatusBar));
-  for (const agent of ["codex", "claude", "antigravity", "qoder", "opencode"]) {
+  for (const agent of ["codex", "claude", "antigravity", "qoder", "opencode", "grok"]) {
     expect(markup).not.toContain(`statusBar.${agent}Usage.title`);
   }
 });

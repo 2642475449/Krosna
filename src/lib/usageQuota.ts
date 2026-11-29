@@ -1,5 +1,10 @@
 import type { TFunction } from "i18next";
-import type { ClaudeRateLimits, CodexRateLimits, UsageQuotaDetails, UsageQuotaWindow } from "@/types";
+import type { ClaudeRateLimits, CodexRateLimits, GrokUsage, UsageQuotaDetails, UsageQuotaWindow } from "@/types";
+
+const KNOWN_PLAN_BRANDS: Record<string, string> = {
+  chatgpt: "ChatGPT",
+  supergrok: "SuperGrok",
+};
 
 export function quotaPlanLabel(plan: string | null | undefined): string | null {
   const words = plan?.trim().split(/[\s_-]+/).filter(Boolean);
@@ -7,9 +12,8 @@ export function quotaPlanLabel(plan: string | null | undefined): string | null {
   // Plan identifiers are provider data; new names must not require a release.
   return words.map((word) => {
     const normalized = word.toLowerCase();
-    return normalized === "chatgpt"
-      ? "ChatGPT"
-      : normalized.charAt(0).toUpperCase() + normalized.slice(1);
+    return KNOWN_PLAN_BRANDS[normalized]
+      ?? (normalized.charAt(0).toUpperCase() + normalized.slice(1));
   }).join(" ");
 }
 
@@ -50,6 +54,6 @@ export function hasQuotaData(value: (UsageQuotaDetails & Partial<Pick<CodexRateL
   return quotaWindows(value).length > 0 || Boolean(value?.balances?.length || value?.limitReached || value?.rateLimitResetCredits);
 }
 
-export function legacyQuotaDetails(value: ClaudeRateLimits | CodexRateLimits | null): UsageQuotaDetails {
+export function legacyQuotaDetails(value: ClaudeRateLimits | CodexRateLimits | GrokUsage | null): UsageQuotaDetails {
   return { ...value, quotaWindows: quotaWindows(value) };
 }

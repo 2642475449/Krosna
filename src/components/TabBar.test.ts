@@ -274,4 +274,46 @@ it("supports pin, rename modal, and archive actions from a session tab context m
   expect(mocks.archiveRuntime).toHaveBeenCalledExactlyOnceWith("s1", mocks.archiveSession);
 });
 
+it("hides unavailable split actions without duplicate dividers in a single-tab pane and shows split-move actions when multiple tabs are open", async () => {
+  const s1 = { id: "s1", name: "Session 1", path: "D:/project", agentId: "codex", active: true, status: "waiting", pinned: false };
+  const s2 = { id: "s2", name: "Session 2", path: "D:/project", agentId: "codex", active: true, status: "waiting", pinned: false };
+  mocks.state.currentProject = { path: "D:/project" };
+  mocks.state.sessions = [s1, s2];
+  mocks.state.tabsById = {
+    s1: { id: "s1", kind: "session", title: s1.name, resourceId: "s1" },
+    s2: { id: "s2", kind: "session", title: s2.name, resourceId: "s2" },
+  };
+
+  // Single-tab pane
+  mocks.state.panesById = { right: { tabIds: ["s1"] } };
+  await act(async () => root.render(React.createElement(TabBar, { paneId: "right", tabIds: ["s1"], activeTabId: "s1" })));
+  await act(async () => {
+    host.querySelector(".tab-item")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  const singleLabels = Array.from(document.body.querySelectorAll<HTMLElement>(".app-tabbar-context-menu .ant-dropdown-menu-item"))
+    .map((el) => el.textContent ?? "");
+  expect(singleLabels).not.toContain("tabBar.splitNewTerminalRight");
+  expect(singleLabels).not.toContain("tabBar.splitNewTerminalDown");
+  expect(singleLabels).not.toContain("tabBar.splitMoveRight");
+  expect(singleLabels).not.toContain("tabBar.splitMoveDown");
+  expect(singleLabels).not.toContain("tabBar.closeOtherTabs");
+  expect(singleLabels).not.toContain("tabBar.closeAllTabs");
+  expect(document.body.querySelectorAll(".app-tabbar-context-menu .ant-dropdown-menu-item-divider").length).toBe(1);
+
+  // Multi-tab pane
+  mocks.state.panesById = { left: { tabIds: ["s1", "s2"] } };
+  await act(async () => root.render(React.createElement(TabBar, { paneId: "left", tabIds: ["s1", "s2"], activeTabId: "s1" })));
+  await act(async () => {
+    host.querySelector(".tab-item")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  const multiLabels = Array.from(document.body.querySelectorAll<HTMLElement>(".app-tabbar-context-menu .ant-dropdown-menu-item"))
+    .map((el) => el.textContent ?? "");
+  expect(multiLabels).toContain("tabBar.splitMoveRight");
+  expect(multiLabels).toContain("tabBar.splitMoveDown");
+  expect(multiLabels).toContain("tabBar.closeOtherTabs");
+  expect(multiLabels).toContain("tabBar.closeAllTabs");
+  expect(document.body.querySelectorAll(".app-tabbar-context-menu .ant-dropdown-menu-item-divider").length).toBe(2);
+});
+
+
 

@@ -508,6 +508,13 @@
       "unavailable": "Start an Antigravity session and send a message to view quota",
       "unavailableShort": "Usage unavailable"
     },
+    "grokUsage": {
+      "title": "Grok Build usage",
+      "loading": "Grok Build usage…",
+      "pending": "Waiting for the first quota sync",
+      "unavailable": "Start a Grok Build session, send a message, or run /usage inside Grok to view quota",
+      "unavailableShort": "Usage unavailable"
+    },
     "usage": {
       "stale": "Data is stale"
     },

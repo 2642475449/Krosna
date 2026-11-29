@@ -1,4 +1,4 @@
-import type { AntigravityUsage, OpenCodeUsage, ClaudeRateLimits, CodexRateLimits, QoderUsage } from "@/types";
+import type { AntigravityUsage, OpenCodeUsage, ClaudeRateLimits, CodexRateLimits, GrokUsage, QoderUsage } from "@/types";
 
 import { hasQuotaData } from "./usageQuota";
 
@@ -8,6 +8,7 @@ export interface UsageDataByAgent {
   claude: ClaudeRateLimits;
   qoder: QoderUsage;
   antigravity: AntigravityUsage;
+  grok: GrokUsage;
 }
 export type UsageAgentId = keyof UsageDataByAgent;
 export type AgentUsageSnapshot = UsageDataByAgent[UsageAgentId];

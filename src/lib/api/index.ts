@@ -67,6 +67,7 @@ import type {
   ClaudeCliInfo,
   AgentCliInfo,
   AntigravityUsage,
+  GrokUsage,
   ClaudeEffortInfo,
   ClaudeMdDetail,
   ClaudeMdScope,
@@ -590,6 +591,14 @@ export async function getAntigravityUsage(options?: { forceRefresh?: boolean }):
   antigravityUsageRequest = invoke<AntigravityUsage>("get_antigravity_usage", { forceRefresh: options?.forceRefresh ?? false })
     .finally(() => { antigravityUsageRequest = null; });
   return antigravityUsageRequest;
+}
+
+let grokUsageRequest: Promise<GrokUsage> | null = null;
+export async function getGrokUsage(options?: { forceRefresh?: boolean }): Promise<GrokUsage> {
+  if (grokUsageRequest) return grokUsageRequest;
+  grokUsageRequest = invoke<GrokUsage>("get_grok_usage", { forceRefresh: options?.forceRefresh ?? false })
+    .finally(() => { grokUsageRequest = null; });
+  return grokUsageRequest;
 }
 
 const claudeUsageRequests = new Map<string, Promise<ClaudeRateLimits>>();

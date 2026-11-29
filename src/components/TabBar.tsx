@@ -137,7 +137,6 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
   const tabsById = useAppStore((s) => s.tabsById);
   const dragState = useAppStore((s) => s.dragState);
   const currentProject = useAppStore((s) => s.currentProject);
-  const defaultTerminalShell = useAppStore((s) => s.defaultTerminalShell);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
   const closeTab = useAppStore((s) => s.closeTab);
   const splitTab = useAppStore((s) => s.splitTab);
@@ -532,10 +531,17 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
     const session = isSettings || isScheduledTasks || isSkillMarket || isFile || isDiff ? null : sessionById.get(tabId);
 
     const items: MenuProps["items"] = [];
+    const appendSection = (section: NonNullable<MenuProps["items"]>) => {
+      if (section.length === 0) return;
+      if (items.length > 0) {
+        items.push({ type: "divider" });
+      }
+      items.push(...section);
+    };
 
     if (session) {
       const isPinned = Boolean(session.pinned);
-      items.push(
+      appendSection([
         {
           key: "restart",
           label: t("tabBar.restartSession"),
@@ -559,28 +565,26 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
           label: t("sidebar.archiveSession"),
           icon: <InboxOutlined />,
         },
-        { type: "divider" },
-      );
+      ]);
     }
 
-    items.push(
-      {
-        key: "split-right-move",
-        label: t(openTabs.length <= 1 ? "tabBar.splitNewTerminalRight" : "tabBar.splitMoveRight"),
-        icon: <SplitRightIcon />,
-        disabled: !currentProject,
-      },
-      {
-        key: "split-down-move",
-        label: t(openTabs.length <= 1 ? "tabBar.splitNewTerminalDown" : "tabBar.splitMoveDown"),
-        icon: <SplitDownIcon />,
-        disabled: !currentProject,
-      },
-    );
+    if (openTabs.length > 1 && currentProject) {
+      appendSection([
+        {
+          key: "split-right-move",
+          label: t("tabBar.splitMoveRight"),
+          icon: <SplitRightIcon />,
+        },
+        {
+          key: "split-down-move",
+          label: t("tabBar.splitMoveDown"),
+          icon: <SplitDownIcon />,
+        },
+      ]);
+    }
 
     if (isFile || isDiff) {
-      items.push(
-        { type: "divider" },
+      const fileSection: NonNullable<MenuProps["items"]> = [
         {
           key: "copy-path",
           label: t("common.copyPath"),
@@ -591,23 +595,23 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
           label: t("common.openInExplorer"),
           icon: <AimOutlined />,
         },
-      );
+      ];
       if (isFile) {
-        items.push({
+        fileSection.push({
           key: "open-folder",
           label: t("tabBar.openInSystemFileManager"),
           icon: <FolderOpenOutlined />,
         });
       }
-      items.push({
+      fileSection.push({
         key: "open-associated-app",
         label: t("common.openInAssociatedApp"),
         icon: <ExportOutlined />,
       });
+      appendSection(fileSection);
     }
 
-    items.push(
-      { type: "divider" },
+    appendSection([
       {
         key: "close",
         label: (
@@ -630,7 +634,7 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
           icon: <CloseCircleOutlined />,
         },
       ] : []),
-    );
+    ]);
 
     return items;
   }
@@ -647,12 +651,6 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
 
     if (key.startsWith("split-")) {
       const [, direction, mode] = key.split("-");
-      if (openTabs.length <= 1 && (direction === "right" || direction === "down")) {
-        const shell = session?.agentId === "cmd" || session?.agentId === "powershell"
-          ? session.agentId : defaultTerminalShell;
-        handleCreateSession({ kind: "terminal", shell, split: { paneId, tabId, direction } });
-        return;
-      }
       splitTab(tabId, direction as SplitDirection, paneId, mode as "copy" | "move");
       return;
     }

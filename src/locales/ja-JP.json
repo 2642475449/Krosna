@@ -508,6 +508,13 @@
       "unavailable": "Antigravity セッションを開始してメッセージを送信すると割り当てを表示します",
       "unavailableShort": "使用量を取得できません"
     },
+    "grokUsage": {
+      "title": "Grok Build 使用量",
+      "loading": "Grok Build 使用量…",
+      "pending": "最初の割り当て同期を待機中",
+      "unavailable": "Grok Build セッションを開始してメッセージを送信するか、セッション内で /usage を実行すると割り当てを表示します",
+      "unavailableShort": "使用量を取得できません"
+    },
     "usage": {
       "stale": "データが古くなっています"
     },
