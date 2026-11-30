@@ -8,6 +8,7 @@ import type {
   AntigravityUsage,
   ClaudeRateLimits,
   CodexRateLimits,
+  GrokUsage,
   QoderUsage,
 } from "@/types";
 
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   getCodexRateLimits: vi.fn<(options?: { forceRefresh?: boolean }) => Promise<CodexRateLimits>>(),
   getAntigravityUsage: vi.fn<(options?: { forceRefresh?: boolean }) => Promise<AntigravityUsage>>(),
   getQoderUsage: vi.fn<(options?: { forceRefresh?: boolean }) => Promise<QoderUsage>>(),
+  getGrokUsage: vi.fn<(options?: { forceRefresh?: boolean }) => Promise<GrokUsage>>(),
   checkAgentLatestVersion: vi.fn<() => Promise<string>>(),
   ensureAgentStatusHook: vi.fn(),
   msgSuccess: vi.fn(),
@@ -137,6 +139,7 @@ vi.mock("@/lib/api", () => ({
   getCodexRateLimits: mocks.getCodexRateLimits,
   getAntigravityUsage: mocks.getAntigravityUsage,
   getQoderUsage: mocks.getQoderUsage,
+  getGrokUsage: mocks.getGrokUsage,
   checkAgentLatestVersion: mocks.checkAgentLatestVersion,
   ensureAgentStatusHook: mocks.ensureAgentStatusHook,
 }));
@@ -202,6 +205,12 @@ beforeEach(() => {
     orgResourcePackage: null,
     isQuotaExceeded: null,
     sessionCredits: null,
+  });
+  mocks.getGrokUsage.mockResolvedValue({
+    status: "unavailable",
+    updatedAt: 0,
+    error: null,
+    quotaWindows: [],
   });
 
   host = document.createElement("div");
@@ -409,4 +418,41 @@ it("renders global permission preset buttons with Yolo before Manual", async () 
     segmentButtons[0].click();
   });
   expect(mocks.storeState.setAllAgentPermissionDefaults).toHaveBeenCalledTimes(1);
+});
+
+it("loads and renders Grok Build quota rings when Grok Build is installed", async () => {
+  mocks.inspectAgentClis.mockResolvedValue([
+    ...DEFAULT_INSPECTIONS,
+    { id: "grok", name: "Grok Build", command: "grok", installed: true, version: "1.0.92", executablePath: "C:\\bin\\grok.exe", checkedAt: 100, error: null },
+  ]);
+  mocks.getGrokUsage.mockResolvedValue({
+    status: "ok",
+    updatedAt: 100,
+    error: null,
+    planType: "supergrok",
+    quotaWindows: [
+      {
+        id: "grok:credits",
+        label: null,
+        bucketId: "grok",
+        bucketName: null,
+        usedPercent: 22,
+        windowMinutes: 10080,
+        resetsAt: null,
+        resetDescription: null,
+      },
+    ],
+  });
+
+  await act(async () => {
+    root.render(createElement(AgentsPage));
+  });
+  await flushMicrotasks();
+
+  expect(mocks.getGrokUsage).toHaveBeenCalledWith({ forceRefresh: false });
+  const grokRow = Array.from(host.querySelectorAll<HTMLElement>(".app-agent-row")).find((row) =>
+    row.textContent?.includes("Grok Build"),
+  );
+  expect(grokRow?.querySelectorAll(".app-quota-ring").length).toBe(1);
+  expect(grokRow?.querySelector(".app-agent-quota-trigger")?.getAttribute("aria-label")).toContain("78%");
 });

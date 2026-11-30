@@ -129,6 +129,59 @@ it("maps codex and antigravity quotas to circular ring items and keeps fallback 
   expect(uninstalled.summaryText).toBe("安装并登录后显示额度");
 });
 
+it("maps grok quotas to circular ring items and reports startSession or unavailable fallbacks", () => {
+  const grokOk = getAgentQuotaPresentation(
+    { id: "grok", installed: true },
+    {
+      status: "ok",
+      updatedAt: 1,
+      error: null,
+      planType: "supergrok",
+      quotaWindows: [
+        {
+          id: "grok:credits",
+          label: null,
+          bucketId: "grok",
+          bucketName: null,
+          usedPercent: 18,
+          windowMinutes: 10080,
+          resetsAt: null,
+          resetDescription: null,
+        },
+      ],
+    },
+    false,
+    mockT,
+  );
+  expect(grokOk.rings).toEqual([
+    {
+      key: "grok:grok:credits",
+      label: "每周",
+      descriptionLabel: "每周",
+      remaining: 82,
+    },
+  ]);
+  expect(grokOk.summaryText).toBe("每周 · 剩余 82%");
+
+  const grokUnavailable = getAgentQuotaPresentation(
+    { id: "grok", installed: true },
+    { status: "unavailable", updatedAt: 0, error: null, quotaWindows: [] },
+    false,
+    mockT,
+  );
+  expect(grokUnavailable.rings).toEqual([]);
+  expect(grokUnavailable.summaryText).toBe("启动一次会话后显示额度");
+
+  const grokError = getAgentQuotaPresentation(
+    { id: "grok", installed: true },
+    { status: "error", updatedAt: 0, error: "io error", quotaWindows: [] },
+    false,
+    mockT,
+  );
+  expect(grokError.rings).toEqual([]);
+  expect(grokError.summaryText).toBe("暂时无法读取额度");
+});
+
 it("preserves cached ok quotas when subsequent fetches fail or return unavailable", () => {
   type SampleQuota = {
     status: "ok" | "unavailable" | "error";

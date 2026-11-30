@@ -3,10 +3,10 @@ import { antigravityQuotaLabel, antigravityQuotaPeriodLabel } from "@/lib/antigr
 import { formatAgentVersion } from "@/lib/agents";
 import { compareAgentVersion, type AgentVersionStatus } from "@/lib/agentVersions";
 import { hasQuotaData, legacyQuotaDetails, quotaWindowLabel, quotaWindows, remainingQuota } from "@/lib/usageQuota";
-import type { AgentCliInfo, AntigravityUsage, ClaudeRateLimits, CodexRateLimits, QoderUsage } from "@/types";
+import type { AgentCliInfo, AntigravityUsage, ClaudeRateLimits, CodexRateLimits, GrokUsage, QoderUsage } from "@/types";
 import type { AgentVersionCheck } from "@/store/slices/agentVersions";
 
-export type AgentQuotaPayload = ClaudeRateLimits | CodexRateLimits | AntigravityUsage | QoderUsage | null;
+export type AgentQuotaPayload = ClaudeRateLimits | CodexRateLimits | AntigravityUsage | QoderUsage | GrokUsage | null;
 
 export interface AgentQuotaRingItem {
   key: string;
@@ -84,7 +84,7 @@ export function getAgentQuotaPresentation(
   if (!agent.installed) {
     return { rings: [], summaryText: t("settings.agents.quota.installFirst") };
   }
-  if (agent.id === "opencode" || agent.id === "pi" || agent.id === "grok") {
+  if (agent.id === "opencode" || agent.id === "pi") {
     return { rings: [], summaryText: t("settings.agents.quota.unsupported") };
   }
   if (loading && !quota) {
@@ -133,11 +133,14 @@ export function getAgentQuotaPresentation(
     return { rings, summaryText };
   }
 
-  const limits = quota as ClaudeRateLimits | CodexRateLimits | null;
+  const limits = quota as ClaudeRateLimits | CodexRateLimits | GrokUsage | null;
+  const fallbackKey = agent.id === "claude" || (agent.id === "grok" && limits?.status !== "error")
+    ? "settings.agents.quota.startSession"
+    : "settings.agents.quota.unavailable";
   if (limits?.status !== "ok") {
     return {
       rings: [],
-      summaryText: t(agent.id === "claude" ? "settings.agents.quota.startSession" : "settings.agents.quota.unavailable"),
+      summaryText: t(fallbackKey),
     };
   }
   const details = legacyQuotaDetails(limits);
@@ -145,7 +148,7 @@ export function getAgentQuotaPresentation(
   if (!hasQuotaData(details) || windows.length === 0) {
     return {
       rings: [],
-      summaryText: t(agent.id === "claude" ? "settings.agents.quota.startSession" : "settings.agents.quota.unavailable"),
+      summaryText: t(fallbackKey),
     };
   }
   const rings = windows.map((window) => ({

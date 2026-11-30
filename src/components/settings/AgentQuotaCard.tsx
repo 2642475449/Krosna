@@ -14,6 +14,7 @@ import type {
   AntigravityUsage,
   ClaudeRateLimits,
   CodexRateLimits,
+  GrokUsage,
   QoderQuotaBucket,
   QoderUsage,
 } from "@/types";
@@ -68,7 +69,7 @@ export function AgentQuotaCard({ agentId, quota, loading, onRefresh }: AgentQuot
         ) : agentId === "qoder" ? (
           <QoderQuotaCardBody usage={quota as QoderUsage | null} language={i18n.language} />
         ) : (
-          <LegacyQuotaCardBody agentId={agentId} limits={quota as ClaudeRateLimits | CodexRateLimits | null} />
+          <LegacyQuotaCardBody agentId={agentId} limits={quota as ClaudeRateLimits | CodexRateLimits | GrokUsage | null} />
         )}
 
         {statusError ? (
@@ -87,16 +88,19 @@ function LegacyQuotaCardBody({
   limits,
 }: {
   agentId: AiAgentId;
-  limits: ClaudeRateLimits | CodexRateLimits | null;
+  limits: ClaudeRateLimits | CodexRateLimits | GrokUsage | null;
 }) {
   const { t } = useTranslation();
   const details = legacyQuotaDetails(limits);
   const codexLimits = agentId === "codex" ? (limits as CodexRateLimits | null) : null;
   const resetCredits = codexLimits?.rateLimitResetCredits?.availableCount;
+  const emptyLabel = agentId === "grok" && !details.emptyReason
+    ? t("statusBar.grokUsage.unavailable")
+    : t("settings.agents.quota.unavailable");
 
   return (
     <>
-      <QuotaDetailsContent details={details} emptyLabel={t("settings.agents.quota.unavailable")} />
+      <QuotaDetailsContent details={details} emptyLabel={emptyLabel} />
       {(resetCredits != null || agentId === "codex") && (
         <div className="space-y-1.5 border-t border-[var(--cs-overlay-divider)] pt-2 text-[11px]">
           {resetCredits != null && (

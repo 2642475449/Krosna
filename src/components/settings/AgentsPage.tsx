@@ -18,7 +18,7 @@ import { QuotaUsageRing } from "@/components/layout/QuotaUsageRing";
 import { AgentQuotaCard } from "@/components/settings/AgentQuotaCard";
 import { LedgerRowPopover } from "@/components/settings/LedgerRowPopover";
 import { SettingsPageHeader } from "@/components/settings/SettingsPageHeader";
-import { getAntigravityUsage, getClaudeRateLimits, getCodexRateLimits, getQoderUsage, inspectAgentClis } from "@/lib/api";
+import { getAntigravityUsage, getClaudeRateLimits, getCodexRateLimits, getGrokUsage, getQoderUsage, inspectAgentClis } from "@/lib/api";
 import {
   AGENT_DEFINITIONS,
   AI_AGENT_ORDER,
@@ -42,6 +42,7 @@ import type {
   AntigravityUsage,
   ClaudeRateLimits,
   CodexRateLimits,
+  GrokUsage,
   QoderUsage,
   SessionLaunchOptions,
 } from "@/types";
@@ -52,9 +53,10 @@ type Quotas = {
   codex: CodexRateLimits | null;
   antigravity: AntigravityUsage | null;
   qoder: QoderUsage | null;
+  grok: GrokUsage | null;
 };
 
-const EMPTY_QUOTAS: Quotas = { claude: null, codex: null, antigravity: null, qoder: null };
+const EMPTY_QUOTAS: Quotas = { claude: null, codex: null, antigravity: null, qoder: null, grok: null };
 const CONFIGURABLE_AGENTS: readonly AiAgentId[] = ["claude", "codex", "antigravity", "qoder", "grok"];
 const QUOTA_REFRESH_INTERVAL_MS = 3 * 60 * 1000;
 const QUOTA_RESUME_MAX_AGE_MS = 60 * 1000;
@@ -69,6 +71,8 @@ function quotaForAgent(agentId: AiAgentId, quotas: Quotas): AgentQuotaPayload {
       return quotas.antigravity;
     case "qoder":
       return quotas.qoder;
+    case "grok":
+      return quotas.grok;
     default:
       return null;
   }
@@ -119,11 +123,12 @@ export function AgentsPage() {
     const installed = new Set(detected.filter((agent) => agent.installed).map((agent) => agent.id));
     setQuotaLoading(true);
     const request = (async () => {
-      const [claude, codex, antigravity, qoder] = await Promise.allSettled([
+      const [claude, codex, antigravity, qoder, grok] = await Promise.allSettled([
         installed.has("claude") && claudeSessionId ? getClaudeRateLimits(claudeSessionId) : Promise.resolve(null),
         installed.has("codex") ? getCodexRateLimits({ forceRefresh }) : Promise.resolve(null),
         installed.has("antigravity") ? getAntigravityUsage({ forceRefresh }) : Promise.resolve(null),
         installed.has("qoder") ? getQoderUsage({ forceRefresh }) : Promise.resolve(null),
+        installed.has("grok") ? getGrokUsage({ forceRefresh }) : Promise.resolve(null),
       ]);
       if (seq !== quotaRequestSeqRef.current) return;
       setQuotas((current) => ({
@@ -131,9 +136,14 @@ export function AgentsPage() {
         codex: mergeAgentQuotaResult(current.codex, codex),
         antigravity: mergeAgentQuotaResult(current.antigravity, antigravity),
         qoder: mergeAgentQuotaResult(current.qoder, qoder),
+        grok: mergeAgentQuotaResult(current.grok, grok),
       }));
       setQuotaRefreshFailed(
-        claude.status === "rejected" || codex.status === "rejected" || antigravity.status === "rejected" || qoder.status === "rejected",
+        claude.status === "rejected"
+        || codex.status === "rejected"
+        || antigravity.status === "rejected"
+        || qoder.status === "rejected"
+        || grok.status === "rejected",
       );
     })().finally(() => {
       if (seq === quotaRequestSeqRef.current) {

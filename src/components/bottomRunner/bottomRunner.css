@@ -18,10 +18,10 @@
 .app-bottom-runner-tool-divider { border-left: 1px solid var(--cs-border); }
 .app-bottom-runner-tool:disabled { opacity: .4; cursor: default; }
 .app-bottom-runner-tool:focus-visible, .app-bottom-runner-tab button:focus-visible { outline: 1px solid var(--cs-primary); outline-offset: -1px; }
+/* 运行圆环沿用 Ant Design 的持续旋转，不随系统减少动态效果设置停转。 */
 .app-bottom-runner-icon[data-status="running"], .app-bottom-runner-icon[data-status="starting"] { color: var(--cs-primary); }
 .app-bottom-runner-icon[data-status="success"] { color: var(--cs-success); }
 .app-bottom-runner-icon[data-status="error"] { color: var(--cs-danger); }
-@media (prefers-reduced-motion: reduce) { .app-bottom-runner-icon .anticon-spin { animation: none; } }
 
 .app-bottom-runner-panel[data-word-wrap="false"] .app-terminal-surface { overflow-x: auto; overflow-y: hidden; }
 .app-bottom-runner-panel[data-word-wrap="false"] .app-terminal-surface > .xterm { width: max-content; min-width: 100%; }

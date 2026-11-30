@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import type { AntigravityUsage, CodexRateLimits, QoderUsage } from "@/types";
+import type { AntigravityUsage, CodexRateLimits, GrokUsage, QoderUsage } from "@/types";
 
 vi.mock("react-i18next", async () => {
   const { createInstance } = await import("i18next");
@@ -119,4 +119,46 @@ it("renders unavailable fallback when Qoder has no quota buckets", () => {
     }),
   );
   expect(markup).toContain("暂时无法读取额度");
+});
+
+it("renders Grok Build quota plan, remaining percentage, and unavailable guidance", () => {
+  const quota: GrokUsage = {
+    status: "ok",
+    updatedAt: Date.now(),
+    error: null,
+    planType: "supergrok",
+    quotaWindows: [
+      {
+        id: "grok:credits",
+        label: null,
+        bucketId: "grok",
+        bucketName: null,
+        usedPercent: 25,
+        windowMinutes: 10080,
+        resetsAt: null,
+        resetDescription: null,
+      },
+    ],
+  };
+  const markup = renderToStaticMarkup(
+    createElement(AgentQuotaCard, {
+      agentId: "grok",
+      quota,
+      loading: false,
+      onRefresh: () => {},
+    }),
+  );
+  expect(markup).toContain("Grok Build · 可用额度");
+  expect(markup).toContain("SuperGrok");
+  expect(markup).toContain("75% 剩余");
+
+  const emptyMarkup = renderToStaticMarkup(
+    createElement(AgentQuotaCard, {
+      agentId: "grok",
+      quota: { status: "unavailable", updatedAt: 0, error: null, quotaWindows: [] },
+      loading: false,
+      onRefresh: () => {},
+    }),
+  );
+  expect(emptyMarkup).toContain("/usage");
 });

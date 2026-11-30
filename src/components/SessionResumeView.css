@@ -29,6 +29,7 @@
   border: 2px solid var(--cs-border);
   border-top-color: var(--cs-primary);
   border-radius: 50%;
+  /* 连接状态持续反馈，不随系统减少动态效果设置停转。 */
   animation: app-session-resume-spin 1s linear infinite;
 }
 
@@ -42,8 +43,4 @@
 
 @keyframes app-session-resume-spin {
   to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .app-session-resume__ring { animation: none; }
 }
