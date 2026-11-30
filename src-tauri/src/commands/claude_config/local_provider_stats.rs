@@ -366,6 +366,229 @@ pub(super) fn build_pi_stats(
     Ok(aggregate)
 }
 
+pub(super) fn collect_grok_usage_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = BTreeMap::new();
+    collect_named_files(root, "usage.json", &mut files)?;
+    Ok(files.into_values().collect())
+}
+
+fn collect_named_files(
+    root: &Path,
+    file_name: &str,
+    files: &mut BTreeMap<String, PathBuf>,
+) -> Result<(), String> {
+    if !root.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(root).map_err(|e| format!("读取本地会话目录失败: {e}"))? {
+        let entry = entry.map_err(|e| format!("读取本地会话条目失败: {e}"))?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            collect_named_files(&entry.path(), file_name, files)?;
+        } else if kind.is_file()
+            && entry.file_name().to_str() == Some(file_name)
+        {
+            files.insert(local_path_key(&entry.path()), entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn grok_token_breakdown(value: &Value) -> AgentUsageTokenBreakdown {
+    let input = json_u64(value.get("inputTokens"));
+    let output = json_u64(value.get("outputTokens"));
+    // Grok Build 将 cachedReadTokens/cacheCreationTokens 计入 inputTokens，
+    // 将 reasoningTokens 计入 outputTokens，拆分互斥分桶避免重复累计。
+    let cache_read = json_u64(value.get("cachedReadTokens")).min(input);
+    let cache_creation = json_u64(value.get("cacheCreationTokens")).min(input - cache_read);
+    let reasoning = json_u64(value.get("reasoningTokens")).min(output);
+    let known_total = input.saturating_add(output);
+    let total_tokens = json_u64(value.get("totalTokens")).max(known_total);
+    AgentUsageTokenBreakdown {
+        input_tokens: input - cache_read - cache_creation,
+        output_tokens: output - reasoning,
+        cache_read_tokens: cache_read,
+        cache_creation_tokens: cache_creation,
+        reasoning_output_tokens: reasoning,
+        other_tokens: total_tokens - known_total,
+        total_tokens,
+    }
+}
+
+fn record_grok_usage_entry(
+    aggregate: &mut AggregatedTranscriptStats,
+    sessions: &mut BTreeMap<String, UsageSessionSpan>,
+    session_id: &str,
+    timestamp: DateTime<Utc>,
+    entry: &Value,
+) -> bool {
+    let mut items: Vec<(String, AgentUsageTokenBreakdown, u64)> = Vec::new();
+    if let Some(model_map) = entry.get("modelUsage").and_then(Value::as_object) {
+        for (model_id, usage) in model_map {
+            let model = model_id.trim();
+            if model.is_empty() {
+                continue;
+            }
+            let breakdown = grok_token_breakdown(usage);
+            let calls = json_u64(usage.get("modelCalls"));
+            if breakdown.total_tokens > 0 || calls > 0 {
+                items.push((model.to_string(), breakdown, calls));
+            }
+        }
+    }
+
+    if items.is_empty() {
+        let breakdown = grok_token_breakdown(entry);
+        let calls = json_u64(entry.get("modelCalls"));
+        if breakdown.total_tokens > 0 || calls > 0 {
+            let model = nonempty_string(entry.get("primaryModelId"))
+                .unwrap_or("grok-unknown")
+                .to_string();
+            items.push((model, breakdown, calls));
+        }
+    }
+
+    if items.is_empty() {
+        return false;
+    }
+
+    let date_key = local_date_string(&timestamp);
+    let hour_key = local_hour_string(&timestamp);
+    for (model, breakdown, calls) in items {
+        let message_count = calls.max(1);
+        let activity = aggregate
+            .daily_activity
+            .entry(date_key.clone())
+            .or_insert(AgentUsageDailyActivity {
+                date: date_key.clone(),
+                message_count: 0,
+                session_count: 0,
+            });
+        activity.message_count += message_count;
+        aggregate.total_messages += message_count;
+        *aggregate.hour_counts.entry(hour_key.clone()).or_insert(0) += message_count;
+
+        if breakdown.total_tokens > 0 {
+            aggregate
+                .model_usage
+                .entry(model.clone())
+                .or_default()
+                .input_tokens += breakdown.total_tokens;
+            aggregate.token_breakdown.merge(breakdown);
+            *aggregate
+                .daily_model_tokens
+                .entry(date_key.clone())
+                .or_default()
+                .entry(model)
+                .or_insert(0) += breakdown.total_tokens;
+        } else {
+            aggregate.token_data_incomplete = true;
+        }
+    }
+
+    sessions
+        .entry(session_id.to_string())
+        .and_modify(|span| span.update(timestamp))
+        .or_insert_with(|| UsageSessionSpan::new(timestamp));
+    true
+}
+
+fn read_grok_summary_created_at(usage_path: &Path) -> Option<DateTime<Utc>> {
+    let summary_path = usage_path.parent()?.join("summary.json");
+    let raw = fs::read_to_string(summary_path).ok()?;
+    let summary: Value = serde_json::from_str(&raw).ok()?;
+    nonempty_string(summary.get("created_at")).and_then(parse_timestamp_utc)
+}
+
+pub(super) fn build_grok_stats(
+    usage_files: Vec<PathBuf>,
+) -> Result<AggregatedTranscriptStats, String> {
+    let mut aggregate = AggregatedTranscriptStats::default();
+    let mut deduplicated: BTreeMap<String, (u64, i64, PathBuf, Value)> = BTreeMap::new();
+
+    for path in usage_files {
+        let raw = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(_) => {
+                aggregate.token_data_incomplete = true;
+                continue;
+            }
+        };
+        let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+            aggregate.token_data_incomplete = true;
+            continue;
+        };
+        let session_id = nonempty_string(root.get("sessionId"))
+            .map(str::to_string)
+            .or_else(|| {
+                path.parent()
+                    .and_then(|dir| dir.file_name())
+                    .and_then(|name| name.to_str())
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| local_path_key(&path));
+        let session_tokens = root
+            .get("session")
+            .map(|session| grok_token_breakdown(session).total_tokens)
+            .unwrap_or(0);
+        let updated_ms = nonempty_string(root.get("updatedAt"))
+            .and_then(parse_timestamp_utc)
+            .map(|ts| ts.timestamp_millis())
+            .unwrap_or(0);
+
+        match deduplicated.get(&session_id) {
+            Some((prev_tokens, prev_updated, _, _))
+                if (*prev_tokens, *prev_updated) >= (session_tokens, updated_ms) => {}
+            _ => {
+                deduplicated.insert(session_id, (session_tokens, updated_ms, path, root));
+            }
+        }
+    }
+
+    let mut sessions = BTreeMap::new();
+    for (session_id, (_, _, path, root)) in deduplicated {
+        let fallback_ts = nonempty_string(root.get("updatedAt")).and_then(parse_timestamp_utc);
+        let mut recorded = false;
+        if let Some(turns) = root.get("turns").and_then(Value::as_array) {
+            for turn in turns {
+                let Some(timestamp) = nonempty_string(turn.get("endedAt"))
+                    .and_then(parse_timestamp_utc)
+                    .or(fallback_ts)
+                else {
+                    continue;
+                };
+                if record_grok_usage_entry(&mut aggregate, &mut sessions, &session_id, timestamp, turn)
+                {
+                    recorded = true;
+                }
+            }
+        }
+        if !recorded {
+            if let (Some(session), Some(timestamp)) = (root.get("session"), fallback_ts) {
+                recorded = record_grok_usage_entry(
+                    &mut aggregate,
+                    &mut sessions,
+                    &session_id,
+                    timestamp,
+                    session,
+                );
+            }
+        }
+        if recorded {
+            if let Some(created_at) = read_grok_summary_created_at(&path) {
+                if let Some(span) = sessions.get_mut(&session_id) {
+                    span.update(created_at);
+                }
+            }
+        }
+    }
+
+    finalize_generic_sessions(&mut aggregate, sessions);
+    Ok(aggregate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,5 +772,127 @@ mod tests {
         assert_eq!(stats.total_sessions, 1);
         assert_eq!(stats.total_tokens(), 0);
         assert!(stats.token_data_incomplete);
+    }
+
+    #[test]
+    fn grok_usage_aggregates_turn_models_without_double_counting_subsets_and_reads_summary_span() {
+        let root = tempfile::tempdir().unwrap();
+        let session_dir = root.path().join("project-a").join("sess-1");
+        fs::create_dir_all(&session_dir).unwrap();
+        let usage_path = session_dir.join("usage.json");
+        fs::write(
+            session_dir.join("summary.json"),
+            json!({ "created_at": "2026-11-30T05:01:17.000Z" }).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            &usage_path,
+            json!({
+                "sessionId": "sess-1",
+                "updatedAt": "2026-11-30T05:07:37.730004500+00:00",
+                "session": {
+                    "inputTokens": 902174,
+                    "outputTokens": 11326,
+                    "cachedReadTokens": 827392,
+                    "cacheCreationTokens": 0,
+                    "reasoningTokens": 9007,
+                    "totalTokens": 913500,
+                    "modelCalls": 14,
+                    "primaryModelId": "grok-4.7-build"
+                },
+                "turns": [
+                    {
+                        "turnNumber": 3,
+                        "endedAt": "2026-11-30T05:07:37.730004500+00:00",
+                        "inputTokens": 902174,
+                        "outputTokens": 11326,
+                        "cachedReadTokens": 827392,
+                        "cacheCreationTokens": 0,
+                        "reasoningTokens": 9007,
+                        "totalTokens": 913500,
+                        "modelCalls": 14,
+                        "primaryModelId": "grok-4.7-build",
+                        "modelUsage": {
+                            "grok-4.7-build": {
+                                "inputTokens": 902174,
+                                "outputTokens": 11326,
+                                "cachedReadTokens": 827392,
+                                "cacheCreationTokens": 0,
+                                "reasoningTokens": 9007,
+                                "totalTokens": 913500,
+                                "modelCalls": 14
+                            }
+                        }
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let files = collect_grok_usage_files(root.path()).unwrap();
+        assert_eq!(files.len(), 1);
+        let stats = build_grok_stats(files).unwrap();
+        assert_eq!(stats.total_sessions, 1);
+        assert_eq!(stats.total_messages, 14);
+        assert_eq!(stats.total_tokens(), 913_500);
+        assert_eq!(stats.model_usage["grok-4.7-build"].total_tokens(), 913_500);
+        assert_eq!(stats.token_breakdown.total_tokens, 913_500);
+        assert_eq!(stats.token_breakdown.input_tokens, 74_782);
+        assert_eq!(stats.token_breakdown.cache_read_tokens, 827_392);
+        assert_eq!(stats.token_breakdown.output_tokens, 2_319);
+        assert_eq!(stats.token_breakdown.reasoning_output_tokens, 9_007);
+        assert!(stats.longest_session_ms >= 380_000);
+        assert!(!stats.token_data_incomplete);
+    }
+
+    #[test]
+    fn grok_usage_falls_back_to_session_summary_and_deduplicates_duplicate_session_ids() {
+        let root = tempfile::tempdir().unwrap();
+        let older_dir = root.path().join("p1").join("dup");
+        let newer_dir = root.path().join("p2").join("dup");
+        fs::create_dir_all(&older_dir).unwrap();
+        fs::create_dir_all(&newer_dir).unwrap();
+        fs::write(
+            older_dir.join("usage.json"),
+            json!({
+                "sessionId": "dup-session",
+                "updatedAt": "2026-11-30T05:00:00Z",
+                "session": {
+                    "inputTokens": 100,
+                    "outputTokens": 20,
+                    "totalTokens": 120,
+                    "modelCalls": 1,
+                    "primaryModelId": "grok-4.7"
+                },
+                "turns": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            newer_dir.join("usage.json"),
+            json!({
+                "sessionId": "dup-session",
+                "updatedAt": "2026-11-30T06:00:00Z",
+                "session": {
+                    "inputTokens": 300,
+                    "outputTokens": 50,
+                    "totalTokens": 350,
+                    "modelCalls": 3,
+                    "primaryModelId": "grok-4.7"
+                },
+                "turns": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let files = collect_grok_usage_files(root.path()).unwrap();
+        let stats = build_grok_stats(files).unwrap();
+        assert_eq!(stats.total_sessions, 1);
+        assert_eq!(stats.total_messages, 3);
+        assert_eq!(stats.total_tokens(), 350);
+        assert_eq!(stats.model_usage["grok-4.7"].total_tokens(), 350);
     }
 }

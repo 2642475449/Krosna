@@ -2966,6 +2966,13 @@ fn build_pi_usage_stats() -> Result<AggregatedTranscriptStats, String> {
     build_pi_usage_stats_from_files(files)
 }
 
+fn build_grok_usage_stats() -> Result<AggregatedTranscriptStats, String> {
+    let root = crate::agent_paths::user_path(crate::agent_paths::AgentPath::Grok)?
+        .join("sessions");
+    let files = local_provider_stats::collect_grok_usage_files(&root)?;
+    local_provider_stats::build_grok_stats(files)
+}
+
 fn parse_ymd_prefix(input: &str) -> Option<(i32, u32, u32)> {
     let date = input.get(0..10)?;
     let year = date.get(0..4)?.parse::<i32>().ok()?;
@@ -3320,6 +3327,27 @@ pub(crate) fn build_agent_usage_overview(
             "Pi",
             "partial",
             "~/.pi/agent/sessions/*/*.jsonl (deduplicated assistant, summary and usage entries)",
+            Some(error),
+        )),
+    }
+
+    match build_grok_usage_stats() {
+        Ok(stats) => {
+            providers.push(build_provider_summary(
+                "grok",
+                "Grok Build",
+                "partial",
+                "~/.grok/sessions/*/*/usage.json",
+                &stats,
+                None,
+            ));
+            merge_aggregated_stats(&mut aggregate, stats);
+        }
+        Err(error) => providers.push(build_empty_provider_summary(
+            "grok",
+            "Grok Build",
+            "partial",
+            "~/.grok/sessions/*/*/usage.json",
             Some(error),
         )),
     }
