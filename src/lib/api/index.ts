@@ -370,7 +370,14 @@ export async function inspectAgentClis(options?: {
 
   // Page transitions can mount multiple consumers at once. Share one native
   // inspection so each CLI is never probed more than once per refresh.
-  if (agentCliInspectionRequest) return agentCliInspectionRequest;
+  if (agentCliInspectionRequest) {
+    if (!options?.forceRefresh) return agentCliInspectionRequest;
+    // An upgrade may have completed after the in-flight inspection began.
+    // Wait for that result, then inspect again rather than verifying stale output.
+    await agentCliInspectionRequest.catch(() => undefined);
+    if (agentCliInspectionRequest) return agentCliInspectionRequest;
+    return inspectAgentClis(options);
+  }
 
   agentCliInspectionRequest = invoke<AgentCliInfo[]>("inspect_agent_clis")
     .then((agents) => {
@@ -2037,4 +2044,20 @@ export async function testMcpServer(
     name,
     projectPath: projectPath ?? null,
   });
+}
+
+export function getAgentUpgradePlan(agentId: AiAgentId, executablePath: string | null): Promise<import("@/types/agentUpgrade").AgentUpgradePlan> {
+  return invoke("get_agent_upgrade_plan", { agentId, executablePath });
+}
+export function startAgentUpgrade(agentId: AiAgentId, strategyId: string): Promise<{ runId: string }> {
+  return invoke("start_agent_upgrade", { agentId, strategyId });
+}
+export function cancelAgentUpgrade(agentId: AiAgentId, runId: string): Promise<void> {
+  return invoke("cancel_agent_upgrade", { agentId, runId });
+}
+export function onAgentUpgradeLog(handler: (event: import("@/types/agentUpgrade").AgentUpgradeLogEvent) => void): Promise<UnlistenFn> {
+  return listen<import("@/types/agentUpgrade").AgentUpgradeLogEvent>("agent-upgrade:log", (event) => handler(event.payload));
+}
+export function onAgentUpgradeFinished(handler: (event: import("@/types/agentUpgrade").AgentUpgradeFinishedEvent) => void): Promise<UnlistenFn> {
+  return listen<import("@/types/agentUpgrade").AgentUpgradeFinishedEvent>("agent-upgrade:finished", (event) => handler(event.payload));
 }

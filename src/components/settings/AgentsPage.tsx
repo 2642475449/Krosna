@@ -18,7 +18,7 @@ import { QuotaUsageRing } from "@/components/layout/QuotaUsageRing";
 import { AgentQuotaCard } from "@/components/settings/AgentQuotaCard";
 import { LedgerRowPopover } from "@/components/settings/LedgerRowPopover";
 import { SettingsPageHeader } from "@/components/settings/SettingsPageHeader";
-import { getAntigravityUsage, getClaudeRateLimits, getCodexRateLimits, getGrokUsage, getQoderUsage, inspectAgentClis } from "@/lib/api";
+import { getAgentUpgradePlan, getAntigravityUsage, getClaudeRateLimits, getCodexRateLimits, getGrokUsage, getQoderUsage, inspectAgentClis } from "@/lib/api";
 import {
   AGENT_DEFINITIONS,
   AI_AGENT_ORDER,
@@ -28,6 +28,7 @@ import {
   getGlobalPermissionPreset,
 } from "@/lib/agents";
 import {
+  formatShortAgentVersion,
   getAgentQuotaPresentation,
   getAgentVersionPresentation,
   mergeAgentQuotaResult,
@@ -46,6 +47,9 @@ import type {
   QoderUsage,
   SessionLaunchOptions,
 } from "@/types";
+import { AgentUpgradeAction } from "./AgentUpgradeAction";
+import { AgentUpgradeModal, type UpgradeIntent } from "./AgentUpgradeModal";
+import { useAgentUpgradesStore } from "@/store/slices/agentUpgrades";
 import { CodexHookStatus } from "./CodexHookStatus";
 
 type Quotas = {
@@ -93,6 +97,65 @@ export function AgentsPage() {
   const sessions = useAppStore((state) => state.sessions);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
 
+  const [upgradeIntent, setUpgradeIntent] = useState<UpgradeIntent | null>(null);
+  const [startingUpgrades, setStartingUpgrades] = useState<Partial<Record<AiAgentId, boolean>>>({});
+  const startingUpgradesRef = useRef<Set<AiAgentId>>(new Set());
+  const upgradeTasks = useAgentUpgradesStore((state) => state.tasks);
+  const startUpgrade = useAgentUpgradesStore((state) => state.start);
+  const upgradedAgents = useAgentUpgradesStore((state) => state.inspectedAgents);
+  const clearInspectedAgents = useAgentUpgradesStore((state) => state.clearInspectedAgents);
+  const handleQuickUpgrade = useCallback(async (agent: AgentCliInfo, targetVersion: string | null) => {
+    if (startingUpgradesRef.current.has(agent.id)) return;
+    const currentTask = useAgentUpgradesStore.getState().tasks[agent.id];
+    if (currentTask?.status === "running") {
+      setEditingId(null);
+      setUpgradeIntent({ agent, targetVersion });
+      return;
+    }
+    setEditingId(null);
+    startingUpgradesRef.current.add(agent.id);
+    setStartingUpgrades((prev) => ({ ...prev, [agent.id]: true }));
+    try {
+      const next = await getAgentUpgradePlan(agent.id, agent.executablePath);
+      const recommended = next.strategies.find((strategy) => strategy.id === next.recommendedStrategyId);
+      if (recommended?.available) {
+        void startUpgrade(agent, recommended.id, targetVersion);
+      } else {
+        setUpgradeIntent({ agent, targetVersion, strategyId: recommended?.id, plan: next });
+      }
+    } catch (error) {
+      message.error(t("settings.agents.upgrade.planFailed", { error: String(error) }));
+    } finally {
+      startingUpgradesRef.current.delete(agent.id);
+      setStartingUpgrades((prev) => ({ ...prev, [agent.id]: false }));
+    }
+  }, [startUpgrade, t]);
+  const notifiedFinishRef = useRef<Partial<Record<AiAgentId, number>>>({});
+  useEffect(() => {
+    for (const [id, task] of Object.entries(upgradeTasks) as Array<[AiAgentId, (typeof upgradeTasks)[AiAgentId]]>) {
+      if (!task?.finishedAt || notifiedFinishRef.current[id] === task.finishedAt) continue;
+      notifiedFinishRef.current[id] = task.finishedAt;
+      if (upgradeIntent?.agent.id === id) continue;
+      const name = AGENT_DEFINITIONS[id].displayName;
+      if (task.status === "succeeded") {
+        const version = formatShortAgentVersion(task.afterVersion, name) ?? task.afterVersion ?? "";
+        message.success(t("settings.agents.upgrade.toastSucceeded", { name, version }));
+      } else if (task.status === "succeeded_unchanged") {
+        message.warning(t("settings.agents.upgrade.toastUnchanged", { name }));
+      } else if (task.status === "failed") {
+        message.error(t("settings.agents.upgrade.toastFailed", { name }));
+      }
+    }
+  }, [t, upgradeIntent?.agent.id, upgradeTasks]);
+  useEffect(() => {
+    if (!upgradedAgents) return;
+    setAgents(
+      [...upgradedAgents].sort(
+        (left, right) => AI_AGENT_ORDER.indexOf(left.id) - AI_AGENT_ORDER.indexOf(right.id),
+      ),
+    );
+    clearInspectedAgents();
+  }, [clearInspectedAgents, upgradedAgents]);
   const [agents, setAgents] = useState<AgentCliInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [quotaLoading, setQuotaLoading] = useState(false);
@@ -206,6 +269,10 @@ export function AgentsPage() {
     () => getGlobalPermissionPreset(permissionDefaults, installedIds),
     [installedIds, permissionDefaults],
   );
+  const changePermissionPreset = (preset: "yolo" | "manual") => {
+    if (preset === globalPreset) return;
+    setAllDefaults(applyGlobalPermissionPreset(permissionDefaults, preset));
+  };
 
   const selectDefaultById = useCallback((agentId: AiAgentId) => {
     const target = agents.find((agent) => agent.id === agentId);
@@ -317,27 +384,28 @@ export function AgentsPage() {
 
         <span className="app-ledger-pref-sep" aria-hidden="true" />
 
-        <div className="app-ledger-pref-item">
+        <div className="app-ledger-pref-item app-agent-permission-pref">
           <span className="app-ledger-pref-label">{t("settings.agents.permissions.globalLabel")}</span>
           <div className="app-agent-segment" role="group" aria-label={t("settings.agents.permissions.groupAria")}>
             <button
               type="button"
               aria-pressed={globalPreset === "yolo"}
-              onClick={() => setAllDefaults(applyGlobalPermissionPreset(permissionDefaults, "yolo"))}
+              onClick={() => changePermissionPreset("yolo")}
             >
               {t("settings.agents.permissions.yolo")}
             </button>
             <button
               type="button"
               aria-pressed={globalPreset === "manual"}
-              onClick={() => setAllDefaults(applyGlobalPermissionPreset(permissionDefaults, "manual"))}
+              onClick={() => changePermissionPreset("manual")}
             >
               {t("settings.agents.permissions.manual")}
             </button>
           </div>
           {globalPreset === "custom" && (
-            <span className="app-agent-custom-tag">{t("settings.agents.permissions.custom")}</span>
+            <span className="app-agent-custom-tag" title={t("settings.agents.permissions.customHint")}>{t("settings.agents.permissions.custom")}</span>
           )}
+          <span className="app-agent-permission-scope">{t("settings.agents.permissions.scope")}</span>
         </div>
       </section>
 
@@ -412,20 +480,41 @@ export function AgentsPage() {
                         >
                           {versionInfo.shortVersion ?? t("settings.agents.unknown")}
                         </span>
-                        {versionInfo.updatable && versionInfo.latestVersion && (
-                          <span
-                            className="app-agent-update-badge"
-                            title={t("settings.agents.updates.updateAvailable", {
-                              version: versionInfo.latestVersion,
-                            })}
-                            aria-label={t("settings.agents.updates.updateAvailable", {
-                              version: versionInfo.latestVersion,
-                            })}
-                          >
-                            <ArrowUpOutlined />
-                            <span>{versionInfo.latestVersion}</span>
-                          </span>
-                        )}
+                        {versionInfo.updatable && versionInfo.latestVersion && (() => {
+                          const upgradeTask = upgradeTasks[agent.id];
+                          const isStarting = Boolean(startingUpgrades[agent.id]);
+                          const hasInspectableTask = upgradeTask && (
+                            upgradeTask.status === "running"
+                            || upgradeTask.status === "failed"
+                            || upgradeTask.status === "succeeded_unchanged"
+                            || upgradeTask.status === "cancelled"
+                          );
+                          const badgeLabel = hasInspectableTask
+                            ? t("settings.agents.upgrade.viewLogs")
+                            : t("settings.agents.upgrade.badgeUpgradeAction", {
+                                version: versionInfo.latestVersion,
+                              });
+                          return (
+                            <button
+                              type="button"
+                              className="app-agent-update-badge"
+                              disabled={isStarting && upgradeTask?.status !== "running"}
+                              title={badgeLabel}
+                              aria-label={`${definition.displayName} · ${badgeLabel}`}
+                              onClick={() => {
+                                if (hasInspectableTask) {
+                                  setEditingId(null);
+                                  setUpgradeIntent({ agent, targetVersion: versionInfo.latestVersion });
+                                } else {
+                                  void handleQuickUpgrade(agent, versionInfo.latestVersion);
+                                }
+                              }}
+                            >
+                              <ArrowUpOutlined />
+                              <span>{versionInfo.latestVersion}</span>
+                            </button>
+                          );
+                        })()}
                       </>
                     ) : (
                       <>
@@ -488,6 +577,20 @@ export function AgentsPage() {
                   </div>
 
                   <div className="app-agent-cell-actions">
+                    {agent.installed && (
+                      <AgentUpgradeAction
+                        agent={agent}
+                        targetVersion={versionInfo.latestVersion}
+                        updatable={versionInfo.updatable}
+                        starting={Boolean(startingUpgrades[agent.id])}
+                        onQuickUpgrade={() => void handleQuickUpgrade(agent, versionInfo.latestVersion)}
+                        onMenuOpen={() => setEditingId(null)}
+                        onOpen={(strategyId, plan) => {
+                          setEditingId(null);
+                          setUpgradeIntent({ agent, targetVersion: versionInfo.latestVersion, strategyId, plan });
+                        }}
+                      />
+                    )}
                     {!agent.installed ? (
                       <button
                         ref={(node) => {
@@ -731,6 +834,8 @@ export function AgentsPage() {
           </div>
         </div>
       )}
+
+      <AgentUpgradeModal intent={upgradeIntent} onClose={() => setUpgradeIntent(null)} />
 
       {agents.length > 0 && (
         <p className="app-ledger-footnote">

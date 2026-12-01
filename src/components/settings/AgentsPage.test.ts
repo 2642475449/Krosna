@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAgentUpgradesStore } from "@/store/slices/agentUpgrades";
 import type {
   AgentCliInfo,
   AgentPermissionDefaults,
@@ -29,6 +30,10 @@ function createDeferred<T>(): Deferred<T> {
 }
 
 const mocks = vi.hoisted(() => ({
+  getAgentUpgradePlan: vi.fn(),
+  startAgentUpgrade: vi.fn(),
+  onAgentUpgradeLog: vi.fn().mockResolvedValue(() => {}),
+  onAgentUpgradeFinished: vi.fn().mockResolvedValue(() => {}),
   inspectAgentClis: vi.fn<() => Promise<AgentCliInfo[]>>(),
   getClaudeRateLimits: vi.fn<(options?: { forceRefresh?: boolean }) => Promise<ClaudeRateLimits>>(),
   getCodexRateLimits: vi.fn<(options?: { forceRefresh?: boolean }) => Promise<CodexRateLimits>>(),
@@ -39,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   ensureAgentStatusHook: vi.fn(),
   msgSuccess: vi.fn(),
   msgError: vi.fn(),
+  msgInfo: vi.fn(),
   storeState: {
     defaultAgentId: "claude" as const,
     setDefaultAgentId: vi.fn(),
@@ -84,6 +90,8 @@ vi.mock("antd", () => ({
     loading?: boolean;
     [key: string]: unknown;
   }) => createElement("button", { type: "button", className, disabled, onClick, ...rest }, icon, children),
+  Modal: ({ open, children, footer }: { open?: boolean; children?: ReactNode; footer?: ReactNode }) => open ? createElement("div", { role: "dialog" }, children, footer) : null,
+  Dropdown: ({ children }: { children?: ReactNode }) => children,
   Popover: ({ children }: { children?: ReactNode }) => createElement("div", { className: "mock-popover" }, children),
   Select: ({
     value,
@@ -130,10 +138,14 @@ vi.mock("antd", () => ({
       onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChange?.(event.target.checked),
     }),
   Tag: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
-  message: { success: mocks.msgSuccess, error: mocks.msgError, warning: vi.fn() },
+  message: { success: mocks.msgSuccess, error: mocks.msgError, info: mocks.msgInfo, warning: vi.fn() },
 }));
 
 vi.mock("@/lib/api", () => ({
+  getAgentUpgradePlan: mocks.getAgentUpgradePlan,
+  startAgentUpgrade: mocks.startAgentUpgrade,
+  onAgentUpgradeLog: mocks.onAgentUpgradeLog,
+  onAgentUpgradeFinished: mocks.onAgentUpgradeFinished,
   inspectAgentClis: mocks.inspectAgentClis,
   getClaudeRateLimits: mocks.getClaudeRateLimits,
   getCodexRateLimits: mocks.getCodexRateLimits,
@@ -145,7 +157,10 @@ vi.mock("@/lib/api", () => ({
 }));
 
 vi.mock("@/store", () => ({
-  useAppStore: <T,>(selector: (state: typeof mocks.storeState) => T): T => selector(mocks.storeState),
+  useAppStore: Object.assign(
+    <T,>(selector: (state: typeof mocks.storeState) => T): T => selector(mocks.storeState),
+    { getState: () => mocks.storeState },
+  ),
 }));
 
 import { AgentsPage } from "./AgentsPage";
@@ -171,6 +186,11 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   Element.prototype.scrollIntoView = vi.fn();
   vi.clearAllMocks();
+  mocks.storeState.agentPermissionDefaults = {};
+  mocks.storeState.setAllAgentPermissionDefaults.mockImplementation((defaults: AgentPermissionDefaults) => {
+    mocks.storeState.agentPermissionDefaults = defaults;
+  });
+  useAgentUpgradesStore.setState({ tasks: {}, inspectedAgents: null });
 
   mocks.inspectAgentClis.mockResolvedValue(DEFAULT_INSPECTIONS);
   mocks.checkAgentLatestVersion.mockResolvedValue("2.1.312");
@@ -420,6 +440,39 @@ it("renders global permission preset buttons with Yolo before Manual", async () 
   expect(mocks.storeState.setAllAgentPermissionDefaults).toHaveBeenCalledTimes(1);
 });
 
+it("explains the scope and applies a preset without a toast", async () => {
+  const before: AgentPermissionDefaults = {
+    claude: { skipPermissions: true, effort: "high" },
+    codex: { yolo: false, approvalMode: "never", sandboxMode: "read-only", effort: "high" },
+    qoder: { permissionMode: "accept_edits" },
+  };
+  mocks.storeState.agentPermissionDefaults = before;
+  await act(async () => root.render(createElement(AgentsPage)));
+  await flushMicrotasks();
+  const group = host.querySelector<HTMLElement>(".app-agent-segment")!;
+  expect(host.querySelector(".app-agent-permission-scope")).not.toBeNull();
+  expect(host.querySelector(".app-agent-custom-tag")).not.toBeNull();
+  await act(async () => group.querySelectorAll<HTMLButtonElement>("button")[1].click());
+  expect(mocks.storeState.agentPermissionDefaults.claude?.skipPermissions).toBe(false);
+  expect(mocks.storeState.agentPermissionDefaults.codex?.approvalMode).toBe("never");
+  expect(mocks.msgInfo).not.toHaveBeenCalled();
+  expect(mocks.msgSuccess).not.toHaveBeenCalled();
+});
+
+it("switches presets directly and does not reapply the active preset", async () => {
+  mocks.storeState.agentPermissionDefaults = {
+    claude: { skipPermissions: true },
+    codex: { yolo: true, approvalMode: "on-request", sandboxMode: "workspace-write" },
+  };
+  await act(async () => root.render(createElement(AgentsPage)));
+  await flushMicrotasks();
+  await act(async () => host.querySelector<HTMLButtonElement>(".app-agent-segment button")!.click());
+  expect(mocks.storeState.setAllAgentPermissionDefaults).not.toHaveBeenCalled();
+  await act(async () => host.querySelectorAll<HTMLButtonElement>(".app-agent-segment button")[1].click());
+  expect(mocks.storeState.setAllAgentPermissionDefaults).toHaveBeenCalledTimes(1);
+  expect(mocks.msgInfo).not.toHaveBeenCalled();
+});
+
 it("loads and renders Grok Build quota rings when Grok Build is installed", async () => {
   mocks.inspectAgentClis.mockResolvedValue([
     ...DEFAULT_INSPECTIONS,
@@ -455,4 +508,122 @@ it("loads and renders Grok Build quota rings when Grok Build is installed", asyn
   );
   expect(grokRow?.querySelectorAll(".app-quota-ring").length).toBe(1);
   expect(grokRow?.querySelector(".app-agent-quota-trigger")?.getAttribute("aria-label")).toContain("78%");
+});
+
+
+it("starts high-confidence upgrades silently in the background without opening a modal", async () => {
+  mocks.getAgentUpgradePlan.mockResolvedValue({
+    detectedSource: "npm",
+    confidence: "high",
+    executablePath: "C:/npm/codex.cmd",
+    recommendedStrategyId: "npm",
+    strategies: [{ id: "npm", sourceKind: "npm", commandPreview: "npm install -g @openai/codex@latest", available: true, matched: true, runner: "npm" }],
+  });
+  mocks.startAgentUpgrade.mockResolvedValue({ runId: "run-bg-1" });
+  await act(async () => root.render(createElement(AgentsPage)));
+  await flushMicrotasks();
+  const row = host.querySelectorAll(".app-agent-row")[1];
+  await act(async () => (row.querySelector(".app-agent-upgrade-trigger") as HTMLButtonElement).click());
+  await flushMicrotasks();
+  expect(mocks.startAgentUpgrade).toHaveBeenCalledWith("codex", "npm");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(row.querySelector(".app-agent-upgrade-state")?.textContent).toContain("升级中");
+});
+
+it("closes launch configuration and starts directly in the background even for low-confidence installs when a recommended strategy is available", async () => {
+  const plan = createDeferred<import("@/types/agentUpgrade").AgentUpgradePlan>();
+  mocks.getAgentUpgradePlan.mockReturnValue(plan.promise);
+  mocks.startAgentUpgrade.mockResolvedValue({ runId: "run-bg-2" });
+  await act(async () => root.render(createElement(AgentsPage)));
+  await flushMicrotasks();
+  const row = host.querySelectorAll(".app-agent-row")[1];
+  await act(async () => (row.querySelector(".app-agent-action-config") as HTMLButtonElement).click());
+  await act(async () => (row.querySelector(".app-agent-upgrade-trigger") as HTMLButtonElement).click());
+  expect(document.querySelector(".app-agent-popover")).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => plan.resolve({ detectedSource: "unknown", confidence: "low", executablePath: "C:/bin/codex.exe", recommendedStrategyId: "npm", strategies: [{ id: "npm", sourceKind: "npm", commandPreview: "npm install -g @openai/codex@latest", available: true, matched: false, runner: "npm" }] }));
+  await flushMicrotasks();
+  expect(mocks.startAgentUpgrade).toHaveBeenCalledWith("codex", "npm");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => (row.querySelector(".app-agent-upgrade-state") as HTMLButtonElement).click());
+  await flushMicrotasks();
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("npm install -g @openai/codex@latest");
+});
+
+it("triggers background upgrade from the version update badge with double-click protection and renders semantic row failure states", async () => {
+  const plan = createDeferred<import("@/types/agentUpgrade").AgentUpgradePlan>();
+  mocks.getAgentUpgradePlan.mockReturnValue(plan.promise);
+  mocks.startAgentUpgrade.mockResolvedValue({ runId: "run-badge-1" });
+  await act(async () => root.render(createElement(AgentsPage)));
+  await flushMicrotasks();
+  const row = host.querySelectorAll(".app-agent-row")[1];
+  const badge = row.querySelector<HTMLButtonElement>("button.app-agent-update-badge");
+  expect(badge).not.toBeNull();
+
+  await act(async () => {
+    badge!.click();
+    badge!.click();
+  });
+  expect(mocks.getAgentUpgradePlan).toHaveBeenCalledTimes(1);
+
+  await act(async () => plan.resolve({
+    detectedSource: "npm",
+    confidence: "high",
+    executablePath: "C:/npm/codex.cmd",
+    recommendedStrategyId: "npm",
+    strategies: [{ id: "npm", sourceKind: "npm", commandPreview: "npm install -g @openai/codex@latest", available: true, matched: true, runner: "npm" }],
+  }));
+  await flushMicrotasks();
+  expect(mocks.startAgentUpgrade).toHaveBeenCalledWith("codex", "npm");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  await act(async () => {
+    useAgentUpgradesStore.setState({
+      tasks: {
+        codex: {
+          status: "failed",
+          runId: "run-badge-1",
+          strategyId: "npm",
+          fromVersion: "0.172.0",
+          toVersion: "2.1.312",
+          afterVersion: null,
+          executablePath: "C:/npm/codex.cmd",
+          logs: [],
+          exitCode: 1,
+          error: "network error",
+          verifying: false,
+          startedAt: 1,
+          finishedAt: 2,
+        },
+      },
+    });
+  });
+  expect(row.querySelector(".app-agent-upgrade-state.is-failed")?.textContent).toContain("升级失败");
+
+  await act(async () => {
+    useAgentUpgradesStore.setState({
+      tasks: {
+        codex: {
+          ...useAgentUpgradesStore.getState().tasks.codex!,
+          status: "succeeded_unchanged",
+          finishedAt: 3,
+        },
+      },
+    });
+  });
+  expect(row.querySelector(".app-agent-upgrade-state.is-succeeded_unchanged")?.textContent).toContain("版本未变");
+
+  await act(async () => {
+    useAgentUpgradesStore.setState({
+      tasks: {
+        codex: {
+          ...useAgentUpgradesStore.getState().tasks.codex!,
+          status: "cancelled",
+          finishedAt: 4,
+        },
+      },
+    });
+  });
+  expect(row.querySelector(".app-agent-upgrade-state.is-cancelled")?.textContent).toContain("已终止");
 });

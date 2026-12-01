@@ -61,3 +61,20 @@ test("refreshes the cached CLI version after five hours", async () => {
   expect(apiMocks.invoke).toHaveBeenNthCalledWith(1, "inspect_agent_clis");
   expect(apiMocks.invoke).toHaveBeenNthCalledWith(2, "inspect_agent_clis");
 });
+
+
+test("a forced inspection waits out a pre-upgrade inspection and reads the new version", async () => {
+  apiMocks.invoke.mockReset();
+  let finish!: (value: typeof detectedAgents) => void;
+  const older = new Promise<typeof detectedAgents>((resolve) => { finish = resolve; });
+  const newer = detectedAgents.map((agent) => ({ ...agent, version: "9.0.0", checkedAt: Date.now() }));
+  apiMocks.invoke.mockReturnValueOnce(older).mockResolvedValueOnce(newer);
+  const passive = inspectAgentClis({ forceRefresh: true });
+  const verification = inspectAgentClis({ forceRefresh: true });
+  const concurrentVerification = inspectAgentClis({ forceRefresh: true });
+  finish(detectedAgents);
+  await passive;
+  expect((await verification)[0].version).toBe("9.0.0");
+  expect((await concurrentVerification)[0].version).toBe("9.0.0");
+  expect(apiMocks.invoke).toHaveBeenCalledTimes(2);
+});

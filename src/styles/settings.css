@@ -191,6 +191,9 @@
 
 .app-agent-segment {
   display: inline-flex;
+  box-sizing: border-box;
+  height: 32px;
+  flex-shrink: 0;
   gap: 2px;
   padding: 2px;
   border-radius: 6px;
@@ -199,9 +202,9 @@
 }
 
 .app-agent-segment button {
-  height: 24px;
+  height: 26px;
   padding: 0 11px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--cs-radius-control);
   background: transparent;
   color: var(--cs-text-secondary);
@@ -210,9 +213,33 @@
 }
 
 .app-agent-segment button[aria-pressed="true"] {
-  background: var(--cs-bg-card-solid);
+  background: var(--cs-bg-active);
   color: var(--cs-text-primary);
-  font-weight: 500;
+  border-color: var(--cs-primary);
+  font-weight: 600;
+}
+
+.app-agent-segment button:hover {
+  background: var(--cs-bg-active);
+  color: var(--cs-text-primary);
+}
+
+.app-agent-segment button[aria-pressed="true"]:hover {
+  color: var(--cs-text-primary);
+}
+
+.app-agent-segment button:focus-visible {
+  outline: 2px solid var(--cs-primary);
+  outline-offset: 2px;
+}
+
+.app-agent-permission-pref {
+  flex-wrap: wrap;
+}
+
+.app-agent-permission-scope {
+  color: var(--cs-text-secondary);
+  font-size: 12px;
 }
 
 .app-agent-custom-tag {
@@ -234,7 +261,7 @@
 .app-agent-ledger-head,
 .app-agent-row {
   display: grid;
-  grid-template-columns: minmax(210px, 1.35fr) minmax(175px, 1fr) minmax(195px, 1.1fr) 88px;
+  grid-template-columns: minmax(190px, 1.25fr) minmax(165px, 0.95fr) minmax(175px, 1fr) minmax(188px, auto);
   align-items: center;
   gap: 14px;
 }
@@ -842,7 +869,7 @@
 @container agents (max-width: 820px) {
   .app-agent-ledger-head,
   .app-agent-row {
-    grid-template-columns: minmax(150px, 1.15fr) minmax(140px, 0.95fr) minmax(175px, 1.15fr) 76px;
+    grid-template-columns: minmax(140px, 1.05fr) minmax(135px, 0.9fr) minmax(150px, 1fr) minmax(164px, auto);
     gap: 10px;
   }
 
@@ -1290,3 +1317,54 @@
   .app-settings-page-header__decoration { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .app-settings-nav__item, .app-settings-topbar__back, .app-settings-topbar__back-icon, .app-settings-topbar__close { transition: none; } }
+/* Agent upgrades: quiet, theme-aware controls and telemetry. */
+.app-agent-cell-actions { flex-wrap: nowrap; align-items: center; white-space: nowrap; }
+.app-agent-upgrade-split { display: inline-flex; height: 28px; flex-shrink: 0; border: 1px solid color-mix(in srgb, var(--cs-primary) 28%, var(--cs-border)); border-radius: var(--cs-radius-control); overflow: hidden; background: var(--cs-primary-light); color: var(--cs-primary); box-shadow: none; transition: border-color 120ms ease, background-color 120ms ease; }
+.app-agent-upgrade-split button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px; padding: 0 9px; background: transparent; color: inherit; border: 0; cursor: pointer; font-size: 12px; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease; }
+.app-agent-upgrade-split .app-agent-upgrade-trigger { min-width: 62px; }
+.app-agent-upgrade-trigger .anticon { font-size: 12px; }
+.app-agent-upgrade-split .app-agent-upgrade-menu-trigger { width: 24px; padding: 0; border-left: 1px solid color-mix(in srgb, var(--cs-primary) 28%, var(--cs-border)); font-size: 10px; }
+.app-agent-upgrade-split:hover { border-color: var(--cs-primary); }
+.app-agent-upgrade-split button:hover { background: var(--cs-bg-active); color: var(--cs-primary); }
+.app-agent-upgrade-split button:focus-visible, .app-agent-upgrade-state:focus-visible, .app-agent-upgrade-scroll-btn:focus-visible { outline: 2px solid var(--cs-primary); outline-offset: -2px; }
+.app-agent-upgrade-state { height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 9px; white-space: nowrap; font-size: 12px; background: var(--cs-primary-light); color: var(--cs-primary); border: 1px solid color-mix(in srgb, var(--cs-primary) 28%, var(--cs-border)); border-radius: var(--cs-radius-control); cursor: pointer; box-shadow: none; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
+.app-agent-upgrade-state:hover { background: var(--cs-bg-active); border-color: var(--cs-primary); }
+.app-agent-upgrade-state.is-failed { color: var(--cs-danger); background: color-mix(in srgb, var(--cs-danger) 7%, var(--cs-bg-app)); border-color: color-mix(in srgb, var(--cs-danger) 28%, var(--cs-border)); }
+.app-agent-upgrade-state.is-failed:hover { border-color: var(--cs-danger); }
+.app-agent-upgrade-state.is-succeeded_unchanged, .app-agent-upgrade-state.is-cancelled { color: var(--cs-warning); background: color-mix(in srgb, var(--cs-warning) 7%, var(--cs-bg-app)); border-color: color-mix(in srgb, var(--cs-warning) 28%, var(--cs-border)); }
+.app-agent-upgrade-state.is-succeeded_unchanged:hover, .app-agent-upgrade-state.is-cancelled:hover { border-color: var(--cs-warning); }
+.app-agent-upgrade-modal { max-width: calc(100vw - 32px); }
+.app-agent-upgrade-title { display: inline-flex; align-items: center; gap: 8px; }
+.app-agent-upgrade-body { display: flex; flex-direction: column; gap: 12px; }
+.app-agent-upgrade-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--cs-text-primary); }
+.app-agent-upgrade-summary code { font-size: 12px; color: var(--cs-text-secondary); }
+.app-agent-upgrade-status { border-radius: var(--cs-radius-control); padding: 2px 7px; font-size: 10px; font-weight: 600; line-height: 1.4; background: var(--cs-bg-active); color: var(--cs-text-primary); }
+.app-agent-upgrade-status.is-running { color: var(--cs-primary); background: var(--cs-primary-light); }
+.app-agent-upgrade-status.is-succeeded { color: var(--cs-success); background: color-mix(in srgb, var(--cs-success) 10%, var(--cs-bg-app)); }
+.app-agent-upgrade-status.is-succeeded_unchanged, .app-agent-upgrade-status.is-cancelled { color: var(--cs-warning); background: color-mix(in srgb, var(--cs-warning) 10%, var(--cs-bg-app)); }
+.app-agent-upgrade-status.is-failed { color: var(--cs-danger); background: color-mix(in srgb, var(--cs-danger) 10%, var(--cs-bg-app)); }
+.app-agent-upgrade-environment { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--cs-border-card); border-radius: 8px; background: var(--cs-bg-app); color: var(--cs-text-primary); }
+.app-agent-upgrade-path, .app-agent-upgrade-command { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.app-agent-upgrade-path code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.app-agent-upgrade-command code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--cs-text-secondary); font-size: 12px; }
+.app-agent-upgrade-select { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.app-agent-upgrade-select .ant-select { width: 100%; min-width: 0; }
+.app-agent-upgrade-log-tools { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--cs-text-secondary); }
+.app-agent-upgrade-log-wrap { position: relative; }
+.app-agent-upgrade-logs { height: 120px; overflow-y: auto; overflow-wrap: anywhere; border: 1px solid var(--cs-border-card); border-radius: var(--cs-radius-control); padding: 10px 12px; background: var(--cs-bg-app); color: var(--cs-text-primary); box-shadow: none; scrollbar-color: var(--cs-border) var(--cs-bg-app); }
+.app-agent-upgrade-logs.has-run { height: 220px; }
+.app-agent-upgrade-scroll-btn { position: absolute; right: 10px; bottom: 10px; height: 24px; padding: 0 8px; border: 1px solid var(--cs-border); border-radius: var(--cs-radius-control); background: var(--cs-bg-card-solid); color: var(--cs-text-primary); font-size: 12px; cursor: pointer; box-shadow: var(--cs-shadow-floating); transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
+.app-agent-upgrade-scroll-btn:hover { background: var(--cs-bg-hover); border-color: var(--cs-primary); color: var(--cs-primary); }
+.app-agent-upgrade-log-line { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; min-height: 1.55em; }
+.app-agent-upgrade-log-line.is-stderr { color: var(--cs-danger); background: var(--cs-bg-app); }
+.app-agent-upgrade-log-line.is-system { color: var(--cs-text-secondary); background: var(--cs-bg-app); }
+.app-agent-upgrade-hint { margin: 0; color: var(--cs-text-secondary); font-size: 12px; line-height: 1.55; }
+.app-agent-upgrade-diagnostic { border: 1px solid color-mix(in srgb, var(--cs-danger) 28%, var(--cs-border)); border-radius: var(--cs-radius-control); padding: 8px 10px; color: var(--cs-text-primary); background: color-mix(in srgb, var(--cs-danger) 7%, var(--cs-bg-app)); font-size: 12px; overflow-wrap: anywhere; }
+.app-agent-upgrade-diagnostic.is-warning { border-color: color-mix(in srgb, var(--cs-warning) 28%, var(--cs-border)); background: color-mix(in srgb, var(--cs-warning) 7%, var(--cs-bg-app)); }
+.app-agent-upgrade-timing { display: block; padding-top: 6px; color: var(--cs-text-secondary); font-size: 12px; }
+.app-agent-upgrade-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.app-agent-upgrade-body code, .app-agent-upgrade-log-line { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+button.app-agent-update-badge { border: 1px solid transparent; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
+button.app-agent-update-badge:hover:not(:disabled) { background: var(--cs-bg-active); border-color: color-mix(in srgb, var(--cs-primary) 36%, var(--cs-border)); }
+button.app-agent-update-badge:focus-visible { outline: 2px solid var(--cs-primary); outline-offset: 2px; }
+button.app-agent-update-badge:disabled { cursor: default; opacity: 0.7; }
