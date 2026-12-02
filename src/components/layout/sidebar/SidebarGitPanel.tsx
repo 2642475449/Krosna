@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Dropdown, message, Modal, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import {
@@ -248,6 +248,7 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
   const [showBranchPanel, setShowBranchPanel] = useState(false);
   const [stagedCollapsed, setStagedCollapsed] = useState(false);
   const [changesCollapsed, setChangesCollapsed] = useState(false);
+  const [untrackedCollapsed, setUntrackedCollapsed] = useState(false);
   const [discardConfirmVisible, setDiscardConfirmVisible] = useState(false);
   const [discardConfirmFiles, setDiscardConfirmFiles] = useState<GitFileStatus[]>([]);
   const [discardConfirmTitle, setDiscardConfirmTitle] = useState("");
@@ -432,8 +433,11 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
     try {
       const tracked = await gitAddToGitignore(currentProject.path, file.path);
       await loadGitData();
-      message.success(t("sidebar.gitIgnoreSuccess"));
-      if (tracked) message.info(t("sidebar.gitIgnoreTrackedNotice"));
+      if (tracked) {
+        message.warning(t("sidebar.gitIgnoreTrackedNotice"));
+      } else {
+        message.success(t("sidebar.gitIgnoreSuccess"));
+      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       message.error(t("sidebar.gitIgnoreFailed", { detail }));
@@ -464,35 +468,67 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
     [currentProject, gitActionsBlockedReason, gitActionsBlocked, loadGitData, t]
   );
 
-  const handleStageAll = useCallback(async () => {
-    if (!currentProject || unstagedFiles.length === 0 || gitActionsBlocked) {
-      if (gitActionsBlocked) message.warning(gitActionsBlockedReason);
-      return;
-    }
-    const controller = getGitRefreshController();
-    const operationId = controller?.markOperationStart();
-    try {
-      const files = Array.from(new Set(unstagedFiles.flatMap(getGitOperationPaths)));
-      await gitStageFiles(currentProject.path, files);
-      await loadGitData();
-    } catch {
-      message.error(t("sidebar.gitStageFailed"));
-      // 失败时回滚
-      await loadGitData();
-    } finally {
-      if (operationId) controller?.markOperationEnd(operationId);
-    }
-  }, [currentProject, gitActionsBlockedReason, gitActionsBlocked, unstagedFiles, loadGitData, t]);
+  const trackedChangesFiles = useMemo(
+    () => unstagedFiles.filter((file) => file.statusType !== "untracked"),
+    [unstagedFiles],
+  );
+  const untrackedFiles = useMemo(
+    () => unstagedFiles.filter((file) => file.statusType === "untracked"),
+    [unstagedFiles],
+  );
+
+  const stageFileList = useCallback(
+    async (targetFiles: GitFileStatus[]) => {
+      if (!currentProject || targetFiles.length === 0 || gitActionsBlocked) {
+        if (gitActionsBlocked) message.warning(gitActionsBlockedReason);
+        return;
+      }
+      const controller = getGitRefreshController();
+      const operationId = controller?.markOperationStart();
+      try {
+        const files = Array.from(new Set(targetFiles.flatMap(getGitOperationPaths)));
+        await gitStageFiles(currentProject.path, files);
+        await loadGitData();
+      } catch {
+        message.error(t("sidebar.gitStageFailed"));
+        // 失败时回滚
+        await loadGitData();
+      } finally {
+        if (operationId) controller?.markOperationEnd(operationId);
+      }
+    },
+    [currentProject, gitActionsBlockedReason, gitActionsBlocked, loadGitData, t],
+  );
+
+  const handleStageAll = useCallback(
+    () => stageFileList(trackedChangesFiles),
+    [stageFileList, trackedChangesFiles],
+  );
+
+  const handleStageAllUntracked = useCallback(
+    () => stageFileList(untrackedFiles),
+    [stageFileList, untrackedFiles],
+  );
 
   const handleDiscardAll = useCallback(() => {
     if (gitActionsBlocked) {
       message.warning(gitActionsBlockedReason);
       return;
     }
-    setDiscardConfirmFiles(unstagedFiles);
+    setDiscardConfirmFiles(trackedChangesFiles);
     setDiscardConfirmTitle(t("sidebar.gitDiscardAllConfirm"));
     setDiscardConfirmVisible(true);
-  }, [gitActionsBlockedReason, gitActionsBlocked, unstagedFiles, t]);
+  }, [gitActionsBlockedReason, gitActionsBlocked, trackedChangesFiles, t]);
+
+  const handleDiscardAllUntracked = useCallback(() => {
+    if (gitActionsBlocked) {
+      message.warning(gitActionsBlockedReason);
+      return;
+    }
+    setDiscardConfirmFiles(untrackedFiles);
+    setDiscardConfirmTitle(t("sidebar.gitDiscardAllUntrackedConfirm"));
+    setDiscardConfirmVisible(true);
+  }, [gitActionsBlockedReason, gitActionsBlocked, untrackedFiles, t]);
 
   const handleUnstageAll = useCallback(async () => {
     if (!currentProject || stagedFiles.length === 0 || gitActionsBlocked) {
@@ -560,7 +596,7 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
         });
       }
 
-      if (canOpenWorkingTree) {
+      if (!staged && file.statusType === "untracked") {
         items.push({
           key: "add-to-gitignore",
           label: t("sidebar.gitContextAddToGitignore"),
@@ -572,12 +608,12 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
         { type: "divider" },
         {
           key: "show-in-manager",
-          label: t("sidebar.gitContextShowInManager", { defaultValue: "在文件资源管理器中显示" }),
+          label: t("sidebar.gitContextShowInManager", { defaultValue: "在文件管理器中打开" }),
           disabled: !canOpenWorkingTree,
         },
         {
           key: "reveal-in-explorer",
-          label: t("sidebar.gitContextRevealInExplorer", { defaultValue: "在资源管理器视图中显示" }),
+          label: t("sidebar.gitContextRevealInExplorer", { defaultValue: "在侧边栏中定位" }),
         }
       );
 
@@ -977,7 +1013,7 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
             />
 
             <GitFileList
-              files={unstagedFiles}
+              files={trackedChangesFiles}
               staged={false}
               sectionTitle={t("sidebar.gitChangesSection")}
               actionText={t("sidebar.gitStage")}
@@ -994,6 +1030,43 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
                 <Dropdown
                   trigger={["click"]}
                   menu={{ items: changesMenuItems, onClick: handleChangesMenuClick }}
+                >
+                  <Button
+                    type="text"
+                    size="small"
+                    aria-label={t("sidebar.moreActions", { defaultValue: "更多操作" })}
+                    icon={<EllipsisOutlined />}
+                    className="h-5 w-5 min-w-5 p-0 text-[var(--cs-text-secondary)]"
+                  />
+                </Dropdown>
+              }
+            />
+
+            <GitFileList
+              files={untrackedFiles}
+              staged={false}
+              sectionTitle={t("sidebar.gitUntrackedSection")}
+              actionText={t("sidebar.gitStage")}
+              collapsed={untrackedCollapsed}
+              onToggleCollapse={() => setUntrackedCollapsed(!untrackedCollapsed)}
+              openingDiffPath={openingDiffPath}
+              activeDiffKey={activeDiffKey}
+              onViewDiff={handleViewDiff}
+              onToggleFile={handleStageFile}
+              onToggleAll={handleStageAllUntracked}
+              buildFileMenu={buildFileMenu}
+              actionsDisabled={gitActionsBlocked}
+              extraActions={
+                <Dropdown
+                  trigger={["click"]}
+                  menu={{
+                    items: changesMenuItems,
+                    onClick: ({ key }) => {
+                      if (key === "discard-all") {
+                        handleDiscardAllUntracked();
+                      }
+                    },
+                  }}
                 >
                   <Button
                     type="text"

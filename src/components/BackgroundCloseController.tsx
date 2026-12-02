@@ -45,15 +45,14 @@ export function BackgroundCloseController() {
 
   return (
     <>
-      <Modal centered open={promptOpen && !exitPreparing && !closePreparing} title={t("background.closeTitle")} width={640} onCancel={() => setPromptOpen(false)}
+      <Modal centered open={promptOpen && !exitPreparing && !closePreparing} title={t("background.closeTitle")} width={440} onCancel={() => setPromptOpen(false)}
         closable={!busy} mask={{ closable: !busy }} keyboard={!busy}
         footer={[
           <Button key="cancel" disabled={busy} onClick={() => setPromptOpen(false)}>{t("common.cancel")}</Button>,
           <Button key="close" danger disabled={busy} onClick={() => void chooseWorkspaceClose(false).catch(reportError)}>{t("background.closeNow")}</Button>,
           <Button key="background" type="primary" loading={busy} onClick={() => void chooseWorkspaceClose(true).catch(reportError)}>{t("background.keepRunning")}</Button>,
         ]}>
-        <p className="mb-2">{t("background.closeDescription")}</p>
-        <p className="mb-4">{t("background.closeStopDescription")}</p>
+        <p className="mb-3">{t("background.closeDescription")}</p>
         <Checkbox checked={remember} disabled={busy} onChange={(event) => setRemember(event.target.checked)}>{t("background.remember")}</Checkbox>
       </Modal>
       <Modal centered open={documentPromptOpen && !exitPreparing && !closePreparing} title={t("background.unsavedTitle")}

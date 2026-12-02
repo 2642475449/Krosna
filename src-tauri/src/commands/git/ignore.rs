@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 /// 将工作树中的单个路径写入仓库根目录的 .gitignore。
+/// 返回 true 表示路径已在索引中，本次未写入忽略规则。
 #[tauri::command]
 pub async fn git_add_to_gitignore(project_path: String, file_path: String) -> Result<bool, String> {
     let lock_path = project_path.clone();
@@ -40,11 +41,13 @@ fn git_add_to_gitignore_sync(project_path: &str, file_path: &str) -> Result<bool
     let root = repo
         .workdir()
         .ok_or_else(|| "裸仓库没有 .gitignore 工作目录".to_string())?;
-    let tracked = repo
+    let index = repo
         .index()
-        .map_err(|e| format!("读取 Git 索引失败: {e}"))?
-        .get_path(Path::new(file_path), 0)
-        .is_some();
+        .map_err(|e| format!("读取 Git 索引失败: {e}"))?;
+    // 菜单打开后文件可能被外部暂存；冲突阶段的索引条目同样属于已跟踪文件。
+    if (0..=3).any(|stage| index.get_path(Path::new(file_path), stage).is_some()) {
+        return Ok(true);
+    }
     let ignore_file = root.join(".gitignore");
     let mut content = match fs::read_to_string(&ignore_file) {
         Ok(content) => content,
@@ -52,7 +55,7 @@ fn git_add_to_gitignore_sync(project_path: &str, file_path: &str) -> Result<bool
         Err(error) => return Err(format!("读取 .gitignore 失败: {error}")),
     };
     if content.lines().any(|line| line.trim_end_matches('\r') == pattern) {
-        return Ok(tracked);
+        return Ok(false);
     }
 
     let newline = if content.contains("\r\n") { "\r\n" } else { "\n" };
@@ -62,7 +65,7 @@ fn git_add_to_gitignore_sync(project_path: &str, file_path: &str) -> Result<bool
     content.push_str(&pattern);
     content.push_str(newline);
     fs::write(&ignore_file, content).map_err(|e| format!("写入 .gitignore 失败: {e}"))?;
-    Ok(tracked)
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -101,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_files_already_in_the_index_without_untracking_them() {
+    fn refuses_indexed_files_without_writing_rules_or_untracking_them() {
         let fixture = tempfile::TempDir::new().unwrap();
         let repo = Repository::init(fixture.path()).unwrap();
         fs::write(fixture.path().join("tracked.txt"), "keep").unwrap();
@@ -110,5 +113,13 @@ mod tests {
         index.write().unwrap();
         assert!(git_add_to_gitignore_sync(fixture.path().to_str().unwrap(), "tracked.txt").unwrap());
         assert!(repo.index().unwrap().get_path(Path::new("tracked.txt"), 0).is_some());
+        assert!(!fixture.path().join(".gitignore").exists());
+        fs::write(fixture.path().join(".gitignore"), "node_modules/\r\n").unwrap();
+        assert!(git_add_to_gitignore_sync(fixture.path().to_str().unwrap(), "tracked.txt").unwrap());
+        assert_eq!(
+            fs::read_to_string(fixture.path().join(".gitignore")).unwrap(),
+            "node_modules/\r\n"
+        );
+        assert_eq!(fs::read_to_string(fixture.path().join("tracked.txt")).unwrap(), "keep");
     }
 }

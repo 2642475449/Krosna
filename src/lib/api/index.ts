@@ -1522,6 +1522,7 @@ export async function gitStatus(projectPath: string): Promise<GitFileStatus[]> {
   return await invoke("git_status", { projectPath });
 }
 
+/** Returns true when the file is already indexed and no ignore rule was written. */
 export async function gitAddToGitignore(projectPath: string, filePath: string): Promise<boolean> {
   return await invoke("git_add_to_gitignore", { projectPath, filePath });
 }
