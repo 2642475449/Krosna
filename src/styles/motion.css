@@ -12,9 +12,19 @@
   transition: opacity var(--cs-motion-fast) var(--cs-motion-ease);
 }
 
-/* 宽度立即更新，避免过渡期间反复调整 PTY 字符网格。 */
+/* 宽度立即更新，避免过渡期间反复调整 PTY 字符网格，并消除 AntD Sider 默认宽度过渡在拖拽时产生的缝隙。 */
+.app-sidebar-frame .app-glass-sidebar.ant-layout-sider {
+  transition: none;
+}
+
 .app-sidebar-frame[data-collapsed="false"] .app-sidebar-surface {
   animation: app-panel-enter var(--cs-motion-normal) var(--cs-motion-ease);
+}
+
+.app-sidebar-frame[data-collapse-pending="true"] .app-sidebar-surface,
+.app-auxiliary-dock[data-collapse-pending="true"] {
+  opacity: 0.68;
+  transition: opacity var(--cs-motion-fast) var(--cs-motion-ease);
 }
 
 .app-sidebar-section-content {

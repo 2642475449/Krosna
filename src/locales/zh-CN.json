@@ -1184,7 +1184,6 @@
     "gitCommitScopeStagedOnly": "仅提交已暂存 ({{count}})",
     "gitCommitScopeStaged": "已暂存 {{count}} 项",
     "gitCommitScopeAll": "全部 {{count}} 项更改",
-    "gitViewGraph": "查看提交图形",
     "gitStageHunk": "暂存此块",
     "gitUnstageHunk": "取消暂存此块",
     "gitStageHunkSuccess": "Hunk 暂存成功",

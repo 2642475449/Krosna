@@ -19,6 +19,7 @@ import { AgentIcon } from "@/components/AgentIcon";
 import { AgentSessionStatus } from "@/components/AgentSessionStatus";
 import { TaskMonitorPanel } from "@/components/TaskMonitorPopover";
 import { getFileDocument } from "@/lib/fileDocument";
+import { COLLAPSE_SIDEBAR_THRESHOLD } from "@/lib/sidebarResize";
 import { cleanupSessionProcess, openInAssociatedApplication, openInFileManager } from "@/lib/api";
 import {
   OPEN_AUXILIARY_FILE_EVENT,
@@ -30,6 +31,7 @@ import {
   clampAuxiliaryDockWidth,
   defaultAuxiliaryDockWidth,
   effectiveAuxiliaryDockWidth,
+  MIN_AUXILIARY_DOCK_WIDTH,
   type AuxiliaryTab,
   useAuxiliaryDockStore,
 } from "@/store/auxiliaryDock";
@@ -63,6 +65,7 @@ export default function AuxiliaryDock({
   const updateSession = useAppStore((state) => state.updateSession);
   const removeSession = useAppStore((state) => state.removeSession);
   const open = useAuxiliaryDockStore((state) => state.open);
+  const setOpen = useAuxiliaryDockStore((state) => state.setOpen);
   const widths = useAuxiliaryDockStore((state) => state.widths);
   const initialWidths = useAuxiliaryDockStore((state) => state.initialWidths);
   const initializeWidth = useAuxiliaryDockStore((state) => state.initializeWidth);
@@ -84,6 +87,8 @@ export default function AuxiliaryDock({
   const search = useProjectEntrySearch(filePickerOpen ? currentProject?.path : undefined, fileQuery, true);
   const fileResults = search.entries;
   const [hostWidth, setHostWidth] = useState(0);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const finishResizeRef = useRef<(() => void) | null>(null);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const dockRef = useRef<HTMLElement>(null);
@@ -114,7 +119,9 @@ export default function AuxiliaryDock({
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const kind = activeTab?.kind ?? "task-monitor";
   const width = widths[kind] ?? initialWidths[kind] ?? defaultAuxiliaryDockWidth(kind, hostWidth);
-  const effectiveWidth = effectiveAuxiliaryDockWidth(width, hostWidth);
+  const effectiveWidth = effectiveAuxiliaryDockWidth(
+    dragWidth === null ? width : clampAuxiliaryDockWidth(dragWidth), hostWidth,
+  );
 
   useLayoutEffect(() => {
     if (open && hostWidth > 0) initializeWidth(kind, hostWidth);
@@ -150,32 +157,57 @@ export default function AuxiliaryDock({
     }
   }, []);
 
+  useLayoutEffect(() => () => finishResizeRef.current?.(), [activeTabId, currentProject?.path]);
+
   const handleResizeStart = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || finishResizeRef.current) return;
     event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = dockRef.current?.getBoundingClientRect().width ?? width;
+    const { clientX: startX, pointerId } = event;
+    const startWidth = effectiveWidth;
     const previousCursor = document.body.style.cursor;
     const previousUserSelect = document.body.style.userSelect;
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
 
-    const onMove = (moveEvent: PointerEvent) => {
-      const nextWidth = effectiveAuxiliaryDockWidth(
-        clampAuxiliaryDockWidth(startWidth + startX - moveEvent.clientX), hostWidth,
-      );
-      setWidth(nextWidth);
-      syncTerminalLayouts();
-    };
-    const onEnd = () => {
+    const listeners = new AbortController();
+    const finish = () => {
+      listeners.abort();
       document.body.style.cursor = previousCursor;
       document.body.style.userSelect = previousUserSelect;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onEnd);
-      syncTerminalLayouts();
+      setDragWidth(null);
+      finishResizeRef.current = null;
     };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onEnd, { once: true });
-  }, [setWidth, syncTerminalLayouts, width, hostWidth]);
+    finishResizeRef.current = finish;
+
+    let collapsed = false;
+    const resize = (position: PointerEvent) => {
+      if (position.pointerId !== pointerId) return;
+      const delta = startX - position.clientX;
+      const rawWidth = startWidth + delta;
+      const shouldCollapse = delta < 0 && rawWidth <= COLLAPSE_SIDEBAR_THRESHOLD;
+      if (collapsed !== shouldCollapse) {
+        collapsed = shouldCollapse;
+        setOpen(!collapsed);
+      }
+      // 拖动只预览宽度，收起时保留这个标签类型原先的宽度偏好。
+      const preview = collapsed || delta === 0 ? null : rawWidth;
+      if (position.type === "pointerup") {
+        if (preview !== null) setWidth(effectiveAuxiliaryDockWidth(clampAuxiliaryDockWidth(preview), hostWidth));
+        finish();
+      } else {
+        setDragWidth(preview);
+      }
+    };
+    const cancel = () => {
+      if (collapsed) setOpen(true);
+      finish();
+    };
+    const options = { signal: listeners.signal };
+    window.addEventListener("pointermove", resize, options);
+    window.addEventListener("pointerup", resize, options);
+    window.addEventListener("pointercancel", (e) => { if (e.pointerId === pointerId) cancel(); }, options);
+    window.addEventListener("blur", cancel, options);
+  }, [effectiveWidth, hostWidth, setOpen, setWidth]);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => syncTerminalLayouts());
@@ -394,7 +426,7 @@ export default function AuxiliaryDock({
       <div
         role="separator"
         aria-orientation="vertical"
-        className="app-auxiliary-divider shrink-0 cursor-col-resize"
+        className="app-auxiliary-divider shrink-0 cursor-col-resize touch-none"
         style={{
           display: open ? "block" : "none",
         }}
@@ -403,7 +435,8 @@ export default function AuxiliaryDock({
       />
       <aside
         ref={dockRef}
-        className="relative min-h-0 shrink-0 flex-col overflow-hidden"
+        className="app-auxiliary-dock relative min-h-0 shrink-0 flex-col overflow-hidden"
+        data-collapse-pending={dragWidth !== null && dragWidth < MIN_AUXILIARY_DOCK_WIDTH}
         style={{
           display: open ? "flex" : "none",
           width: effectiveWidth,

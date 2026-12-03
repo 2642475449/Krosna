@@ -1087,14 +1087,6 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
               >
                 <CheckOutlined className="text-xl" />
                 <span className="text-xs">{t("sidebar.gitNoChanges")}</span>
-                <Button
-                  type="link"
-                  size="small"
-                  className="text-xs"
-                  onClick={() => handleSelectView("graph")}
-                >
-                  {t("sidebar.gitViewGraph")}
-                </Button>
               </div>
             )}
           </div>

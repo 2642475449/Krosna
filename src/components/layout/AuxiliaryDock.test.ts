@@ -82,6 +82,11 @@ afterEach(async () => {
 
 const dockWidth = () => Number.parseFloat(host.querySelector("aside")!.style.width);
 
+async function dragPointer(type: string, clientX: number, pointerId = 1) {
+  const target = type === "pointerdown" ? host.querySelector('[role="separator"]')! : window;
+  await act(async () => target.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId })));
+}
+
 it("renders narrow monitor and wide documents, remembers dragging, and restores after a window resize", async () => {
   const store = useAuxiliaryDockStore.getState();
   await act(async () => store.toggle());
@@ -89,10 +94,9 @@ it("renders narrow monitor and wide documents, remembers dragging, and restores 
   await act(async () => store.openFile({ projectPath: "D:/repo", path: "D:/repo/one.md" }));
   expect(dockWidth()).toBe(608);
   const fileId = useAuxiliaryDockStore.getState().activeTabId!;
-  host.querySelector("aside")!.getBoundingClientRect = () => ({ width: 608 }) as DOMRect;
-  await act(async () => host.querySelector('[role="separator"]')!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: 1000 })));
-  await act(async () => window.dispatchEvent(new PointerEvent("pointermove", { clientX: 908 })));
-  await act(async () => window.dispatchEvent(new PointerEvent("pointerup")));
+  await dragPointer("pointerdown", 1000);
+  await dragPointer("pointermove", 908);
+  await dragPointer("pointerup", 908);
   expect(dockWidth()).toBe(700);
   await act(async () => store.activateTab("aux:task-monitor"));
   expect(dockWidth()).toBe(300);
@@ -105,6 +109,49 @@ it("renders narrow monitor and wide documents, remembers dragging, and restores 
   expect(dockWidth()).toBe(700);
   await act(async () => store.closeTab(fileId));
   expect(dockWidth()).toBe(300);
+});
+
+it("collapses at the threshold and reopens with the same tabs and preferred width", async () => {
+  const store = useAuxiliaryDockStore.getState();
+  await act(async () => {
+    store.toggle();
+    store.openFile({ projectPath: "D:/repo", path: "D:/repo/one.md" });
+    store.setWidth(700);
+    store.activateTab("aux:task-monitor");
+    store.setWidth(340);
+  });
+  const { tabs, activeTabId, widths } = useAuxiliaryDockStore.getState();
+  const dock = host.querySelector("aside")!;
+  await dragPointer("pointerdown", 1000);
+  await dragPointer("pointermove", 1199);
+  expect(dock.style.display).toBe("flex");
+  expect(dock.dataset.collapsePending).toBe("true");
+  await dragPointer("pointermove", 1200);
+  expect(dock.style.display).toBe("none");
+  await dragPointer("pointerup", 1210);
+  await act(async () => store.toggle());
+  expect(dockWidth()).toBe(340);
+  expect(useAuxiliaryDockStore.getState()).toMatchObject({ open: true, tabs, activeTabId, widths });
+});
+
+it("allows reversing a collapse during the same drag and cancelling a later drag", async () => {
+  await act(async () => useAuxiliaryDockStore.getState().toggle());
+  await dragPointer("pointerdown", 1000);
+  await dragPointer("pointermove", 1170);
+  expect(useAuxiliaryDockStore.getState().open).toBe(false);
+  await dragPointer("pointermove", 1040);
+  expect(useAuxiliaryDockStore.getState().open).toBe(true);
+  expect(dockWidth()).toBe(260);
+  await dragPointer("pointerup", 1050);
+  expect(dockWidth()).toBe(250);
+
+  await dragPointer("pointerdown", 1000);
+  await dragPointer("pointermove", 1120);
+  await dragPointer("pointercancel", 1120);
+  await dragPointer("pointermove", 1200);
+  expect(useAuxiliaryDockStore.getState().open).toBe(true);
+  expect(dockWidth()).toBe(250);
+  expect(document.body.style.cursor).not.toBe("col-resize");
 });
 
 it("keeps initial document width stable across file changes and resets only the active category", async () => {

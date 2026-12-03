@@ -1593,7 +1593,7 @@ html, body, #root {
   z-index: 4;
   top: 6px;
   right: 0;
-  bottom: 12px;
+  bottom: 0;
   margin: 0;
   overflow: visible;
   transition:
@@ -1618,6 +1618,10 @@ html, body, #root {
 
 .app-sidebar-resize-handle:hover::before {
   background: color-mix(in srgb, var(--cs-border-sidebar) 56%, transparent);
+}
+
+.app-sidebar-resize-handle[data-resizing="true"]::before {
+  background: color-mix(in srgb, var(--cs-primary) 58%, var(--cs-border-sidebar) 42%);
 }
 
 .app-sidebar-card {

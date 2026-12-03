@@ -41,6 +41,7 @@ import { useGitFileWatcher } from "@/hooks/useGitFileWatcher";
 import { GIT_REFRESH_EVENT, publishGitStatusSnapshot } from "@/lib/gitStatusEvents";
 import { isWorkspaceSettingsVisible } from "@/lib/workspaceSettings";
 import { useRemoteWorkspaceStore } from "@/store/slices/remoteWorkspace";
+import { clampSidebarWidth, evaluateSidebarResize } from "@/lib/sidebarResize";
 
 const RemoteSidebarPanel = lazy(() =>
   import("@/components/remote/RemoteSidebarPanel").then((module) => ({ default: module.RemoteSidebarPanel })),
@@ -48,9 +49,6 @@ const RemoteSidebarPanel = lazy(() =>
 
 const { Sider } = Layout;
 const TERMINAL_LAYOUT_SYNC_EVENT = "terminal:layout-sync";
-const DEFAULT_SIDEBAR_WIDTH = 248;
-const MIN_SIDEBAR_WIDTH = 220;
-const MAX_SIDEBAR_WIDTH = 600;
 const RESIZE_HANDLE_WIDTH = 6;
 
 interface SidebarProps {
@@ -73,6 +71,7 @@ function Sidebar({ collapsed, section }: SidebarProps) {
   const togglePinSession = useAppStore((s) => s.togglePinSession);
   const archiveSession = useAppStore((s) => s.archiveSession);
   const setSidebarWidth = useAppStore((s) => s.setSidebarWidth);
+  const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
   const gitRefreshSequenceRef = useRef(0);
   const archivingSessionIdsRef = useRef(new Set<string>());
   const activeProjectPathRef = useRef(currentProject?.path ?? null);
@@ -96,7 +95,13 @@ function Sidebar({ collapsed, section }: SidebarProps) {
   const [renamingSession, setRenamingSession] = useState<{ id: string; name: string } | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [isResizing, setIsResizing] = useState(false);
+  const [isCollapsePending, setIsCollapsePending] = useState(false);
+  const cleanupResizeRef = useRef<(() => void) | null>(null);
   const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => () => {
+    cleanupResizeRef.current?.();
+  }, []);
 
   // Refresh relative time every 60 seconds
   useEffect(() => {
@@ -397,60 +402,91 @@ function Sidebar({ collapsed, section }: SidebarProps) {
       if (collapsed) return;
 
       event.preventDefault();
+      cleanupResizeRef.current?.();
+
       const startX = event.clientX;
-      const startWidth = sidebarWidth || DEFAULT_SIDEBAR_WIDTH;
+      const startWidth = clampSidebarWidth(sidebarWidth);
       const previousCursor = document.body.style.cursor;
       const previousUserSelect = document.body.style.userSelect;
       let frameId = 0;
-      const widthAt = (clientX: number) => Math.min(
-        MAX_SIDEBAR_WIDTH,
-        Math.max(MIN_SIDEBAR_WIDTH, startWidth + clientX - startX)
-      );
+      let collapsedDuringDrag = false;
+
+      const applyDragPosition = (clientX: number) => {
+        const next = evaluateSidebarResize(startWidth, clientX - startX);
+        if (next.shouldCollapse) {
+          if (!collapsedDuringDrag) {
+            collapsedDuringDrag = true;
+            setIsCollapsePending(false);
+            setSidebarWidth(next.width);
+            setSidebarCollapsed(true);
+          }
+          return;
+        }
+        if (collapsedDuringDrag) {
+          collapsedDuringDrag = false;
+          setSidebarCollapsed(false);
+        }
+        setIsCollapsePending(next.collapsePending);
+        setSidebarWidth(next.width);
+        syncActiveTerminalLayout();
+      };
 
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
       setIsResizing(true);
+      setIsCollapsePending(false);
 
       const onPointerMove = (moveEvent: PointerEvent) => {
         if (frameId) cancelAnimationFrame(frameId);
         frameId = requestAnimationFrame(() => {
           frameId = 0;
-          setSidebarWidth(widthAt(moveEvent.clientX));
-          syncActiveTerminalLayout();
+          applyDragPosition(moveEvent.clientX);
         });
       };
 
-      const stopResizing = (upEvent: PointerEvent) => {
-        if (frameId) cancelAnimationFrame(frameId);
-        if (upEvent.type === "pointerup") {
-          setSidebarWidth(widthAt(upEvent.clientX));
+      const cleanupListeners = () => {
+        if (frameId) {
+          cancelAnimationFrame(frameId);
+          frameId = 0;
         }
         document.body.style.cursor = previousCursor;
         document.body.style.userSelect = previousUserSelect;
         setIsResizing(false);
+        setIsCollapsePending(false);
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", stopResizing);
         window.removeEventListener("pointercancel", stopResizing);
+        cleanupResizeRef.current = null;
+      };
+
+      const stopResizing = (upEvent: PointerEvent) => {
+        if (frameId) {
+          cancelAnimationFrame(frameId);
+          frameId = 0;
+        }
+        if (upEvent.type === "pointerup") {
+          applyDragPosition(upEvent.clientX);
+        }
+        cleanupListeners();
         syncActiveTerminalLayout();
       };
 
+      cleanupResizeRef.current = cleanupListeners;
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", stopResizing);
       window.addEventListener("pointercancel", stopResizing);
     },
-    [collapsed, setSidebarWidth, sidebarWidth, syncActiveTerminalLayout]
+    [collapsed, setSidebarCollapsed, setSidebarWidth, sidebarWidth, syncActiveTerminalLayout]
   );
 
-  const effectiveSidebarWidth = Math.min(
-    MAX_SIDEBAR_WIDTH,
-    Math.max(MIN_SIDEBAR_WIDTH, sidebarWidth || DEFAULT_SIDEBAR_WIDTH)
-  );
+  const effectiveSidebarWidth = clampSidebarWidth(sidebarWidth);
   const shellWidth = collapsed ? 0 : effectiveSidebarWidth;
 
   return (
     <div
       className="app-shell-chrome app-sidebar-frame"
       data-collapsed={collapsed ? "true" : "false"}
+      data-collapse-pending={isCollapsePending ? "true" : "false"}
       style={{
         display: "flex",
         flexDirection: "row",
@@ -576,6 +612,7 @@ function Sidebar({ collapsed, section }: SidebarProps) {
           aria-orientation="vertical"
           aria-label={t("sidebar.resizeHandle", "Resize sidebar")}
           className="app-sidebar-resize-handle"
+          data-resizing={isResizing ? "true" : "false"}
           onPointerDown={handleResizeStart}
           style={{
             width: RESIZE_HANDLE_WIDTH,

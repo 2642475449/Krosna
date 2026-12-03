@@ -1184,7 +1184,6 @@
     "gitCommitScopeStagedOnly": "ステージ済みのみ ({{count}})",
     "gitCommitScopeStaged": "{{count}} 件ステージ済み",
     "gitCommitScopeAll": "全 {{count}} 件の変更",
-    "gitViewGraph": "コミットグラフを表示",
     "gitStageHunk": "この変更をステージ",
     "gitUnstageHunk": "この変更のステージを解除",
     "gitStageHunkSuccess": "Hunk をステージしました",
