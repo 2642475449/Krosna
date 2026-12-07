@@ -536,6 +536,14 @@ function getGitDiffTabId(
   return `git-diff:${staged ? "staged" : "worktree"}:${normalizeFilePath(path)}`;
 }
 
+function getGitFileHistoryTabId(path: string): string {
+  return `git-file-history:${normalizeFilePath(path)}`;
+}
+
+function getGitFileVersionTabId(oid: string, path: string): string {
+  return `git-file-version:${oid}:${normalizeFilePath(path)}`;
+}
+
 function getGitDiffTitle(
   path: string,
   staged: boolean,
@@ -1193,6 +1201,89 @@ const createAppState = (archiveActions: ArchiveSessionActions): StateCreator<App
               },
             },
           };
+        });
+        return tabId;
+      },
+
+      openGitFileHistoryTab: (filePath) => {
+        const normalizedPath = filePath.trim().replace(/\\/g, "/");
+        if (!normalizedPath) return null;
+        const tabId = getGitFileHistoryTabId(normalizedPath);
+        set((state) => {
+          if (!state.currentProject) return state;
+          const projectPath = state.currentProject.path;
+          const currentWorkspace = state.projectWorkspaces[projectPath] || createDefaultWorkspace();
+          const nextWorkspace = cloneWorkspace(currentWorkspace);
+          const pane = getActivePane(nextWorkspace);
+          const now = Date.now();
+          nextWorkspace.tabsById[tabId] = nextWorkspace.tabsById[tabId] ?? {
+            id: tabId,
+            kind: "file-history",
+            resourceId: normalizedPath,
+            title: `${getFileName(normalizedPath)} · 历史`,
+            closable: true,
+            pinned: false,
+            dirty: false,
+            preview: false,
+            createdAt: now,
+            lastActivatedAt: now,
+          };
+          nextWorkspace.tabsById[tabId] = {
+            ...nextWorkspace.tabsById[tabId],
+            title: `${getFileName(normalizedPath)} · 历史`,
+            lastActivatedAt: now,
+          };
+          if (!pane.tabIds.includes(tabId)) {
+            pane.tabIds.push(tabId);
+          }
+          pane.activeTabId = tabId;
+          touchPaneHistory(pane, tabId);
+          nextWorkspace.activePaneId = pane.id;
+          nextWorkspace.focusedTabId = tabId;
+          return syncProjectState(state, projectPath, state.sessions, nextWorkspace);
+        });
+        return tabId;
+      },
+
+      openGitFileVersionTab: ({ oid, shortOid, filePath }) => {
+        const normalizedPath = filePath.trim().replace(/\\/g, "/");
+        const trimmedOid = oid.trim();
+        if (!normalizedPath || !trimmedOid) return null;
+        const displayShortOid = shortOid?.trim() || trimmedOid.slice(0, 7);
+        const tabId = getGitFileVersionTabId(trimmedOid, normalizedPath);
+        set((state) => {
+          if (!state.currentProject) return state;
+          const projectPath = state.currentProject.path;
+          const currentWorkspace = state.projectWorkspaces[projectPath] || createDefaultWorkspace();
+          const nextWorkspace = cloneWorkspace(currentWorkspace);
+          const pane = getActivePane(nextWorkspace);
+          const now = Date.now();
+          const title = `${getFileName(normalizedPath)} @${displayShortOid}`;
+          nextWorkspace.tabsById[tabId] = nextWorkspace.tabsById[tabId] ?? {
+            id: tabId,
+            kind: "file-version",
+            resourceId: normalizedPath,
+            title,
+            closable: true,
+            pinned: false,
+            dirty: false,
+            preview: false,
+            createdAt: now,
+            lastActivatedAt: now,
+          };
+          nextWorkspace.tabsById[tabId] = {
+            ...nextWorkspace.tabsById[tabId],
+            title,
+            lastActivatedAt: now,
+          };
+          if (!pane.tabIds.includes(tabId)) {
+            pane.tabIds.push(tabId);
+          }
+          pane.activeTabId = tabId;
+          touchPaneHistory(pane, tabId);
+          nextWorkspace.activePaneId = pane.id;
+          nextWorkspace.focusedTabId = tabId;
+          return syncProjectState(state, projectPath, state.sessions, nextWorkspace);
         });
         return tabId;
       },

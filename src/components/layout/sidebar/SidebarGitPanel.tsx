@@ -573,6 +573,12 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
           label: t("sidebar.gitContextOpenFile", { defaultValue: "打开文件" }),
           disabled: !canOpenWorkingTree,
         },
+        ...(file.statusType !== "untracked"
+          ? [{
+              key: "view-history",
+              label: t("sidebar.gitFileHistory"),
+            }]
+          : []),
         { type: "divider" },
         staged
           ? {
@@ -633,6 +639,9 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
               break;
             case "open-file":
               handleOpenFile(file.path);
+              break;
+            case "view-history":
+              useAppStore.getState().openGitFileHistoryTab(file.path);
               break;
             case "stage":
               void handleStageFile(file);

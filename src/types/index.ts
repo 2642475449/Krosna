@@ -1189,6 +1189,22 @@ export interface GitGraphCommit {
   refs: GitGraphRef[];
 }
 
+export interface GitFileHistoryCommit extends GitGraphCommit {
+  filePath: string;
+  oldFilePath?: string | null;
+  changeStatus: string;
+}
+
+export interface GitFileAtCommitResult {
+  oid: string;
+  shortOid: string;
+  filePath: string;
+  content: string;
+  isBinary: boolean;
+  contentKind: "text" | "image" | "binary";
+  imageDataUrl?: string | null;
+}
+
 export interface GitGraphChangedFile {
   path: string;
   oldPath: string | null;

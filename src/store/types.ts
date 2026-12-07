@@ -189,7 +189,16 @@ export type SessionEventType =
   | "heartbeat_timeout"
   | "terminal_command_complete";
 
-export type TabKind = "session" | "settings" | "scheduled-tasks" | "skill-market" | "diff" | "preview" | "file";
+export type TabKind =
+  | "session"
+  | "settings"
+  | "scheduled-tasks"
+  | "skill-market"
+  | "diff"
+  | "file-history"
+  | "file-version"
+  | "preview"
+  | "file";
 
 export type TabDropPosition = "before" | "after";
 
@@ -445,6 +454,12 @@ export interface AppState
     document: Omit<GitDiffDocumentState, "tabId">,
     options?: { preview?: boolean },
   ) => string | null;
+  openGitFileHistoryTab: (filePath: string) => string | null;
+  openGitFileVersionTab: (params: {
+    oid: string;
+    shortOid?: string;
+    filePath: string;
+  }) => string | null;
   promoteTab: (tabId: string) => void;
   closeTab: (tabId: string, paneId?: string) => void;
   registerFileDocument: (document: FileDocumentState) => void;

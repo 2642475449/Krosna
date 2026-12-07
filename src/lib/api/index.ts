@@ -124,6 +124,8 @@ import type {
   GitDiffContentResult,
   GitDiffHunkResult,
   GitDiffResult,
+  GitFileAtCommitResult,
+  GitFileHistoryCommit,
   GitFileStatus,
   GitPullWithStashResult,
   GitRemoteResult,
@@ -1848,6 +1850,54 @@ export async function gitGraphFileDiff(
     oid,
     filePath,
     oldFilePath: oldFilePath ?? null,
+  }).catch(rethrowPreviewError);
+}
+
+export async function gitFileHistory(
+  projectPath: string,
+  filePath: string,
+  options?: {
+    branch?: string | null;
+    follow?: boolean;
+    limit?: number;
+    cursor?: string | null;
+  },
+): Promise<GitFileHistoryCommit[]> {
+  return await invoke<GitFileHistoryCommit[]>("git_file_history", {
+    projectPath,
+    filePath,
+    branch: options?.branch ?? null,
+    follow: options?.follow ?? true,
+    limit: options?.limit ?? null,
+    cursor: options?.cursor ?? null,
+  });
+}
+
+export async function gitCompareFileCommits(
+  projectPath: string,
+  baseOid: string,
+  targetOid: string,
+  baseFilePath: string,
+  targetFilePath: string,
+): Promise<GitDiffContentResult> {
+  return await invoke<GitDiffContentResult>("git_compare_file_commits", {
+    projectPath,
+    baseOid,
+    targetOid,
+    baseFilePath,
+    targetFilePath,
+  }).catch(rethrowPreviewError);
+}
+
+export async function gitFileAtCommit(
+  projectPath: string,
+  oid: string,
+  filePath: string,
+): Promise<GitFileAtCommitResult> {
+  return await invoke<GitFileAtCommitResult>("git_file_at_commit", {
+    projectPath,
+    oid,
+    filePath,
   }).catch(rethrowPreviewError);
 }
 

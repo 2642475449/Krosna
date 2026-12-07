@@ -169,6 +169,13 @@ export function normalizeWorkspace(workspace: ProjectWorkspace, sessions: Sessio
     } else if (tab.kind === "diff") {
       const staged = tab.id.includes("git-diff:staged:");
       tab.title = `${getFileName(tab.resourceId)} (${staged ? "索引" : "工作树"})`;
+    } else if (tab.kind === "file-history") {
+      tab.title = `${getFileName(tab.resourceId)} · 历史`;
+    } else if (tab.kind === "file-version") {
+      const shortOid = tab.id.startsWith("git-file-version:")
+        ? tab.id.slice("git-file-version:".length).split(":")[0]?.slice(0, 7) ?? ""
+        : "";
+      tab.title = shortOid ? `${getFileName(tab.resourceId)} @${shortOid}` : getFileName(tab.resourceId);
     }
   }
 
@@ -184,11 +191,25 @@ export function normalizeWorkspace(workspace: ProjectWorkspace, sessions: Sessio
       }
       const existingTab = nextWorkspace.tabsById[tabId];
       if (existingTab?.kind === "skill-market") return true;
-      if (existingTab?.kind === "file" || existingTab?.kind === "diff") {
+      if (
+        existingTab?.kind === "file"
+        || existingTab?.kind === "diff"
+        || existingTab?.kind === "file-history"
+        || existingTab?.kind === "file-version"
+      ) {
         existingTab.title = getFileName(existingTab.resourceId);
         if (existingTab.kind === "diff") {
           const staged = existingTab.id.includes("git-diff:staged:");
           existingTab.title = `${getFileName(existingTab.resourceId)} (${staged ? "索引" : "工作树"})`;
+        } else if (existingTab.kind === "file-history") {
+          existingTab.title = `${getFileName(existingTab.resourceId)} · 历史`;
+        } else if (existingTab.kind === "file-version") {
+          const shortOid = existingTab.id.startsWith("git-file-version:")
+            ? existingTab.id.slice("git-file-version:".length).split(":")[0]?.slice(0, 7) ?? ""
+            : "";
+          existingTab.title = shortOid
+            ? `${getFileName(existingTab.resourceId)} @${shortOid}`
+            : getFileName(existingTab.resourceId);
         }
         return true;
       }

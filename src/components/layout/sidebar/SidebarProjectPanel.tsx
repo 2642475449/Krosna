@@ -67,7 +67,6 @@ import {
   getTreeGitBadge,
 } from "./treeGitStatus";
 import { openGlobalTextSearch } from "@/lib/globalSearch";
-import { dispatchGitFileHistoryOpen } from "@/lib/gitGraphEvents";
 import { useAppStore } from "@/store";
 import { useGitStatusStore } from "@/store/slices/gitStatus";
 import type { FileTreeEntry, FileTreeListing, GitFileStatus } from "@/types";
@@ -2228,10 +2227,7 @@ function SidebarProjectPanel({
         return;
       }
       if (key === "git-file-history" && !isDirectory && currentProject) {
-        const state = useAppStore.getState();
-        state.setSidebarCollapsed(false);
-        state.setActiveSidebarSection("git");
-        dispatchGitFileHistoryOpen({ projectPath: currentProject.path, filePath: relativePath });
+        useAppStore.getState().openGitFileHistoryTab(relativePath);
         return;
       }
       if (key === "find-in-directory" && isDirectory) {

@@ -101,6 +101,39 @@ pub struct GitGraphCommit {
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct GitFileHistoryCommit {
+    pub oid: String,
+    pub short_oid: String,
+    pub summary: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub timestamp_ms: i64,
+    pub parent_oids: Vec<String>,
+    pub refs: Vec<GitGraphRef>,
+    /// 该提交时刻对应的文件路径（支持 --follow 追踪重命名）
+    pub file_path: String,
+    /// 若该提交发生重命名，记录重命名前的旧路径
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_file_path: Option<String>,
+    /// 该提交对目标文件的变更类型（added / modified / deleted / renamed / copied 等）
+    pub change_status: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileAtCommitResult {
+    pub oid: String,
+    pub short_oid: String,
+    pub file_path: String,
+    pub content: String,
+    pub is_binary: bool,
+    pub content_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct GitGraphChangedFile {
     pub path: String,
     pub old_path: Option<String>,

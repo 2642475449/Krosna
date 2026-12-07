@@ -114,6 +114,8 @@ const ScheduledTasksPanel = lazy(() => import("@/components/ScheduledTasksPanel"
 const SkillMarketplacePage = lazy(() => import("@/components/settings/SkillMarketplacePage"));
 const FileTabView = lazy(() => import("@/components/FileTabView"));
 const GitDiffTabView = lazy(() => import("@/components/GitDiffTabView"));
+const GitFileHistoryTabView = lazy(() => import("@/components/GitFileHistoryTabView"));
+const GitFileVersionTabView = lazy(() => import("@/components/GitFileVersionTabView"));
 const Terminal = lazy(() => import("@/components/Terminal"));
 const RemoteWorkbenchMain = lazy(() => import("@/components/remote/RemoteWorkbenchMain").then((module) => ({ default: module.RemoteWorkbenchMain })));
 const RemoteWorkspaceModals = lazy(() => import("@/components/remote/RemoteWorkspaceModals").then((module) => ({ default: module.RemoteWorkspaceModals })));
@@ -228,10 +230,12 @@ function WorkspacePane({ paneId }: { paneId: string }) {
               const isSkillMarket = tab?.kind === "skill-market";
               const isFile = tab?.kind === "file";
               const isDiff = tab?.kind === "diff";
-              const session = isSettings || isScheduledTasks || isSkillMarket || isFile || isDiff
+              const isFileHistory = tab?.kind === "file-history";
+              const isFileVersion = tab?.kind === "file-version";
+              const session = isSettings || isScheduledTasks || isSkillMarket || isFile || isDiff || isFileHistory || isFileVersion
                 ? null
                 : sessions.find((item) => item.id === tabId);
-              if (!isSettings && !isScheduledTasks && !isSkillMarket && !isFile && !isDiff && !session) return null;
+              if (!isSettings && !isScheduledTasks && !isSkillMarket && !isFile && !isDiff && !isFileHistory && !isFileVersion && !session) return null;
 
               return (
                 <div
@@ -257,6 +261,20 @@ function WorkspacePane({ paneId }: { paneId: string }) {
                       </RecentFileEditorContext.Provider>
                     ) : isDiff ? (
                       <GitDiffTabView tabId={tabId} isActive={!settingsVisible && tabId === pane.activeTabId} />
+                    ) : isFileHistory && currentProject ? (
+                      <GitFileHistoryTabView
+                        tabId={tabId}
+                        projectPath={currentProject.path}
+                        filePath={tab.resourceId}
+                        isActive={!settingsVisible && tabId === pane.activeTabId}
+                      />
+                    ) : isFileVersion && currentProject ? (
+                      <GitFileVersionTabView
+                        tabId={tabId}
+                        projectPath={currentProject.path}
+                        filePath={tab.resourceId}
+                        isActive={!settingsVisible && tabId === pane.activeTabId}
+                      />
                     // 重启期间保留终端与输出监听，避免新进程启动时丢失输出。
                     ) : session && (session.active || session.status === "starting" || terminalExitCodes[tabId] !== undefined) ? (
                       <Terminal

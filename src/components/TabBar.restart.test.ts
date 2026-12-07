@@ -58,7 +58,7 @@ vi.mock("antd", () => ({
 vi.mock("@ant-design/icons", () => Object.fromEntries([
   "CloseOutlined", "ExportOutlined", "LoadingOutlined", "SettingOutlined", "PlusOutlined",
   "FolderOpenOutlined", "CopyOutlined", "StopOutlined", "CloseCircleOutlined", "ClockCircleOutlined",
-  "ShopOutlined", "ReloadOutlined", "DownOutlined", "AimOutlined", "EditOutlined", "InboxOutlined",
+  "ShopOutlined", "ReloadOutlined", "DownOutlined", "AimOutlined", "EditOutlined", "HistoryOutlined", "InboxOutlined",
   "PushpinOutlined", "PushpinFilled",
 ].map((name) => [name, `test-${name}`])));
 vi.mock("@/store", () => ({ useAppStore: Object.assign(
@@ -239,12 +239,12 @@ it("omits file path actions on session menus while keeping them on file and diff
   ]);
   expect(keysOf(1)).toEqual([
     "split-right-move", "split-down-move", "divider",
-    "copy-path", "reveal-in-explorer", "open-folder", "open-associated-app", "divider",
+    "copy-path", "reveal-in-explorer", "open-folder", "git-file-history", "open-associated-app", "divider",
     "close", "close-others", "close-all",
   ]);
   expect(keysOf(2)).toEqual([
     "split-right-move", "split-down-move", "divider",
-    "copy-path", "reveal-in-explorer", "open-associated-app", "divider",
+    "copy-path", "reveal-in-explorer", "git-file-history", "open-associated-app", "divider",
     "close", "close-others", "close-all",
   ]);
 });

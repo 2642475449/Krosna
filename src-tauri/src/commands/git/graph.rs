@@ -3,7 +3,8 @@ use std::path::Path;
 use git2::{Commit, Delta, DiffOptions, ErrorCode, Oid, Repository, Tree};
 
 use super::types::{
-    GitDiffContentResult, GitGraphChangedFile, GitGraphCommit, GitGraphCommitDetail,
+    GitDiffContentResult, GitFileAtCommitResult, GitFileHistoryCommit, GitGraphChangedFile,
+    GitGraphCommit, GitGraphCommitDetail,
 };
 use super::utils::{
     collect_commit_refs, decode_text_content, git_image_data_url, open_repo, run_git_read,
@@ -342,9 +343,357 @@ fn git_graph_file_diff_sync(
         modified_label: short_oid,
     })
 }
+
+fn push_branch_or_all_refs(
+    repo: &Repository,
+    revwalk: &mut git2::Revwalk<'_>,
+    branch: Option<&str>,
+) -> Result<(), String> {
+    if let Some(branch_name) = branch.map(str::trim).filter(|name| !name.is_empty()) {
+        let candidate_refs = [
+            format!("refs/heads/{}", branch_name),
+            format!("refs/remotes/{}", branch_name),
+            branch_name.to_string(),
+        ];
+        for reference_name in &candidate_refs {
+            if let Ok(reference) = repo.find_reference(reference_name) {
+                if let Ok(commit) = reference.peel_to_commit() {
+                    revwalk
+                        .push(commit.id())
+                        .map_err(|e| format!("读取分支 {} 提交历史失败: {}", branch_name, e))?;
+                    return Ok(());
+                }
+            }
+        }
+        let object = repo
+            .revparse_single(branch_name)
+            .map_err(|e| format!("解析分支 {} 失败: {}", branch_name, e))?;
+        let commit = object
+            .peel_to_commit()
+            .map_err(|e| format!("分支 {} 未指向有效提交: {}", branch_name, e))?;
+        revwalk
+            .push(commit.id())
+            .map_err(|e| format!("读取分支 {} 提交历史失败: {}", branch_name, e))?;
+        return Ok(());
+    }
+
+    revwalk
+        .push_head()
+        .map_err(|e| format!("读取 HEAD 提交历史失败: {}", e))?;
+    for reference_glob in ["refs/heads/*", "refs/remotes/*", "refs/tags/*"] {
+        revwalk
+            .push_glob(reference_glob)
+            .map_err(|e| format!("读取 Git 引用 {} 的提交历史失败: {}", reference_glob, e))?;
+    }
+    Ok(())
+}
+
+fn inspect_commit_file_change(
+    repo: &Repository,
+    commit: &Commit<'_>,
+    tracked_path: &str,
+    follow: bool,
+) -> Result<Option<(String, Option<String>)>, String> {
+    let tree = commit
+        .tree()
+        .map_err(|e| format!("读取提交 {} 的树失败: {}", commit.id(), e))?;
+    let parent_tree = if commit.parent_count() > 0 {
+        Some(
+            commit
+                .parent(0)
+                .map_err(|e| format!("读取提交 {} 的父提交失败: {}", commit.id(), e))?
+                .tree()
+                .map_err(|e| format!("读取提交 {} 的父树失败: {}", commit.id(), e))?,
+        )
+    } else {
+        None
+    };
+
+    let mut options = DiffOptions::new();
+    options.pathspec(tracked_path).disable_pathspec_match(true);
+    let diff = repo
+        .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut options))
+        .map_err(|e| {
+            format!(
+                "读取文件 {} 在提交 {} 的更改失败: {}",
+                tracked_path,
+                commit.id(),
+                e
+            )
+        })?;
+
+    let matched_delta = diff
+        .deltas()
+        .find(|delta| delta.status() != Delta::Unmodified);
+    let Some(delta) = matched_delta else {
+        return Ok(None);
+    };
+
+    if follow && delta.status() == Delta::Added && parent_tree.is_some() {
+        let mut full_diff = repo
+            .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
+            .map_err(|e| format!("计算提交 {} 重命名检测失败: {}", commit.id(), e))?;
+        full_diff
+            .find_similar(None)
+            .map_err(|e| format!("检测提交 {} 重命名文件失败: {}", commit.id(), e))?;
+        for full_delta in full_diff.deltas() {
+            if full_delta.status() == Delta::Renamed {
+                let new_path = full_delta
+                    .new_file()
+                    .path()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"));
+                if new_path.as_deref() == Some(tracked_path) {
+                    let old_path = full_delta
+                        .old_file()
+                        .path()
+                        .map(|p| p.to_string_lossy().replace('\\', "/"));
+                    return Ok(Some(("renamed".to_string(), old_path)));
+                }
+            }
+        }
+    }
+
+    let status = graph_file_status(delta.status())
+        .unwrap_or("modified")
+        .to_string();
+    Ok(Some((status, None)))
+}
+
+/// 获取单文件提交历史，支持按分支筛选与 --follow 重命名追踪
+#[tauri::command]
+pub async fn git_file_history(
+    project_path: String,
+    file_path: String,
+    branch: Option<String>,
+    follow: Option<bool>,
+    limit: Option<usize>,
+    cursor: Option<String>,
+) -> Result<Vec<GitFileHistoryCommit>, String> {
+    let lock_path = project_path.clone();
+    run_git_read(lock_path, "读取单文件 Git 历史", move || {
+        git_file_history_sync(project_path, file_path, branch, follow, limit, cursor)
+    })
+    .await
+}
+
+fn git_file_history_sync(
+    project_path: String,
+    file_path: String,
+    branch: Option<String>,
+    follow: Option<bool>,
+    limit: Option<usize>,
+    cursor: Option<String>,
+) -> Result<Vec<GitFileHistoryCommit>, String> {
+    let normalized_path = file_path.trim().replace('\\', "/");
+    if normalized_path.is_empty() {
+        return Ok(Vec::new());
+    }
+    let repo = open_repo(&project_path)?;
+    let refs_by_oid = collect_commit_refs(&repo)?;
+    let mut revwalk = repo
+        .revwalk()
+        .map_err(|e| format!("创建提交历史遍历失败: {}", e))?;
+    revwalk
+        .set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+        .map_err(|e| format!("设置提交历史排序失败: {}", e))?;
+    push_branch_or_all_refs(&repo, &mut revwalk, branch.as_deref())?;
+
+    let follow_renames = follow.unwrap_or(true);
+    let page_size = limit
+        .unwrap_or(DEFAULT_HISTORY_PAGE_SIZE)
+        .clamp(1, MAX_HISTORY_PAGE_SIZE);
+    let mut commits = Vec::new();
+    let mut cursor_reached = cursor.is_none();
+    let mut tracked_path = normalized_path;
+
+    for oid_result in revwalk {
+        let oid = oid_result.map_err(|e| format!("遍历提交历史失败: {}", e))?;
+        let commit = repo
+            .find_commit(oid)
+            .map_err(|e| format!("读取提交 {} 失败: {}", oid, e))?;
+
+        let Some((change_status, renamed_from)) =
+            inspect_commit_file_change(&repo, &commit, &tracked_path, follow_renames)?
+        else {
+            continue;
+        };
+
+        let current_commit_path = tracked_path.clone();
+        if let Some(ref old_path) = renamed_from {
+            tracked_path = old_path.clone();
+        }
+
+        if !cursor_reached {
+            if cursor.as_deref() == Some(oid.to_string().as_str()) {
+                cursor_reached = true;
+            }
+            continue;
+        }
+
+        let oid_string = oid.to_string();
+        let short_oid: String = oid_string.chars().take(SHORT_OID_LENGTH).collect();
+        let parent_oids = commit
+            .parents()
+            .map(|parent| parent.id().to_string())
+            .collect();
+        let refs = refs_by_oid.get(&oid_string).cloned().unwrap_or_default();
+
+        commits.push(GitFileHistoryCommit {
+            oid: oid_string,
+            short_oid,
+            summary: commit.summary().unwrap_or("无提交信息").to_string(),
+            author_name: commit.author().name().unwrap_or("Unknown").to_string(),
+            author_email: commit.author().email().unwrap_or("").to_string(),
+            timestamp_ms: commit.time().seconds().saturating_mul(1000),
+            parent_oids,
+            refs,
+            file_path: current_commit_path,
+            old_file_path: renamed_from,
+            change_status,
+        });
+
+        if commits.len() >= page_size {
+            break;
+        }
+    }
+
+    Ok(commits)
+}
+
+/// 比较同一文件在任意两个提交之间的差异
+#[tauri::command]
+pub async fn git_compare_file_commits(
+    project_path: String,
+    base_oid: String,
+    target_oid: String,
+    base_file_path: String,
+    target_file_path: String,
+) -> Result<GitDiffContentResult, String> {
+    let lock_path = project_path.clone();
+    run_git_read(lock_path, "比较两个提交的文件差异", move || {
+        git_compare_file_commits_sync(
+            project_path,
+            base_oid,
+            target_oid,
+            base_file_path,
+            target_file_path,
+        )
+    })
+    .await
+}
+
+fn git_compare_file_commits_sync(
+    project_path: String,
+    base_oid: String,
+    target_oid: String,
+    base_file_path: String,
+    target_file_path: String,
+) -> Result<GitDiffContentResult, String> {
+    let repo = open_repo(&project_path)?;
+    let base_commit_oid =
+        Oid::from_str(&base_oid).map_err(|e| format!("解析基线提交 OID 失败: {}", e))?;
+    let target_commit_oid =
+        Oid::from_str(&target_oid).map_err(|e| format!("解析目标提交 OID 失败: {}", e))?;
+    let base_tree = repo
+        .find_commit(base_commit_oid)
+        .map_err(|e| format!("读取提交 {} 失败: {}", base_oid, e))?
+        .tree()
+        .map_err(|e| format!("读取提交 {} 的树失败: {}", base_oid, e))?;
+    let target_tree = repo
+        .find_commit(target_commit_oid)
+        .map_err(|e| format!("读取提交 {} 失败: {}", target_oid, e))?
+        .tree()
+        .map_err(|e| format!("读取提交 {} 的树失败: {}", target_oid, e))?;
+
+    let normalized_base_path = base_file_path.trim().replace('\\', "/");
+    let normalized_target_path = target_file_path.trim().replace('\\', "/");
+    let original_bytes = read_tree_blob(&repo, Some(&base_tree), &normalized_base_path)?;
+    let modified_bytes = read_tree_blob(&repo, Some(&target_tree), &normalized_target_path)?;
+
+    let original_image = git_image_data_url(&normalized_base_path, &original_bytes);
+    let modified_image = git_image_data_url(&normalized_target_path, &modified_bytes);
+    let has_image_preview = original_image.is_some() || modified_image.is_some();
+    let (original_content, modified_content, is_binary, content_kind) = if has_image_preview {
+        (String::new(), String::new(), true, "image")
+    } else {
+        match (
+            decode_text_content(original_bytes),
+            decode_text_content(modified_bytes),
+        ) {
+            (Ok(original), Ok(modified)) => (original, modified, false, "text"),
+            _ => (String::new(), String::new(), true, "binary"),
+        }
+    };
+
+    Ok(GitDiffContentResult {
+        file_path: normalized_target_path,
+        original_content,
+        modified_content,
+        is_binary,
+        content_kind: Some(content_kind.to_string()),
+        original_image,
+        modified_image,
+        original_label: base_oid.chars().take(SHORT_OID_LENGTH).collect(),
+        modified_label: target_oid.chars().take(SHORT_OID_LENGTH).collect(),
+    })
+}
+
+/// 只读获取某次提交中的文件内容
+#[tauri::command]
+pub async fn git_file_at_commit(
+    project_path: String,
+    oid: String,
+    file_path: String,
+) -> Result<GitFileAtCommitResult, String> {
+    let lock_path = project_path.clone();
+    run_git_read(lock_path, "读取历史提交文件内容", move || {
+        git_file_at_commit_sync(project_path, oid, file_path)
+    })
+    .await
+}
+
+fn git_file_at_commit_sync(
+    project_path: String,
+    oid: String,
+    file_path: String,
+) -> Result<GitFileAtCommitResult, String> {
+    let repo = open_repo(&project_path)?;
+    let commit_oid = Oid::from_str(&oid).map_err(|e| format!("解析提交 OID 失败: {}", e))?;
+    let tree = repo
+        .find_commit(commit_oid)
+        .map_err(|e| format!("读取提交 {} 失败: {}", oid, e))?
+        .tree()
+        .map_err(|e| format!("读取提交 {} 的树失败: {}", oid, e))?;
+
+    let normalized_path = file_path.trim().replace('\\', "/");
+    let bytes = read_tree_blob(&repo, Some(&tree), &normalized_path)?;
+    let short_oid: String = oid.chars().take(SHORT_OID_LENGTH).collect();
+    let image_data_url = git_image_data_url(&normalized_path, &bytes);
+    let (content, is_binary, content_kind) = if image_data_url.is_some() {
+        (String::new(), true, "image")
+    } else {
+        match decode_text_content(bytes) {
+            Ok(text) => (text, false, "text"),
+            Err(_) => (String::new(), true, "binary"),
+        }
+    };
+
+    Ok(GitFileAtCommitResult {
+        oid,
+        short_oid,
+        file_path: normalized_path,
+        content,
+        is_binary,
+        content_kind: content_kind.to_string(),
+        image_data_url,
+    })
+}
 #[cfg(test)]
 mod tests {
-    use super::{git_graph_file_diff_sync, git_graph_history_sync};
+    use super::{
+        git_compare_file_commits_sync, git_file_at_commit_sync, git_file_history_sync,
+        git_graph_file_diff_sync, git_graph_history_sync,
+    };
     use git2::{Oid, Repository, Signature};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -568,6 +917,84 @@ mod tests {
         assert!(!commits
             .iter()
             .any(|commit| commit.oid == unrelated.to_string()));
+
+        fs::remove_dir_all(repo_path).unwrap();
+    }
+
+    #[test]
+    fn file_history_follows_renames_and_compares_two_commits() {
+        let repo_path = test_repo_path("krosna-file-history-follow");
+        let repo = Repository::init(&repo_path).unwrap();
+        let signature = Signature::now("Krosna Test", "krosna@example.com").unwrap();
+        let first_oid = commit_file(
+            &repo,
+            &signature,
+            "old-name.md",
+            "line 1\nline 2\nline 3\n",
+            "add old-name",
+        );
+
+        // 重命名文件并提交
+        fs::remove_file(repo_path.join("old-name.md")).unwrap();
+        fs::write(
+            repo_path.join("new-name.md"),
+            "line 1\nline 2\nline 3\nline 4\n",
+        )
+        .unwrap();
+        let renamed_oid = {
+            let mut index = repo.index().unwrap();
+            index.remove_path(Path::new("old-name.md")).unwrap();
+            index.add_path(Path::new("new-name.md")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let parent = repo.find_commit(first_oid).unwrap();
+            repo.commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "rename file",
+                &tree,
+                &[&parent],
+            )
+            .unwrap()
+        };
+        drop(repo);
+
+        let history = git_file_history_sync(
+            repo_path.to_string_lossy().into_owned(),
+            "new-name.md".to_string(),
+            None,
+            Some(true),
+            Some(50),
+            None,
+        )
+        .unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].oid, renamed_oid.to_string());
+        assert_eq!(history[0].change_status, "renamed");
+        assert_eq!(history[0].old_file_path.as_deref(), Some("old-name.md"));
+        assert_eq!(history[1].oid, first_oid.to_string());
+        assert_eq!(history[1].file_path, "old-name.md");
+
+        let diff = git_compare_file_commits_sync(
+            repo_path.to_string_lossy().into_owned(),
+            first_oid.to_string(),
+            renamed_oid.to_string(),
+            "old-name.md".to_string(),
+            "new-name.md".to_string(),
+        )
+        .unwrap();
+        assert_eq!(diff.original_content, "line 1\nline 2\nline 3\n");
+        assert_eq!(diff.modified_content, "line 1\nline 2\nline 3\nline 4\n");
+
+        let snapshot = git_file_at_commit_sync(
+            repo_path.to_string_lossy().into_owned(),
+            first_oid.to_string(),
+            "old-name.md".to_string(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.content, "line 1\nline 2\nline 3\n");
+        assert!(!snapshot.is_binary);
 
         fs::remove_dir_all(repo_path).unwrap();
     }
