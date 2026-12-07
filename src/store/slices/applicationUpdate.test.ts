@@ -14,6 +14,7 @@ test("creates an idle transient update snapshot", () => {
     currentVersion: "1.8.22",
     availableVersion: null,
     releaseNotes: null,
+    mirrorInstallerUrl: null,
     downloadedBytes: 0,
     totalBytes: null,
     percent: null,

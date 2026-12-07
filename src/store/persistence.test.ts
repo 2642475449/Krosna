@@ -42,7 +42,7 @@ function attention(kind: AttentionItem["kind"], id: string): AttentionItem {
   };
 }
 
-describe("store persistence v5", () => {
+describe("store persistence", () => {
   it("restores a linked character without replacing its edited built-in frames or persisting file errors", () => {
     let saved: string | null = null;
     const storage: StateStorage = {
@@ -116,7 +116,7 @@ describe("store persistence v5", () => {
     expect(store.getState().windowMode).toBe("launcher");
   });
 
-  it("writes version 5 with only restart-safe attention data", () => {
+  it("writes version 6 with only restart-safe attention data", () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     let persisted: string | null = null;
@@ -137,7 +137,7 @@ describe("store persistence v5", () => {
     });
 
     const parsed = JSON.parse(persisted!);
-    expect(parsed.version).toBe(5);
+    expect(parsed.version).toBe(6);
     expect(parsed.state.projectAttentionItems[PROJECT]).toHaveLength(1);
     expect(parsed.state.projectAttentionItems[PROJECT][0].kind).toBe("failure");
   });

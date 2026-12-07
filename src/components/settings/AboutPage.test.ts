@@ -24,11 +24,12 @@ describe("AboutPage", () => {
     expect(markup).not.toContain("Zustand + persist");
   });
 
-  it("renders open source licensing, copyright, and application ID", () => {
+  it("renders open source licensing, copyright, and the onboarding entry", () => {
     const markup = renderToStaticMarkup(React.createElement(AboutPage));
     expect(markup).toContain("MIT License");
     expect(markup).toContain("2026");
-    expect(markup).toContain("com.krosna.desktop");
+    expect(markup).toContain(i18n.t("settings.about.onboardingGuide"));
+    expect(markup).toContain(i18n.t("settings.about.openOnboardingGuide"));
   });
 
   it("keeps the hero GitHub button and removes the legal section shortcuts", () => {

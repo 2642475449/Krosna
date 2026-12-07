@@ -2080,6 +2080,7 @@ function rehydrateMigrationState(persistedState: Partial<AppState> | undefined) 
     | Partial<AppState>
     | undefined;
   if (migratedState) {
+    migratedState.projectArchivedSessions = normalizeArchivedSessionGroups(migratedState.projectArchivedSessions);
     migratedState.asrAuthMode = normalizeMimoAuthMode(
       migratedState.asrAuthMode,
       migratedState.asrApiKey
