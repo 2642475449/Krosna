@@ -7,7 +7,7 @@ use crate::powershell_integration::{
     powershell_integration_script, POWERSHELL_COMPLETION_INTEGRATION_COMMAND,
     POWERSHELL_COMPLETION_INTEGRATION_ENV,
 };
-use crate::runtime_output::{RuntimeOutputStore, RuntimeTerminalMetadata};
+use crate::runtime_output::{RuntimeOutputStore, RuntimeTerminalMetadata, TerminalKind};
 use parking_lot::{Condvar, Mutex};
 use portable_pty::{CommandBuilder, PtyPair, PtySize};
 use serde::Serialize;
@@ -534,9 +534,9 @@ impl PtyManager {
             })
             .map_err(|e| format!("创建 PTY 失败: {}", e))?;
 
-        let enable_powershell_completion_integration =
-            should_enable_powershell_completion_integration(shell_type, agent_id.as_deref());
-        let shell = session_shell(shell_type, enable_powershell_completion_integration)?;
+        let powershell_session = is_powershell_session(shell_type, agent_id.as_deref());
+        let session_kind = runtime_metadata.as_ref().map(|meta| &meta.kind);
+        let shell = session_shell(shell_type, powershell_session)?;
         let mut startup_command = match startup_command_override {
             Some(cmd) => cmd,
             None => build_claude_start_command(
@@ -576,10 +576,10 @@ impl PtyManager {
         cmd.env("KROSNA_INGEST_PORT", self.ingest_config.port.to_string());
         cmd.env("KROSNA_INGEST_TOKEN", &self.ingest_config.token);
         crate::runtime_cli::configure_pty_command(&mut cmd);
-        if enable_powershell_completion_integration {
+        if powershell_session {
             cmd.env(
                 POWERSHELL_COMPLETION_INTEGRATION_ENV,
-                powershell_integration_script(runtime_metadata.as_ref().map(|meta| &meta.kind)),
+                powershell_integration_script(session_kind),
             );
         }
         crate::network_proxy::apply_proxy_to_pty_command(&mut cmd, &network_proxy);
@@ -595,10 +595,7 @@ impl PtyManager {
             cmd.env("KROSNA_INITIAL_PROMPT", prompt);
         }
 
-        let mut child = pty
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| format!("启动会话 shell 失败: {}", e))?;
+        let mut child = spawn_session_shell(&pty, cmd, powershell_session, session_kind)?;
         // 获取子进程 PID，用于后续资源回收
         let child_pid = child.process_id().unwrap_or(0);
 
@@ -1318,11 +1315,34 @@ fn session_shell(
     }
 }
 
-fn should_enable_powershell_completion_integration(
-    shell_type: &str,
-    agent_id: Option<&str>,
-) -> bool {
+fn is_powershell_session(shell_type: &str, agent_id: Option<&str>) -> bool {
     shell_type == "powershell" && agent_id == Some("powershell")
+}
+
+fn spawn_session_shell(
+    pty: &PtyPair,
+    command: CommandBuilder,
+    powershell_session: bool,
+    kind: Option<&TerminalKind>,
+) -> Result<Box<dyn portable_pty::Child + Send + Sync>, String> {
+    if cfg!(windows) && powershell_session && matches!(kind, None | Some(TerminalKind::Terminal)) {
+        // 按终端实际使用的 PATH 查找；WindowsApps 执行别名也可直接交给 ConPTY 启动。
+        let path = command.get_env("PATH").unwrap_or_default();
+        for directory in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
+            let pwsh = directory.join("pwsh.exe");
+            if pwsh.is_file() {
+                let mut preferred = command.clone();
+                preferred.get_argv_mut()[0] = pwsh.into_os_string();
+                match pty.slave.spawn_command(preferred) {
+                    Ok(child) => return Ok(child),
+                    Err(error) => log::debug!("无法启动 pwsh.exe: {error}"),
+                }
+            }
+        }
+    }
+    pty.slave
+        .spawn_command(command)
+        .map_err(|error| format!("启动会话 shell 失败: {error}"))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1988,22 +2008,46 @@ mod tests {
 
     #[test]
     fn completion_integration_is_limited_to_regular_powershell_terminals() {
-        assert!(should_enable_powershell_completion_integration(
-            "powershell",
-            Some("powershell"),
-        ));
-        assert!(!should_enable_powershell_completion_integration(
-            "powershell",
-            Some("claude"),
-        ));
-        assert!(!should_enable_powershell_completion_integration(
-            "cmd",
-            Some("cmd")
-        ));
-        assert!(!should_enable_powershell_completion_integration(
-            "powershell",
-            None
-        ));
+        assert!(is_powershell_session("powershell", Some("powershell")));
+        assert!(!is_powershell_session("powershell", Some("claude")));
+        assert!(!is_powershell_session("cmd", Some("cmd")));
+        assert!(!is_powershell_session("powershell", None));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn interactive_powershell_prefers_pwsh_and_falls_back_to_windows_powershell() {
+        let version_args = [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "exit $PSVersionTable.PSVersion.Major",
+        ];
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let legacy_path = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0");
+        let expected = std::process::Command::new("pwsh.exe")
+            .args(version_args)
+            .status()
+            .ok()
+            .and_then(|status| status.code())
+            .unwrap_or(5);
+        let run = |path: &std::ffi::OsStr, powershell_session, kind| {
+            let pair = create_test_pty_pair();
+            let mut command = CommandBuilder::new("powershell.exe");
+            command.args(version_args);
+            command.env("PATH", path);
+            let mut child = spawn_session_shell(&pair, command, powershell_session, kind).unwrap();
+            child.wait().unwrap().exit_code() as i32
+        };
+        assert_eq!(run(&path, true, Some(&TerminalKind::Terminal)), expected);
+        assert_eq!(run(&path, true, None), expected);
+        assert_eq!(
+            run(legacy_path.as_os_str(), true, Some(&TerminalKind::Terminal)),
+            5
+        );
+        assert_eq!(run(&path, true, Some(&TerminalKind::Runner)), 5);
+        assert_eq!(run(&path, false, Some(&TerminalKind::Agent)), 5);
     }
 
     #[cfg(target_os = "windows")]

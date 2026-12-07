@@ -281,7 +281,7 @@ describe("getAgentStartupCommand", () => {
         undefined,
         true,
       ),
-    ).toBe('agy --conversation "9a8b7c6d-5e4f-3a2b-1c0d-ef1234567890"');
+    ).toBe('agy --resume "9a8b7c6d-5e4f-3a2b-1c0d-ef1234567890"');
     expect(
       getAgentStartupCommand("antigravity", undefined, null, null, undefined, true),
     ).toBe("agy --continue");

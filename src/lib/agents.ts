@@ -569,7 +569,7 @@ export function getAgentStartupCommand(
         parts.push(`--mode ${options.mode}`);
       }
       if (agentSessionId) {
-        parts.push(`--conversation ${quoteShellArg(agentSessionId)}`);
+        parts.push(`--resume ${quoteShellArg(agentSessionId)}`);
       } else if (resumeSession) {
         parts.push("--continue");
       }
