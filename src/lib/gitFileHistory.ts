@@ -14,6 +14,105 @@ export interface FileHistoryComparePair {
   target: GitFileHistoryCommit;
 }
 
+export const DEFAULT_FILE_HISTORY_COMMIT_WIDTH = 360;
+export const MIN_FILE_HISTORY_COMMIT_WIDTH = 240;
+export const MIN_FILE_HISTORY_INSPECTOR_WIDTH = 320;
+
+export const MIN_FILE_HISTORY_HEADER_HEIGHT = 56;
+export const DEFAULT_FILE_HISTORY_HEADER_AUTO_MAX_HEIGHT = 184;
+export const MIN_FILE_HISTORY_INSPECTOR_CONTENT_HEIGHT = 200;
+
+export const FILE_HISTORY_RESIZER_STEP = 16;
+
+export interface FileHistoryCommitPaneWidthInput {
+  containerWidth: number;
+  commitPaneWidth: number;
+}
+
+export interface FileHistoryCommitPaneWidth {
+  commitWidth: number;
+  maxCommitWidth: number;
+}
+
+export interface FileHistoryHeaderHeightInput {
+  containerHeight: number;
+  headerHeight: number | null;
+}
+
+export interface FileHistoryHeaderHeightLayout {
+  height: number | null;
+  maxHeight: number;
+  autoMaxHeight: number;
+}
+
+/**
+ * 规范化提交列表栏宽度到合法范围。
+ */
+export function clampFileHistoryCommitWidth(width: number, maxWidth: number): number {
+  const safeMax = Math.max(MIN_FILE_HISTORY_COMMIT_WIDTH, Math.round(maxWidth));
+  if (!Number.isFinite(width)) return Math.min(DEFAULT_FILE_HISTORY_COMMIT_WIDTH, safeMax);
+  return Math.round(Math.min(safeMax, Math.max(MIN_FILE_HISTORY_COMMIT_WIDTH, width)));
+}
+
+/**
+ * 根据当前容器总宽度计算提交列表栏的有效宽度及上限，
+ * 确保右侧差异预览栏始终保留足够阅读空间。
+ */
+export function resolveFileHistoryCommitPaneWidth({
+  containerWidth,
+  commitPaneWidth,
+}: FileHistoryCommitPaneWidthInput): FileHistoryCommitPaneWidth {
+  const safeContainerWidth =
+    Number.isFinite(containerWidth) && containerWidth > 0 ? Math.round(containerWidth) : 1200;
+
+  const maxCommitWidth = Math.max(
+    MIN_FILE_HISTORY_COMMIT_WIDTH,
+    safeContainerWidth - MIN_FILE_HISTORY_INSPECTOR_WIDTH,
+  );
+  const commitWidth = clampFileHistoryCommitWidth(commitPaneWidth, maxCommitWidth);
+
+  return {
+    commitWidth,
+    maxCommitWidth,
+  };
+}
+
+/**
+ * 规范化提交详情区高度到合法范围。
+ */
+export function clampFileHistoryHeaderHeight(height: number, maxHeight: number): number {
+  const safeMax = Math.max(MIN_FILE_HISTORY_HEADER_HEIGHT, Math.round(maxHeight));
+  if (!Number.isFinite(height)) {
+    return Math.min(DEFAULT_FILE_HISTORY_HEADER_AUTO_MAX_HEIGHT, safeMax);
+  }
+  return Math.round(Math.min(safeMax, Math.max(MIN_FILE_HISTORY_HEADER_HEIGHT, height)));
+}
+
+/**
+ * 根据右侧检视区总高度计算提交详情区的自适应最大高度与拖动高度上限，
+ * 确保下方操作栏与差异预览区始终保留最小可用空间。
+ */
+export function resolveFileHistoryHeaderHeight({
+  containerHeight,
+  headerHeight,
+}: FileHistoryHeaderHeightInput): FileHistoryHeaderHeightLayout {
+  const safeContainerHeight =
+    Number.isFinite(containerHeight) && containerHeight > 0 ? Math.round(containerHeight) : 640;
+  const maxHeight = Math.max(
+    MIN_FILE_HISTORY_HEADER_HEIGHT,
+    safeContainerHeight - MIN_FILE_HISTORY_INSPECTOR_CONTENT_HEIGHT,
+  );
+  const autoMaxHeight = Math.min(DEFAULT_FILE_HISTORY_HEADER_AUTO_MAX_HEIGHT, maxHeight);
+  const height =
+    headerHeight === null ? null : clampFileHistoryHeaderHeight(headerHeight, maxHeight);
+
+  return {
+    height,
+    maxHeight,
+    autoMaxHeight,
+  };
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const DATE_RANGE_DAYS: Record<Exclude<FileHistoryDateFilter, "all">, number> = {

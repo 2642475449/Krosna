@@ -1,5 +1,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import {
+  DEFAULT_FILE_HISTORY_COMMIT_WIDTH,
+  MIN_FILE_HISTORY_COMMIT_WIDTH,
+} from "@/lib/gitFileHistory";
 
 export interface GitFileVersionTabMeta {
   tabId: string;
@@ -10,11 +14,10 @@ export interface GitFileVersionTabMeta {
 }
 
 interface GitFileHistoryStore {
-  branchPaneCollapsed: boolean;
+  commitPaneWidth: number;
   followRenames: boolean;
   fileVersionsByTabId: Record<string, GitFileVersionTabMeta>;
-  setBranchPaneCollapsed: (collapsed: boolean) => void;
-  toggleBranchPaneCollapsed: () => void;
+  setCommitPaneWidth: (width: number) => void;
   setFollowRenames: (follow: boolean) => void;
   registerFileVersionMeta: (meta: GitFileVersionTabMeta) => void;
   removeFileVersionMeta: (tabId: string) => void;
@@ -37,12 +40,15 @@ export function parseFileVersionTabId(
 export const useGitFileHistoryStore = create<GitFileHistoryStore>()(
   persist(
     (set) => ({
-      branchPaneCollapsed: false,
+      commitPaneWidth: DEFAULT_FILE_HISTORY_COMMIT_WIDTH,
       followRenames: true,
       fileVersionsByTabId: {},
-      setBranchPaneCollapsed: (collapsed) => set({ branchPaneCollapsed: collapsed }),
-      toggleBranchPaneCollapsed: () =>
-        set((state) => ({ branchPaneCollapsed: !state.branchPaneCollapsed })),
+      setCommitPaneWidth: (width) =>
+        set({
+          commitPaneWidth: Number.isFinite(width)
+            ? Math.max(MIN_FILE_HISTORY_COMMIT_WIDTH, Math.round(width))
+            : DEFAULT_FILE_HISTORY_COMMIT_WIDTH,
+        }),
       setFollowRenames: (follow) => set({ followRenames: follow }),
       registerFileVersionMeta: (meta) =>
         set((state) => ({
@@ -62,7 +68,7 @@ export const useGitFileHistoryStore = create<GitFileHistoryStore>()(
     {
       name: "krosna:git-file-history:v1",
       partialize: (state) => ({
-        branchPaneCollapsed: state.branchPaneCollapsed,
+        commitPaneWidth: state.commitPaneWidth,
         followRenames: state.followRenames,
       }),
     },

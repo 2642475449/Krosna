@@ -19,7 +19,6 @@ import {
   type FileRevealTarget,
 } from "@/lib/fileNavigation";
 import MarkdownPreview from "@/components/markdown/MarkdownPreview";
-import { replaceMarkdownSourceBlock } from "@/components/markdown/markdownSourceBlocks";
 import { revealExplorerPath } from "@/lib/explorer";
 import { supportsOfficePreview } from "@/lib/officePreview";
 import { getFilePreviewErrorMessage, isFilePreviewSizeLimitError } from "@/lib/filePreviewError";
@@ -42,6 +41,7 @@ export interface FileDocumentViewProps {
 }
 
 const PdfPreview = lazy(() => import("@/components/pdf/PdfPreview"));
+const MarkdownLiveEditor = lazy(() => import("@/components/markdown/MarkdownLiveEditor"));
 const OfficeFilePreview = lazy(() => import("@/components/documents/OfficeFilePreview"));
 
 interface FileBreadcrumbItem {
@@ -204,6 +204,7 @@ function FileDocumentView({
     tabId ? consumePendingFileNavigation(path) : null
   );
   const markdownFile = isMarkdownFile(path);
+  const liveMarkdown = !readOnly && !largeFile;
 
   // 滚动位置记忆
   const previewScrollTopRef = useRef<number>(0);
@@ -535,35 +536,37 @@ function FileDocumentView({
       ) : markdownFile && markdownViewMode === "preview" ? (
         <div
           ref={previewContainerRef}
-          className="app-markdown-preview-shell flex-1 min-h-0 overflow-auto p-5"
+          className={`app-markdown-preview-shell flex-1 min-h-0 ${liveMarkdown ? "" : "overflow-auto p-5"}`}
           style={{ background: getTerminalTheme(activeTheme).cssBackground }}
-          onScroll={handlePreviewScroll}
+          onScroll={liveMarkdown ? undefined : handlePreviewScroll}
         >
-          <MarkdownPreview
-            content={content}
-            emptyText={t("fileTabs.markdownPreviewEmpty")}
-            filePath={path}
-            projectPath={projectPath}
-            className="app-markdown-preview-surface"
-            onEditBlock={readOnly ? undefined : (block, source) => {
-              handleEditorChange(replaceMarkdownSourceBlock(content, block, source));
-            }}
-            editBlockLabel={t("fileTabs.markdownEditBlock")}
-            finishEditingLabel={t("fileTabs.markdownFinishBlockEditing")}
-            cancelEditingLabel={t("fileTabs.markdownCancelBlockEditing")}
-            formattingMenuLabel={t("fileTabs.markdownFormattingMenu")}
-            headingLabel={t("fileTabs.markdownHeading")}
-            boldLabel={t("fileTabs.markdownBold")}
-            italicLabel={t("fileTabs.markdownItalic")}
-            inlineCodeLabel={t("fileTabs.markdownInlineCode")}
-            linkLabel={t("fileTabs.markdownLink")}
-            bulletListLabel={t("fileTabs.markdownBulletList")}
-            orderedListLabel={t("fileTabs.markdownOrderedList")}
-            onOpenExternalLink={(href) => {
-              void handleOpenExternalLink(href);
-            }}
-            onOpenProjectPath={handleOpenProjectMarkdownPath}
-          />
+          {liveMarkdown ? (
+            <Suspense fallback={<Spin />}>
+              <MarkdownLiveEditor
+                key={path}
+                value={content}
+                filePath={path}
+                projectPath={projectPath}
+                activeTheme={activeTheme}
+                initialScrollTop={previewScrollTopRef.current}
+                onScroll={top => { previewScrollTopRef.current = top; }}
+                onChange={handleEditorChange}
+                onSave={() => { void handleSave(); }}
+                onOpenExternalLink={handleOpenExternalLink}
+                onOpenProjectPath={handleOpenProjectMarkdownPath}
+              />
+            </Suspense>
+          ) : (
+            <MarkdownPreview
+              content={content}
+              emptyText={t("fileTabs.markdownPreviewEmpty")}
+              filePath={path}
+              projectPath={projectPath}
+              className="app-markdown-preview-surface"
+              onOpenExternalLink={handleOpenExternalLink}
+              onOpenProjectPath={handleOpenProjectMarkdownPath}
+            />
+          )}
         </div>
       ) : (
         <MonacoTextEditor
@@ -571,13 +574,13 @@ function FileDocumentView({
           statusTabId={tabId}
           filePath={path}
           value={content}
-          readOnly={readOnly}
+          readOnly={readOnly || largeFile}
           revealTarget={revealTarget}
           onChange={handleEditorChange}
           onSave={() => {
             void handleSave();
           }}
-          saveEnabled={isDirty && !readOnly}
+          saveEnabled={isDirty && !readOnly && !largeFile}
           onScroll={(ratio) => {
             editorScrollTopRef.current = ratio;
           }}

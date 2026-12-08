@@ -55,6 +55,9 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
       if (("isComposing" in e && e.isComposing) || useShortcutStore.getState().recordingAction) return;
       const hasPrimaryModifier = e.ctrlKey || e.metaKey;
       const lowerKey = shortcutEventKey(e).toLowerCase();
+      // 正文格式快捷键与侧栏默认绑定重合，保留编辑器对该按键的处理权。
+      if ("key" in e && hasPrimaryModifier && !e.shiftKey && !e.altKey && lowerKey === "b" &&
+          e.target instanceof HTMLElement && e.target.closest(".app-markdown-live-editor .cm-content")) return;
       const repeat = "repeat" in e && e.repeat;
       const isTerminalTarget = isTerminalShortcutTarget(e.target);
 

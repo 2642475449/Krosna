@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { GitFileHistoryCommit, GitGraphCommit } from "@/types";
 import {
+  DEFAULT_FILE_HISTORY_COMMIT_WIDTH,
+  DEFAULT_FILE_HISTORY_HEADER_AUTO_MAX_HEIGHT,
+  MIN_FILE_HISTORY_COMMIT_WIDTH,
+  MIN_FILE_HISTORY_HEADER_HEIGHT,
+  MIN_FILE_HISTORY_INSPECTOR_CONTENT_HEIGHT,
+  MIN_FILE_HISTORY_INSPECTOR_WIDTH,
+  clampFileHistoryCommitWidth,
+  clampFileHistoryHeaderHeight,
   extractFileHistoryAuthors,
   filterFileHistoryCommits,
   formatCompactCommitDate,
@@ -8,6 +16,8 @@ import {
   linearizeFileHistoryCommits,
   normalizeRepoRelativePath,
   orderCommitsForComparison,
+  resolveFileHistoryCommitPaneWidth,
+  resolveFileHistoryHeaderHeight,
 } from "./gitFileHistory";
 
 function createGraphCommit(oid: string, parentOids: string[]): GitGraphCommit {
@@ -156,5 +166,65 @@ describe("file history formatting helpers", () => {
 
     expect(formatCompactCommitDate(sameYearCommit, sameYearNow)).toBe("10-30 17:25");
     expect(formatCompactCommitDate(prevYearCommit, sameYearNow)).toBe("2025-10-30 17:25");
+  });
+});
+
+describe("file history pane width layout", () => {
+  it("clamps commit widths within valid bounds", () => {
+    expect(clampFileHistoryCommitWidth(100, 600)).toBe(MIN_FILE_HISTORY_COMMIT_WIDTH);
+    expect(clampFileHistoryCommitWidth(800, 600)).toBe(600);
+    expect(clampFileHistoryCommitWidth(Number.NaN, 600)).toBe(DEFAULT_FILE_HISTORY_COMMIT_WIDTH);
+  });
+
+  it("reserves minimum inspector width when resolving two-pane widths", () => {
+    const resolved = resolveFileHistoryCommitPaneWidth({
+      containerWidth: 1000,
+      commitPaneWidth: 800,
+    });
+
+    expect(resolved.maxCommitWidth).toBe(1000 - MIN_FILE_HISTORY_INSPECTOR_WIDTH);
+    expect(resolved.commitWidth).toBe(resolved.maxCommitWidth);
+  });
+
+  it("keeps commit pane width when within available range", () => {
+    const resolved = resolveFileHistoryCommitPaneWidth({
+      containerWidth: 1200,
+      commitPaneWidth: 420,
+    });
+
+    expect(resolved.maxCommitWidth).toBe(1200 - MIN_FILE_HISTORY_INSPECTOR_WIDTH);
+    expect(resolved.commitWidth).toBe(420);
+  });
+});
+
+describe("file history commit header height layout", () => {
+  it("clamps commit header height within valid bounds", () => {
+    expect(clampFileHistoryHeaderHeight(10, 400)).toBe(MIN_FILE_HISTORY_HEADER_HEIGHT);
+    expect(clampFileHistoryHeaderHeight(520, 400)).toBe(400);
+    expect(clampFileHistoryHeaderHeight(Number.NaN, 400)).toBe(
+      DEFAULT_FILE_HISTORY_HEADER_AUTO_MAX_HEIGHT,
+    );
+  });
+
+  it("preserves auto-fit mode when headerHeight is null", () => {
+    const resolved = resolveFileHistoryHeaderHeight({
+      containerHeight: 720,
+      headerHeight: null,
+    });
+
+    expect(resolved.height).toBeNull();
+    expect(resolved.maxHeight).toBe(720 - MIN_FILE_HISTORY_INSPECTOR_CONTENT_HEIGHT);
+    expect(resolved.autoMaxHeight).toBe(DEFAULT_FILE_HISTORY_HEADER_AUTO_MAX_HEIGHT);
+  });
+
+  it("clamps dragged header height when inspector shrinks", () => {
+    const resolved = resolveFileHistoryHeaderHeight({
+      containerHeight: 340,
+      headerHeight: 280,
+    });
+
+    expect(resolved.maxHeight).toBe(340 - MIN_FILE_HISTORY_INSPECTOR_CONTENT_HEIGHT);
+    expect(resolved.height).toBe(resolved.maxHeight);
+    expect(resolved.autoMaxHeight).toBe(resolved.maxHeight);
   });
 });

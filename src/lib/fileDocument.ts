@@ -3,8 +3,14 @@ import {
   inspectProjectFile, readProjectFile, readProjectImage, readProjectPdf, writeProjectFile,
 } from "@/lib/api";
 import { stripAnsiEscapeSequences } from "@/lib/textContent";
+import { isMarkdownFile } from "@/lib/fileIcon";
 
 type FileStatus = Awaited<ReturnType<typeof inspectProjectFile>>;
+
+function documentText(file: Awaited<ReturnType<typeof readProjectFile>>) {
+  return isMarkdownFile(file.path) && !file.readOnly && !file.largeFile
+    ? file.content : stripAnsiEscapeSequences(file.content);
+}
 export interface FileDocumentState {
   status: FileStatus | null;
   loading: boolean;
@@ -56,7 +62,7 @@ export function createFileDocument(projectPath: string, path: string, onActivity
         let patch: Partial<FileDocumentState> = { status, conflict: false };
         if (status.kind === "text") {
           const file = await readProjectFile(projectPath, path);
-          const content = stripAnsiEscapeSequences(file.content);
+          const content = documentText(file);
           patch = {
             ...patch,
             status: { ...status, readOnly: file.readOnly, sizeBytes: file.sizeBytes, largeFile: file.largeFile, modifiedAtMs: file.modifiedAtMs ?? status.modifiedAtMs },
@@ -132,7 +138,7 @@ export function createFileDocument(projectPath: string, path: string, onActivity
           // A separate post-write inspect can accidentally adopt an external edit's version.
           const file = await readProjectFile(projectPath, path);
           if (version !== generation) return false;
-          if (stripAnsiEscapeSequences(file.content) !== snapshot.content) {
+            if (documentText(file) !== snapshot.content) {
             store.setState({ conflict: true });
             return false;
           }

@@ -1,0 +1,71 @@
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { EditorView } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
+
+const mono = "ui-monospace, 'Cascadia Mono', Consolas, monospace";
+const border = "1px solid var(--cs-border-card)";
+export const markdownLiveHighlightStyle = syntaxHighlighting(HighlightStyle.define([
+  { tag: tags.keyword, color: "var(--cs-code-keyword)" },
+  { tag: [tags.string, tags.regexp], color: "var(--cs-code-string)" },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--cs-code-number)" },
+  { tag: [tags.typeName, tags.className], color: "var(--cs-code-type)" },
+  { tag: tags.function(tags.variableName), color: "var(--cs-code-function)" },
+  { tag: tags.comment, color: "var(--cs-text-secondary)", fontStyle: "italic" },
+]));
+
+export const markdownLiveEditorTheme = EditorView.theme({
+  "&": { height: "100%", color: "var(--cs-text-primary)", fontSize: "15px" },
+  "&.cm-focused": { outline: "none" },
+  ".cm-scroller": { overflow: "auto", fontFamily: "inherit", lineHeight: "1.65", overscrollBehavior: "contain" },
+  ".cm-content": { width: "100%", maxWidth: "880px", minWidth: "0", boxSizing: "border-box", margin: "0 auto",
+    padding: "22px clamp(14px, 4%, 40px) 18vh", caretColor: "var(--cs-primary)", flex: "1 1 auto" },
+  ".cm-line": { padding: "0 2px", overflowWrap: "anywhere" },
+  ".cm-content ::selection, .cm-content::selection": { backgroundColor: "var(--cs-bg-active)" },
+  ".app-live-task": { marginInlineEnd: "2px" },
+  ".app-live-h1, .app-live-h2, .app-live-h3, .app-live-h4, .app-live-h5, .app-live-h6": {
+    fontWeight: "600", lineHeight: "1.35", paddingTop: ".3em", letterSpacing: "-.015em",
+  },
+  ".app-live-h1": { fontSize: "2rem" },
+  ".app-live-h2": { fontSize: "1.55rem", paddingBottom: ".22em", borderBottom: border },
+  ".app-live-h3": { fontSize: "1.25rem" },
+  ".app-live-h4": { fontSize: "1.1rem" },
+  ".app-live-h5": { fontSize: "1rem" },
+  ".app-live-h6": { fontSize: ".95rem", color: "var(--cs-text-secondary)" },
+  ".app-live-syntax, .app-live-list-number, .app-live-bullet": { color: "var(--cs-text-secondary)", fontFamily: mono },
+  ".app-live-syntax": { lineHeight: "0" },
+  ".app-live-bold": { fontWeight: "650" },
+  ".app-live-italic": { fontStyle: "italic" },
+  ".app-live-strike, .app-live-done": { textDecoration: "line-through", color: "var(--cs-text-secondary)" },
+  ".app-live-link, .app-live-widget a[data-live-href]": { color: "var(--cs-primary)", textDecoration: "underline", textUnderlineOffset: "3px" },
+  ".app-live-link": { cursor: "text" },
+  ".app-live-code, .app-live-table code": { fontFamily: mono, fontSize: ".9em", backgroundColor: "var(--cs-bg-hover)", borderRadius: "4px", padding: ".08em .26em" },
+  ".app-live-code-line": { fontFamily: mono, fontSize: "13px", backgroundColor: "var(--cs-bg-hover)", padding: "0 12px", borderInline: border },
+  ".app-live-code-start": { paddingTop: "5px", borderTop: border, borderRadius: "6px 6px 0 0", color: "var(--cs-text-secondary)" },
+  ".app-live-code-end": { borderBottom: border, borderRadius: "0 0 6px 6px" },
+  ".app-live-quote": { paddingInline: "12px", borderInlineStart: "3px solid var(--cs-primary)", background: "var(--cs-primary-light)" },
+  ".app-live-rule": { display: "inline-block", width: "100%", verticalAlign: "middle", cursor: "text" },
+  ".app-live-rule hr": { border: "none", borderTop: border },
+  ".app-live-task input": { accentColor: "var(--cs-primary)", verticalAlign: "middle", cursor: "pointer", width: "15px", height: "15px" },
+  ".app-live-widget": { position: "relative" },
+  ".app-live-widget button, .cm-panels button.cm-button, .cm-panels .cm-textfield": {
+    background: "var(--cs-bg-card)", color: "var(--cs-text-primary)", border, borderRadius: "4px", padding: "2px 7px", font: "inherit", fontSize: "12px",
+  },
+  ".app-live-widget button:hover, .cm-panels button.cm-button:hover": { background: "var(--cs-bg-active)" },
+  ".app-live-widget :focus-visible, .cm-panels :focus-visible": { outline: "2px solid var(--cs-focus-ring)", outlineOffset: "1px" },
+  ".app-live-fence": { display: "inline-flex", alignItems: "center", justifyContent: "space-between", width: "100%", fontSize: "12px" },
+  ".app-live-table, .app-live-html, .app-live-diagram": { maxWidth: "100%", overflowX: "auto", whiteSpace: "normal", color: "inherit" },
+  ".app-live-table table": { width: "100%", borderCollapse: "collapse", margin: "2px 0" },
+  ".app-live-table th, .app-live-table td": { padding: "6px 10px", border, verticalAlign: "top" },
+  ".app-live-table th": { fontWeight: "600", backgroundColor: "var(--cs-bg-hover)" },
+  ".app-live-align-left": { textAlign: "left" }, ".app-live-align-right": { textAlign: "right" }, ".app-live-align-center": { textAlign: "center" },
+  ".app-live-image": { display: "inline-block", maxWidth: "100%", width: "auto", verticalAlign: "middle" },
+  ".app-live-image img": { display: "inline-block", verticalAlign: "middle", maxHeight: "320px", cursor: "zoom-in" },
+  ".app-live-diagram > img": { margin: "0 auto", maxWidth: "100%" },
+  ".app-live-diagram pre": { whiteSpace: "pre-wrap", fontFamily: mono, fontSize: "13px" },
+  ".app-live-widget .app-live-edit-source": { position: "absolute", top: "2px", right: "2px", opacity: "0", pointerEvents: "none" },
+  ".app-live-widget:hover > .app-live-edit-source, .app-live-widget:focus-within > .app-live-edit-source": { opacity: "1", pointerEvents: "auto" },
+  ".cm-panels": { background: "var(--cs-bg-elevated)", color: "var(--cs-text-primary)", borderBottom: border },
+  ".cm-panel.cm-search": { padding: "6px 32px 6px 10px" },
+  ".cm-searchMatch": { background: "var(--cs-bg-active)", outline: "1px solid var(--cs-border)" },
+  ".cm-searchMatch.cm-searchMatch-selected": { outline: "2px solid var(--cs-primary)" },
+});

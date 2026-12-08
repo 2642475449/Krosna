@@ -27,13 +27,14 @@ beforeEach(() => {
 });
 
 describe("shared file documents", () => {
-  it("sends the exact disk baseline to the backend even when the preview strips ANSI", async () => {
+  it("preserves editable Markdown source bytes and sends the original disk baseline", async () => {
     disk = "\u001b[31moriginal\u001b[0m";
     const document = createFileDocument(project, path);
     await document.load();
-    document.setContent("local edit");
+    expect(document.store.getState().content).toBe(disk);
+    document.setContent(disk + "\r\nlocal edit");
     expect(await document.save()).toBe(true);
-    expect(writeProjectFile).toHaveBeenCalledWith(project, path, "local edit", "utf-8",
+    expect(writeProjectFile).toHaveBeenCalledWith(project, path, "\u001b[31moriginal\u001b[0m\r\nlocal edit", "utf-8",
       { content: "\u001b[31moriginal\u001b[0m", encoding: "utf-8" });
   });
 

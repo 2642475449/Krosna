@@ -21,15 +21,22 @@ import {
   EllipsisOutlined,
   ExportOutlined,
   FileTextOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
   ReloadOutlined,
-  RightOutlined,
   SearchOutlined,
   SwapOutlined,
   UnorderedListOutlined,
 } from "@ant-design/icons";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { MonacoDiffEditor } from "@/components/editors/MonacoDiffEditor";
 import { GitGraphCommitMarkdown } from "@/components/layout/sidebar/GitGraphCommitMarkdown";
@@ -43,12 +50,19 @@ import {
 import { getFileIconByName } from "@/lib/fileIcon";
 import { shouldRenderGitDiffSideBySide } from "@/lib/gitDiffLayout";
 import {
+  DEFAULT_FILE_HISTORY_COMMIT_WIDTH,
+  FILE_HISTORY_RESIZER_STEP,
+  MIN_FILE_HISTORY_COMMIT_WIDTH,
+  MIN_FILE_HISTORY_HEADER_HEIGHT,
+  clampFileHistoryCommitWidth,
+  clampFileHistoryHeaderHeight,
   extractFileHistoryAuthors,
   filterFileHistoryCommits,
   formatCompactCommitDate,
-  getAuthorAvatarText,
   normalizeRepoRelativePath,
   orderCommitsForComparison,
+  resolveFileHistoryCommitPaneWidth,
+  resolveFileHistoryHeaderHeight,
   type FileHistoryDateFilter,
 } from "@/lib/gitFileHistory";
 import * as monaco from "@/lib/monacoRuntime";
@@ -79,7 +93,6 @@ interface GitFileHistoryTabViewProps {
 }
 
 const HISTORY_PAGE_SIZE = 100;
-const AUTO_COLLAPSE_BRANCH_WIDTH = 820;
 
 const STATUS_LETTER_MAP: Record<string, string> = {
   added: "A",
@@ -110,8 +123,8 @@ export default function GitFileHistoryTabView({
   const systemPrefersDark = useAppStore((s) => s.systemPrefersDark);
   const editorFontSize = useAppStore((s) => s.editorFontSize);
 
-  const branchPaneCollapsed = useGitFileHistoryStore((s) => s.branchPaneCollapsed);
-  const toggleBranchPaneCollapsed = useGitFileHistoryStore((s) => s.toggleBranchPaneCollapsed);
+  const commitPaneWidth = useGitFileHistoryStore((s) => s.commitPaneWidth);
+  const setCommitPaneWidth = useGitFileHistoryStore((s) => s.setCommitPaneWidth);
   const followRenames = useGitFileHistoryStore((s) => s.followRenames);
   const setFollowRenames = useGitFileHistoryStore((s) => s.setFollowRenames);
   const registerFileVersionMeta = useGitFileHistoryStore((s) => s.registerFileVersionMeta);
@@ -122,11 +135,15 @@ export default function GitFileHistoryTabView({
   );
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const inspectorRef = useRef<HTMLElement>(null);
+  const commitHeaderRef = useRef<HTMLDivElement>(null);
   const diffContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<InputRef>(null);
 
   const [containerWidth, setContainerWidth] = useState(1200);
+  const [inspectorHeight, setInspectorHeight] = useState(640);
   const [diffContainerWidth, setDiffContainerWidth] = useState(640);
+  const [commitHeaderHeight, setCommitHeaderHeight] = useState<number | null>(null);
   const isDark = useMemo(() => {
     if (themeCategory === "system") return systemPrefersDark;
     return themeCategory === "dark";
@@ -136,8 +153,6 @@ export default function GitFileHistoryTabView({
   // 筛选与分支状态
   const [branches, setBranches] = useState<GitBranchListItem[]>([]);
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null);
-  const [localGroupExpanded, setLocalGroupExpanded] = useState(true);
-  const [remoteGroupExpanded, setRemoteGroupExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedAuthor, setSelectedAuthor] = useState<string | null>(null);
   const [dateRange, setDateRange] = useState<FileHistoryDateFilter>("all");
@@ -153,7 +168,6 @@ export default function GitFileHistoryTabView({
   const [selectedOid, setSelectedOid] = useState<string | null>(null);
   const [compareOid, setCompareOid] = useState<string | null>(null);
   const [inspectorView, setInspectorView] = useState<"diff" | "files">("diff");
-  const [messageExpanded, setMessageExpanded] = useState(false);
 
   // 右侧详情与内联 Diff 状态
   const [commitDetail, setCommitDetail] = useState<GitGraphCommitDetail | null>(null);
@@ -180,6 +194,19 @@ export default function GitFileHistoryTabView({
       const nextWidth = entries[0]?.contentRect.width;
       if (typeof nextWidth === "number" && nextWidth > 0) {
         setContainerWidth(nextWidth);
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const element = inspectorRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const nextHeight = entries[0]?.contentRect.height;
+      if (typeof nextHeight === "number" && nextHeight > 0) {
+        setInspectorHeight(nextHeight);
       }
     });
     observer.observe(element);
@@ -299,11 +326,6 @@ export default function GitFileHistoryTabView({
     }
     return orderCommitsForComparison(selectedCommit, compareCommit, filteredCommits);
   }, [selectedCommit, compareCommit, filteredCommits]);
-
-  // 切换选中提交时默认折叠长提交说明
-  useEffect(() => {
-    setMessageExpanded(false);
-  }, [selectedCommit?.oid]);
 
   // 加载单条提交详情（完整提交正文 + 同提交改动文件）
   const loadCommitDetail = useCallback(
@@ -658,7 +680,180 @@ export default function GitFileHistoryTabView({
     }
   }, [dateRange, t]);
 
-  const showBranchPane = !branchPaneCollapsed && containerWidth >= AUTO_COLLAPSE_BRANCH_WIDTH;
+  const paneWidths = useMemo(
+    () =>
+      resolveFileHistoryCommitPaneWidth({
+        containerWidth,
+        commitPaneWidth,
+      }),
+    [containerWidth, commitPaneWidth],
+  );
+
+  const headerLayout = useMemo(
+    () =>
+      resolveFileHistoryHeaderHeight({
+        containerHeight: inspectorHeight,
+        headerHeight: commitHeaderHeight,
+      }),
+    [inspectorHeight, commitHeaderHeight],
+  );
+
+  // 左右分栏拖动状态（提交列表栏 | 右侧检视栏）
+  const [draggingCommitResizer, setDraggingCommitResizer] = useState(false);
+  const commitResizeDragRef = useRef<{
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+
+  const handleCommitResizerPointerDown = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      commitResizeDragRef.current = {
+        startX: event.clientX,
+        startWidth: paneWidths.commitWidth,
+      };
+      setDraggingCommitResizer(true);
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    [paneWidths.commitWidth],
+  );
+
+  const handleCommitResizerPointerMove = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      const drag = commitResizeDragRef.current;
+      if (!drag) return;
+      event.preventDefault();
+      const deltaX = event.clientX - drag.startX;
+      setCommitPaneWidth(
+        clampFileHistoryCommitWidth(drag.startWidth + deltaX, paneWidths.maxCommitWidth),
+      );
+    },
+    [paneWidths.maxCommitWidth, setCommitPaneWidth],
+  );
+
+  const finishCommitResizerDrag = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (!commitResizeDragRef.current) return;
+    commitResizeDragRef.current = null;
+    setDraggingCommitResizer(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }, []);
+
+  const handleCommitResizerLostCapture = useCallback(() => {
+    commitResizeDragRef.current = null;
+    setDraggingCommitResizer(false);
+  }, []);
+
+  const handleCommitResizerKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "Home") {
+        event.preventDefault();
+        setCommitPaneWidth(DEFAULT_FILE_HISTORY_COMMIT_WIDTH);
+        return;
+      }
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const delta = event.key === "ArrowRight" ? FILE_HISTORY_RESIZER_STEP : -FILE_HISTORY_RESIZER_STEP;
+      setCommitPaneWidth(
+        clampFileHistoryCommitWidth(paneWidths.commitWidth + delta, paneWidths.maxCommitWidth),
+      );
+    },
+    [paneWidths.commitWidth, paneWidths.maxCommitWidth, setCommitPaneWidth],
+  );
+
+  // 右侧提交详情区上下拖动状态（提交详情 | 操作栏与差异区）
+  const [draggingHeaderResizer, setDraggingHeaderResizer] = useState(false);
+  const headerResizeDragRef = useRef<{
+    startY: number;
+    startHeight: number;
+  } | null>(null);
+
+  const handleHeaderResizerPointerDown = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const measuredHeight =
+        commitHeaderRef.current?.getBoundingClientRect().height
+        ?? headerLayout.height
+        ?? headerLayout.autoMaxHeight;
+      headerResizeDragRef.current = {
+        startY: event.clientY,
+        startHeight: Math.round(measuredHeight),
+      };
+      setDraggingHeaderResizer(true);
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    [headerLayout.height, headerLayout.autoMaxHeight],
+  );
+
+  const handleHeaderResizerPointerMove = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      const drag = headerResizeDragRef.current;
+      if (!drag) return;
+      event.preventDefault();
+      const deltaY = event.clientY - drag.startY;
+      setCommitHeaderHeight(
+        clampFileHistoryHeaderHeight(drag.startHeight + deltaY, headerLayout.maxHeight),
+      );
+    },
+    [headerLayout.maxHeight],
+  );
+
+  const finishHeaderResizerDrag = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (!headerResizeDragRef.current) return;
+    headerResizeDragRef.current = null;
+    setDraggingHeaderResizer(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }, []);
+
+  const handleHeaderResizerLostCapture = useCallback(() => {
+    headerResizeDragRef.current = null;
+    setDraggingHeaderResizer(false);
+  }, []);
+
+  const handleHeaderResizerKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "Home") {
+        event.preventDefault();
+        setCommitHeaderHeight(null);
+        return;
+      }
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      event.preventDefault();
+      const delta = event.key === "ArrowDown" ? FILE_HISTORY_RESIZER_STEP : -FILE_HISTORY_RESIZER_STEP;
+      const baseHeight =
+        headerLayout.height
+        ?? commitHeaderRef.current?.getBoundingClientRect().height
+        ?? headerLayout.autoMaxHeight;
+      setCommitHeaderHeight(
+        clampFileHistoryHeaderHeight(baseHeight + delta, headerLayout.maxHeight),
+      );
+    },
+    [headerLayout.height, headerLayout.autoMaxHeight, headerLayout.maxHeight],
+  );
+
+  const bodyPaneStyle = useMemo(
+    () =>
+      ({
+        "--file-history-commit-width": `${paneWidths.commitWidth}px`,
+      }) as CSSProperties,
+    [paneWidths.commitWidth],
+  );
+
+  const inspectorStyle = useMemo(
+    () =>
+      ({
+        "--file-history-header-auto-max": `${headerLayout.autoMaxHeight}px`,
+        ...(headerLayout.height !== null
+          ? { "--file-history-header-height": `${headerLayout.height}px` }
+          : {}),
+      }) as CSSProperties,
+    [headerLayout.autoMaxHeight, headerLayout.height],
+  );
   const monacoTypography = useMemo(
     () => getMonacoTypography(Math.max(13, editorFontSize)),
     [editorFontSize],
@@ -681,16 +876,6 @@ export default function GitFileHistoryTabView({
       {/* 顶栏筛选条 */}
       <div className="app-file-history-toolbar">
         <div className="app-file-history-toolbar-left">
-          <Tooltip title={t("gitFileHistory.toggleBranchTree")}>
-            <Button
-              type="text"
-              size="small"
-              icon={showBranchPane ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-              aria-label={t("gitFileHistory.toggleBranchTree")}
-              onClick={toggleBranchPaneCollapsed}
-            />
-          </Tooltip>
-
           <Input
             ref={searchInputRef}
             size="small"
@@ -759,13 +944,6 @@ export default function GitFileHistoryTabView({
               <DownOutlined className="text-[10px]" />
             </button>
           </Dropdown>
-
-          <Tooltip title={relativePath}>
-            <span className="app-file-history-file-pill">
-              <span>{t("gitFileHistory.fileLabel")}</span>
-              <span className="app-file-history-file-pill-path">{relativePath}</span>
-            </span>
-          </Tooltip>
         </div>
 
         <div className="app-file-history-toolbar-right">
@@ -809,85 +987,13 @@ export default function GitFileHistoryTabView({
         </div>
       </div>
 
-      {/* 三栏主体 */}
-      <div className="app-file-history-body">
-        {/* 左栏：可折叠分支树 */}
-        {showBranchPane ? (
-          <aside className="app-file-history-branches app-thin-scrollbar">
-            <button
-              type="button"
-              className="app-file-history-branch-item"
-              data-selected={!selectedBranch ? "true" : "false"}
-              onClick={() => setSelectedBranch(null)}
-            >
-              <span className="truncate">{t("gitFileHistory.allBranches")}</span>
-            </button>
-
-            <button
-              type="button"
-              className="app-file-history-branch-group"
-              onClick={() => setLocalGroupExpanded((prev) => !prev)}
-            >
-              <span className="inline-flex items-center gap-1">
-                {localGroupExpanded ? <DownOutlined className="text-[9px]" /> : <RightOutlined className="text-[9px]" />}
-                <span>{t("gitFileHistory.localBranches")}</span>
-              </span>
-              <span className="app-file-history-branch-count">{localBranches.length}</span>
-            </button>
-            {localGroupExpanded ? (
-              <div className="flex flex-col gap-0.5 pl-1">
-                {localBranches.map((branch) => (
-                  <button
-                    key={branch.name}
-                    type="button"
-                    className="app-file-history-branch-item"
-                    data-selected={selectedBranch === branch.name ? "true" : "false"}
-                    title={branch.name}
-                    onClick={() => setSelectedBranch(branch.name)}
-                  >
-                    {branch.isCurrent ? (
-                      <CheckOutlined className="text-[11px] text-[var(--cs-primary)] shrink-0" />
-                    ) : (
-                      <BranchesOutlined className="text-[11px] text-[var(--cs-text-tertiary)] shrink-0" />
-                    )}
-                    <span className="truncate">{branch.name}</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            <button
-              type="button"
-              className="app-file-history-branch-group"
-              onClick={() => setRemoteGroupExpanded((prev) => !prev)}
-            >
-              <span className="inline-flex items-center gap-1">
-                {remoteGroupExpanded ? <DownOutlined className="text-[9px]" /> : <RightOutlined className="text-[9px]" />}
-                <span>{t("gitFileHistory.remoteBranches")}</span>
-              </span>
-              <span className="app-file-history-branch-count">{remoteBranches.length}</span>
-            </button>
-            {remoteGroupExpanded ? (
-              <div className="flex flex-col gap-0.5 pl-1">
-                {remoteBranches.map((branch) => (
-                  <button
-                    key={branch.name}
-                    type="button"
-                    className="app-file-history-branch-item"
-                    data-selected={selectedBranch === branch.name ? "true" : "false"}
-                    title={branch.name}
-                    onClick={() => setSelectedBranch(branch.name)}
-                  >
-                    <BranchesOutlined className="text-[11px] text-[var(--cs-text-tertiary)] shrink-0" />
-                    <span className="truncate">{branch.name}</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </aside>
-        ) : null}
-
-        {/* 中栏：提交列表 */}
+      {/* 两栏主体：提交列表 | 检视区 */}
+      <div
+        className="app-file-history-body"
+        data-resizing={draggingCommitResizer ? "true" : "false"}
+        style={bodyPaneStyle}
+      >
+        {/* 左栏：提交列表 */}
         <section className="app-file-history-commits">
           {loadingCommits && commits.length === 0 ? (
             <div className="flex flex-1 items-center justify-center p-6">
@@ -968,10 +1074,9 @@ export default function GitFileHistoryTabView({
                     ) : null}
 
                     <span className="app-file-history-commit-meta">
-                      <span className="app-file-history-avatar" title={commit.authorName}>
-                        {getAuthorAvatarText(commit.authorName)}
+                      <span className="max-w-[72px] truncate" title={commit.authorName}>
+                        {commit.authorName}
                       </span>
-                      <span className="max-w-[72px] truncate">{commit.authorName}</span>
                       <span className="app-file-history-commit-time">
                         {formatCompactCommitDate(commit.timestampMs)}
                       </span>
@@ -995,8 +1100,33 @@ export default function GitFileHistoryTabView({
           )}
         </section>
 
-        {/* 右栏：精简提交头 + 内联 Diff / 同提交文件 */}
-        <section className="app-file-history-inspector">
+        <div
+          className="app-file-history-resizer"
+          data-dragging={draggingCommitResizer ? "true" : "false"}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("gitFileHistory.resizeCommitPane")}
+          aria-valuemin={MIN_FILE_HISTORY_COMMIT_WIDTH}
+          aria-valuemax={paneWidths.maxCommitWidth}
+          aria-valuenow={paneWidths.commitWidth}
+          title={t("gitFileHistory.resizePaneHint")}
+          tabIndex={0}
+          onPointerDown={handleCommitResizerPointerDown}
+          onPointerMove={handleCommitResizerPointerMove}
+          onPointerUp={finishCommitResizerDrag}
+          onPointerCancel={finishCommitResizerDrag}
+          onLostPointerCapture={handleCommitResizerLostCapture}
+          onDoubleClick={() => setCommitPaneWidth(DEFAULT_FILE_HISTORY_COMMIT_WIDTH)}
+          onKeyDown={handleCommitResizerKeyDown}
+        />
+
+        {/* 右栏：可拉伸提交头 + 内联 Diff / 同提交文件 */}
+        <section
+          ref={inspectorRef}
+          className="app-file-history-inspector"
+          data-resizing={draggingHeaderResizer ? "true" : "false"}
+          style={inspectorStyle}
+        >
           {!selectedCommit ? (
             <div className="flex flex-1 items-center justify-center p-6">
               <Empty
@@ -1006,9 +1136,13 @@ export default function GitFileHistoryTabView({
             </div>
           ) : (
             <>
-              {/* 顶部：双提交对比横幅 OR 精简可折叠提交头 */}
+              {/* 顶部：双提交对比横幅 OR 上下可拉伸的提交详情头 */}
               {comparePair ? (
-                <div className="app-file-history-commit-header">
+                <div
+                  className="app-file-history-commit-header"
+                  data-custom-height="false"
+                  data-has-resizer="false"
+                >
                   <div className="app-file-history-commit-title-row">
                     <div className="flex min-w-0 items-center gap-2">
                       <SwapOutlined className="text-[var(--cs-primary)] shrink-0" />
@@ -1042,66 +1176,77 @@ export default function GitFileHistoryTabView({
                   </div>
                 </div>
               ) : (
-                <div className="app-file-history-commit-header">
-                  <div className="app-file-history-commit-title-row">
-                    <h3 className="app-file-history-commit-title">{selectedCommit.summary}</h3>
-                    <Tooltip title={t("gitFileHistory.copyHash")}>
-                      <button
-                        type="button"
-                        className="app-file-history-hash-btn shrink-0"
-                        onClick={() => void handleCopyHash(selectedCommit)}
-                      >
-                        <span>{selectedCommit.shortOid}</span>
-                        <CopyOutlined className="text-[11px]" />
-                      </button>
-                    </Tooltip>
-                  </div>
+                <>
+                  <div
+                    ref={commitHeaderRef}
+                    className="app-file-history-commit-header app-thin-scrollbar"
+                    data-custom-height={headerLayout.height !== null ? "true" : "false"}
+                    data-has-resizer="true"
+                  >
+                    <div className="app-file-history-commit-title-row">
+                      <h3 className="app-file-history-commit-title">{selectedCommit.summary}</h3>
+                      <Tooltip title={t("gitFileHistory.copyHash")}>
+                        <button
+                          type="button"
+                          className="app-file-history-hash-btn shrink-0"
+                          onClick={() => void handleCopyHash(selectedCommit)}
+                        >
+                          <span>{selectedCommit.shortOid}</span>
+                          <CopyOutlined className="text-[11px]" />
+                        </button>
+                      </Tooltip>
+                    </div>
 
-                  <div className="app-file-history-commit-submeta">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="app-file-history-avatar">
-                        {getAuthorAvatarText(selectedCommit.authorName)}
+                    <div className="app-file-history-commit-submeta">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="font-medium text-[var(--cs-text-primary)]">
+                          {selectedCommit.authorName}
+                        </span>
+                        {selectedCommit.authorEmail ? (
+                          <span className="text-[var(--cs-text-tertiary)]">
+                            {selectedCommit.authorEmail}
+                          </span>
+                        ) : null}
                       </span>
-                      <span className="font-medium text-[var(--cs-text-primary)]">
-                        {selectedCommit.authorName}
+
+                      <span className="app-file-history-commit-time">
+                        {formatFullTimestamp(selectedCommit.timestampMs)}
                       </span>
-                      {selectedCommit.authorEmail ? (
-                        <span className="text-[var(--cs-text-tertiary)]">
-                          {selectedCommit.authorEmail}
+
+                      {selectedCommit.oldFilePath ? (
+                        <span className="font-mono text-[11px] text-[var(--cs-primary)]">
+                          {t("gitFileHistory.renamedFrom", { oldPath: selectedCommit.oldFilePath })}
                         </span>
                       ) : null}
-                    </span>
-
-                    <span className="app-file-history-commit-time">
-                      {formatFullTimestamp(selectedCommit.timestampMs)}
-                    </span>
-
-                    {selectedCommit.oldFilePath ? (
-                      <span className="font-mono text-[11px] text-[var(--cs-primary)]">
-                        {t("gitFileHistory.renamedFrom", { oldPath: selectedCommit.oldFilePath })}
-                      </span>
-                    ) : null}
+                    </div>
 
                     {commitDetail?.body ? (
-                      <Button
-                        type="link"
-                        size="small"
-                        className="h-auto px-1 text-xs"
-                        onClick={() => setMessageExpanded((prev) => !prev)}
-                      >
-                        {messageExpanded
-                          ? t("gitFileHistory.collapseMessage")
-                          : t("gitFileHistory.expandMessage")}
-                      </Button>
+                      <div className="app-file-history-message-body">
+                        <GitGraphCommitMarkdown source={commitDetail.body} />
+                      </div>
                     ) : null}
                   </div>
 
-                  {messageExpanded && commitDetail?.body ? (
-                    <div className="app-file-history-message-body app-thin-scrollbar">
-                      <GitGraphCommitMarkdown source={commitDetail.body} />
-                    </div>
-                  ) : null}
-                </div>
+                  <div
+                    className="app-file-history-row-resizer"
+                    data-dragging={draggingHeaderResizer ? "true" : "false"}
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label={t("gitFileHistory.resizeCommitHeader")}
+                    aria-valuemin={MIN_FILE_HISTORY_HEADER_HEIGHT}
+                    aria-valuemax={headerLayout.maxHeight}
+                    aria-valuenow={headerLayout.height ?? headerLayout.autoMaxHeight}
+                    title={t("gitFileHistory.resizeHeaderHint")}
+                    tabIndex={0}
+                    onPointerDown={handleHeaderResizerPointerDown}
+                    onPointerMove={handleHeaderResizerPointerMove}
+                    onPointerUp={finishHeaderResizerDrag}
+                    onPointerCancel={finishHeaderResizerDrag}
+                    onLostPointerCapture={handleHeaderResizerLostCapture}
+                    onDoubleClick={() => setCommitHeaderHeight(null)}
+                    onKeyDown={handleHeaderResizerKeyDown}
+                  />
+                </>
               )}
 
               {/* 操作与视图切换栏 */}
@@ -1181,7 +1326,6 @@ export default function GitFileHistoryTabView({
                       const fileName = file.path.split("/").pop() ?? file.path;
                       const visual = getFileIconByName(fileName);
                       const isCurrentFile = file.path === selectedCommit.filePath;
-                      const statusLetter = STATUS_LETTER_MAP[file.status] ?? "M";
                       return (
                         <button
                           key={`${file.status}:${file.path}`}
@@ -1190,12 +1334,6 @@ export default function GitFileHistoryTabView({
                           data-current={isCurrentFile ? "true" : "false"}
                           onClick={() => void handleOpenChangedFileDiff(file)}
                         >
-                          <span
-                            className="app-file-history-status-badge"
-                            data-status={file.status}
-                          >
-                            {statusLetter}
-                          </span>
                           <span className="inline-flex text-xs shrink-0">{visual.icon}</span>
                           <span className="font-mono text-xs truncate flex-1">{file.path}</span>
                           {isCurrentFile ? (
@@ -1230,7 +1368,7 @@ export default function GitFileHistoryTabView({
                     </div>
                   ) : !diffContent ? null : diffContent.contentKind === "image" ? (
                     <div className="grid flex-1 grid-cols-2 gap-4 overflow-auto p-4">
-                      <div className="flex flex-col items-center gap-2 rounded-lg border border-[var(--cs-border-subtle)] bg-[var(--cs-bg-card)] p-3">
+                      <div className="flex flex-col items-center gap-2 rounded-lg border border-[var(--cs-border-card)] bg-[var(--cs-bg-card)] p-3">
                         <span className="font-mono text-xs text-[var(--cs-text-secondary)]">
                           {diffContent.originalLabel}
                         </span>
@@ -1240,7 +1378,7 @@ export default function GitFileHistoryTabView({
                           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />
                         )}
                       </div>
-                      <div className="flex flex-col items-center gap-2 rounded-lg border border-[var(--cs-border-subtle)] bg-[var(--cs-bg-card)] p-3">
+                      <div className="flex flex-col items-center gap-2 rounded-lg border border-[var(--cs-border-card)] bg-[var(--cs-bg-card)] p-3">
                         <span className="font-mono text-xs text-[var(--cs-text-secondary)]">
                           {diffContent.modifiedLabel}
                         </span>
@@ -1294,22 +1432,6 @@ export default function GitFileHistoryTabView({
                   )}
                 </div>
               )}
-
-              {/* 底部克制快捷键提示条 */}
-              <div className="app-file-history-footer">
-                <span>
-                  <kbd className="app-file-history-kbd">Tab</kbd>
-                  {t("gitFileHistory.shortcutFiles")}
-                </span>
-                <span>
-                  <kbd className="app-file-history-kbd">{t("gitFileHistory.shortcutDoubleClick")}</kbd>
-                  {t("gitFileHistory.shortcutOpenDiff")}
-                </span>
-                <span>
-                  <kbd className="app-file-history-kbd">{t("gitFileHistory.shortcutCtrlClick")}</kbd>
-                  {t("gitFileHistory.shortcutCompare")}
-                </span>
-              </div>
             </>
           )}
         </section>
