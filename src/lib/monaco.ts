@@ -106,6 +106,70 @@ export function getMonacoThemeName(isDark: boolean): string {
   return name;
 }
 
+const MONACO_PRIMARY_FONT_SPEC = '400 14px "Geist Mono"';
+const syncedFontSets = new WeakSet<object>();
+
+/**
+ * 监听自定义等宽字体（Geist Mono）加载完成并通知 Monaco 重新测量字宽。
+ * 若 Monaco 在 webfont 尚未就绪时先缓存了回退字体的字宽，纯 ASCII 行的选区与光标会相对文本偏窄。
+ */
+export function observeMonacoFonts(): monaco.IDisposable {
+  if (typeof document === "undefined" || !("fonts" in document) || !document.fonts) {
+    return { dispose() {} };
+  }
+  const fonts = document.fonts;
+  let disposed = false;
+
+  const remeasure = () => {
+    if (disposed) return;
+    if (typeof monaco.editor.remeasureFonts === "function") {
+      monaco.editor.remeasureFonts();
+    }
+  };
+
+  const isPrimaryFontLoaded = () =>
+    typeof fonts.check !== "function" || fonts.check(MONACO_PRIMARY_FONT_SPEC);
+
+  const syncOnceLoaded = () => {
+    if (disposed || syncedFontSets.has(fonts) || !isPrimaryFontLoaded()) return;
+    syncedFontSets.add(fonts);
+    remeasure();
+  };
+
+  const handleLoadingDone = () => {
+    if (disposed) return;
+    if (isPrimaryFontLoaded()) syncedFontSets.add(fonts);
+    remeasure();
+  };
+
+  const hasAddListener = typeof fonts.addEventListener === "function";
+  if (hasAddListener) {
+    fonts.addEventListener("loadingdone", handleLoadingDone);
+  }
+
+  if (!syncedFontSets.has(fonts)) {
+    if (isPrimaryFontLoaded()) {
+      syncOnceLoaded();
+    } else {
+      if (typeof fonts.load === "function") {
+        void fonts.load(MONACO_PRIMARY_FONT_SPEC).then(syncOnceLoaded).catch(() => {});
+      }
+      if (fonts.ready && typeof fonts.ready.then === "function") {
+        void fonts.ready.then(syncOnceLoaded).catch(() => {});
+      }
+    }
+  }
+
+  return {
+    dispose() {
+      disposed = true;
+      if (hasAddListener && typeof fonts.removeEventListener === "function") {
+        fonts.removeEventListener("loadingdone", handleLoadingDone);
+      }
+    },
+  };
+}
+
 /** 等应用实际更新 CSS 主题后再同步 Monaco，涵盖同为亮色/深色的主题切换。 */
 export function observeMonacoTheme(isDark: boolean): monaco.IDisposable {
   if (typeof document === "undefined") return { dispose() {} };
@@ -113,7 +177,13 @@ export function observeMonacoTheme(isDark: boolean): monaco.IDisposable {
   const observer = new MutationObserver(refresh);
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   refresh();
-  return { dispose: () => observer.disconnect() };
+  const fontSubscription = observeMonacoFonts();
+  return {
+    dispose: () => {
+      observer.disconnect();
+      fontSubscription.dispose();
+    },
+  };
 }
 
 /**

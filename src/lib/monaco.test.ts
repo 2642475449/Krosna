@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as monaco from "./monacoRuntime";
 import themeCss from "../styles/themes.css?raw";
 vi.mock("./monacoRuntime", () => ({
-  editor: { defineTheme: vi.fn(), setTheme: vi.fn() },
+  editor: { defineTheme: vi.fn(), setTheme: vi.fn(), remeasureFonts: vi.fn() },
   languages: { onLanguage: vi.fn(), setMonarchTokensProvider: vi.fn() },
 }));
 
-import { getMonacoThemeName, getMonacoTypography, observeMonacoTheme } from "./monaco";
+import { getMonacoThemeName, getMonacoTypography, observeMonacoFonts, observeMonacoTheme } from "./monaco";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -92,4 +92,62 @@ it("refreshes Monaco after the CSS theme changes within the same color category"
   expect(observe).toHaveBeenCalledWith(expect.any(Object), { attributes: true, attributeFilter: ["data-theme"] });
   subscription.dispose();
   expect(disconnect).toHaveBeenCalledOnce();
+});
+
+describe("observeMonacoFonts", () => {
+  it("remeasures Monaco fonts once Geist Mono finishes loading asynchronously", async () => {
+    let loaded = false;
+    let resolveLoad = () => {};
+    const loadPromise = new Promise<void>((resolve) => { resolveLoad = resolve; });
+    const listeners = new Map<string, () => void>();
+    const fonts = {
+      check: vi.fn(() => loaded),
+      load: vi.fn(() => loadPromise),
+      ready: Promise.resolve(),
+      addEventListener: vi.fn((event: string, fn: () => void) => listeners.set(event, fn)),
+      removeEventListener: vi.fn((event: string) => listeners.delete(event)),
+    };
+    vi.stubGlobal("document", { fonts });
+
+    const subscription = observeMonacoFonts();
+    await Promise.resolve();
+    expect(monaco.editor.remeasureFonts).not.toHaveBeenCalled();
+
+    loaded = true;
+    resolveLoad();
+    await loadPromise;
+    await Promise.resolve();
+    expect(monaco.editor.remeasureFonts).toHaveBeenCalledTimes(1);
+
+    // Subsequent observers on the same FontFaceSet should not spuriously remeasure.
+    const second = observeMonacoFonts();
+    expect(monaco.editor.remeasureFonts).toHaveBeenCalledTimes(1);
+
+    // Explicit loadingdone events still trigger remeasurement for newly loaded faces.
+    listeners.get("loadingdone")?.();
+    expect(monaco.editor.remeasureFonts).toHaveBeenCalledTimes(2);
+
+    subscription.dispose();
+    second.dispose();
+    expect(fonts.removeEventListener).toHaveBeenCalled();
+  });
+
+  it("remeasures once immediately when Geist Mono loaded before observer attached", () => {
+    const fonts = {
+      check: vi.fn(() => true),
+      load: vi.fn(),
+      ready: Promise.resolve(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal("document", { fonts });
+
+    const first = observeMonacoFonts();
+    expect(monaco.editor.remeasureFonts).toHaveBeenCalledTimes(1);
+    const second = observeMonacoFonts();
+    expect(monaco.editor.remeasureFonts).toHaveBeenCalledTimes(1);
+
+    first.dispose();
+    second.dispose();
+  });
 });
