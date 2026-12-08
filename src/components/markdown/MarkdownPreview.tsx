@@ -947,6 +947,17 @@ export interface MarkdownPreviewProps {
   showFootnoteDefinitions?: boolean;
 }
 
+function splitMarkdownFrontmatter(raw: string): { frontmatter: string | null; body: string } {
+  const match = raw.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) {
+    return { frontmatter: null, body: raw };
+  }
+  return {
+    frontmatter: match[1],
+    body: raw.slice(match[0].length),
+  };
+}
+
 function MarkdownPreviewRenderer({
   content,
   emptyText,
@@ -961,8 +972,9 @@ function MarkdownPreviewRenderer({
   showFootnoteDefinitions = false,
 }: MarkdownPreviewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const { lines, footnotes } = useMemo(() => {
-    const normalizedLines = content.replace(/\r\n/g, "\n").split("\n");
+  const { frontmatter, lines, footnotes } = useMemo(() => {
+    const { frontmatter: parsedFrontmatter, body } = splitMarkdownFrontmatter(content);
+    const normalizedLines = body.replace(/\r\n/g, "\n").split("\n");
     const remainingLines: string[] = [];
     const parsedFootnotes = new Map<string, string>();
     for (let index = 0; index < normalizedLines.length; index += 1) {
@@ -985,7 +997,7 @@ function MarkdownPreviewRenderer({
       }
       parsedFootnotes.set(id, chunks.join(" "));
     }
-    return { lines: remainingLines, footnotes: parsedFootnotes };
+    return { frontmatter: parsedFrontmatter, lines: remainingLines, footnotes: parsedFootnotes };
   }, [content]);
   const tableOfContentsEntries = useMemo(() => getTableOfContentsEntries(lines), [lines]);
 
@@ -1498,7 +1510,7 @@ function MarkdownPreviewRenderer({
     onOpenExternalLink?.(rawHref);
   };
 
-  if (blocks.length === 0) {
+  if (blocks.length === 0 && !frontmatter) {
     return (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -1522,6 +1534,16 @@ function MarkdownPreviewRenderer({
       className={previewClassName}
       onClickCapture={handleClickCapture}
     >
+      {frontmatter !== null ? (
+        <div className="mb-4 overflow-hidden rounded-[var(--cs-radius-panel,10px)] border border-[var(--cs-border-card)] bg-[var(--cs-bg-hover)]/40">
+          <div className="border-b border-[var(--cs-border-card)] px-3 py-1.5 font-mono text-xs text-[var(--cs-text-secondary)]">
+            YAML
+          </div>
+          <pre className="m-0 overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed text-[var(--cs-text-primary)]">
+            <code>{frontmatter}</code>
+          </pre>
+        </div>
+      ) : null}
       {blocks}
     </article>
   );
@@ -1724,8 +1746,9 @@ function EditableMarkdownBlock({
 
 function EditableMarkdownPreview(props: MarkdownPreviewProps) {
   const { content, onEditBlock } = props;
-  const blocks = useMemo(() => getMarkdownSourceBlocks(content), [content]);
-  const footnoteIndices = useMemo(() => getFootnoteIndices(content), [content]);
+  const { frontmatter, body } = useMemo(() => splitMarkdownFrontmatter(content), [content]);
+  const blocks = useMemo(() => getMarkdownSourceBlocks(body), [body]);
+  const footnoteIndices = useMemo(() => getFootnoteIndices(body), [body]);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
 
@@ -1737,12 +1760,22 @@ function EditableMarkdownPreview(props: MarkdownPreviewProps) {
     setDraft("");
   }, [activeBlockId, blocks]);
 
-  if (blocks.length === 0) {
+  if (blocks.length === 0 && !frontmatter) {
     return <MarkdownPreviewRenderer {...props} onEditBlock={undefined} />;
   }
 
   return (
     <article className={`app-markdown-preview app-markdown-editable-preview ${props.className ?? ""}`}>
+      {frontmatter !== null ? (
+        <div className="mb-4 overflow-hidden rounded-[var(--cs-radius-panel,10px)] border border-[var(--cs-border-card)] bg-[var(--cs-bg-hover)]/40">
+          <div className="border-b border-[var(--cs-border-card)] px-3 py-1.5 font-mono text-xs text-[var(--cs-text-secondary)]">
+            YAML
+          </div>
+          <pre className="m-0 overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed text-[var(--cs-text-primary)]">
+            <code>{frontmatter}</code>
+          </pre>
+        </div>
+      ) : null}
       {blocks.map((block) => (
         <EditableMarkdownBlock
           key={block.id}

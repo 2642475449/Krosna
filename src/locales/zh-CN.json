@@ -1429,6 +1429,7 @@
     "saveSuccess": "文件已保存",
     "saveFailed": "保存文件失败",
     "openFailed": "打开文件失败",
+    "openInBrowser": "在浏览器中打开",
     "readOnly": "只读",
     "autoSave": "自动保存",
     "largeFile": "大文件",

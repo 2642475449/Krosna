@@ -6,7 +6,7 @@
   --cs-overlay-footer-bg: var(--cs-bg-app);
   --cs-overlay-radius-dialog: 14px;
   --cs-overlay-radius-popup: 10px;
-  --cs-overlay-shadow: 0 12px 32px var(--cs-shadow-overlay);
+  --cs-overlay-shadow: none;
 }
 
 [data-theme="dark-starry"],

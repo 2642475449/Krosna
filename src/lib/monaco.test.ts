@@ -68,7 +68,7 @@ it.each(["light-glass", "light-warm", "dark-starry", "dark-mocha"])("uses %s col
   const definition = vi.mocked(monaco.editor.defineTheme).mock.calls[0][1];
   expect(definition.rules).toContainEqual(expect.objectContaining({ token: "comment", fontStyle: "" }));
   expect(definition.colors["editor.background"]).toMatch(/^#[\da-f]{6}$/i);
-  expect(definition.colors["editorIndentGuide.background1"]).toMatch(/^#[\da-f]{6}80$/i);
+  expect(definition.colors["editorIndentGuide.background1"]).toMatch(/^#[\da-f]{6}CC$/i);
   expect(definition.colors["editor.selectionHighlightBackground"]).toMatch(/^#[\da-f]{6}18$/i);
 });
 

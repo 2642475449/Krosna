@@ -2074,7 +2074,7 @@ function SidebarProjectPanel({
           data-inline-create="true"
           data-kind={inlineCreate.kind}
           data-folder-tone={visual.tone}
-          style={{ paddingLeft: 8 + depth * 16 }}
+          style={{ paddingLeft: 4 + depth * 16 }}
           onClick={(event) => event.stopPropagation()}
         >
           {isDirectory ? (
@@ -2102,8 +2102,7 @@ function SidebarProjectPanel({
               if (
                 !inlineCreate.value.trim() &&
                 related &&
-                (related === treeContainerRef.current ||
-                  !!related.closest('.app-file-tree-row, [role="menu"], [role="menuitem"]'))
+                !!related.closest('[role="menu"], [role="menuitem"]')
               ) {
                 window.requestAnimationFrame(() => {
                   inlineCreateInputRef.current?.focus();
@@ -2334,7 +2333,7 @@ function SidebarProjectPanel({
                 data-git-tone={gitBadge?.tone}
                 data-path={entry.path}
                 data-drag-over={isDirectory && dragOverPath === entry.path ? "true" : "false"}
-                style={{ paddingLeft: 8 + depth * 16 }}
+                style={{ paddingLeft: 4 + depth * 16 }}
                 onClick={(event) => event.stopPropagation()}
               >
                 {isDirectory ? (
@@ -2387,7 +2386,7 @@ function SidebarProjectPanel({
                 }
                 data-path={entry.path}
                 data-drag-over={isDirectory && dragOverPath === entry.path ? "true" : "false"}
-                style={{ paddingLeft: 8 + depth * 16 }}
+                style={{ paddingLeft: 4 + depth * 16 }}
                 onMouseDown={(event) => {
                   event.preventDefault();
                   treeContainerRef.current?.focus({ preventScroll: true });
@@ -2656,7 +2655,7 @@ function SidebarProjectPanel({
         </div>
       </div>
 
-      <div className="flex flex-1 min-h-0 flex-col px-1 py-2">
+      <div className="flex flex-1 min-h-0 flex-col py-2">
         <Dropdown
           autoFocus
           open={contextMenuPath !== null}

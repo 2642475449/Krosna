@@ -5,6 +5,7 @@ import type { MenuProps } from "antd";
 import {
   CloseOutlined,
   ExportOutlined,
+  GlobalOutlined,
   LoadingOutlined,
   SettingOutlined,
   PlusOutlined,
@@ -1188,6 +1189,25 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
       ) : activePdfToolbar ? (
         <div className="ml-auto flex min-h-[36px] shrink-0 items-center pr-2">
           <PdfToolbarControls {...activePdfToolbar} compact />
+        </div>
+      ) : activeTab?.kind === "file" && /\.(html?|xhtml)$/i.test(activeTab.resourceId) ? (
+        <div
+          className="ml-auto shrink-0 flex items-center pr-2"
+          style={{ minHeight: 36 }}
+        >
+          <Tooltip title={t("fileTabs.openInBrowser")}>
+            <Button
+              type="text"
+              size="small"
+              icon={<GlobalOutlined />}
+              aria-label={t("fileTabs.openInBrowser")}
+              onClick={() => {
+                void openInAssociatedApplication(activeTab.resourceId).catch((error) => {
+                  message.error(error instanceof Error ? error.message : t("fileTabs.openFailed"));
+                });
+              }}
+            />
+          </Tooltip>
         </div>
       ) : null}
       <Modal

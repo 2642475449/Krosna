@@ -1429,6 +1429,7 @@
     "saveSuccess": "ファイルを保存しました",
     "saveFailed": "ファイルを保存できませんでした",
     "openFailed": "ファイルを開けませんでした",
+    "openInBrowser": "ブラウザーで開く",
     "readOnly": "読み取り専用",
     "autoSave": "自動保存",
     "largeFile": "大きなファイル",

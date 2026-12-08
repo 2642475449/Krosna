@@ -260,7 +260,7 @@ function MonacoTextEditor({
           readOnly,
           wordWrap: "off",
           smoothScrolling: true,
-          scrollBeyondLastLine: false,
+          scrollBeyondLastLine: true,
           ...MONACO_SCROLLBAR_OPTIONS,
           renderWhitespace: "selection",
           lineNumbers: "on",

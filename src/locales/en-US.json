@@ -1429,6 +1429,7 @@
     "saveSuccess": "File saved",
     "saveFailed": "Failed to save file",
     "openFailed": "Failed to open file",
+    "openInBrowser": "Open in browser",
     "readOnly": "Read only",
     "autoSave": "Auto save",
     "largeFile": "Large file",
