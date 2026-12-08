@@ -48,7 +48,9 @@ export type { RemoteNotificationProvider } from "@/lib/remoteNotifications";
 
 export interface QuickCommandUsageState {
   usageByProject: QuickCommandUsage;
+  selectedByProject: Record<string, string>;
   setProjectUsage: (projectPath: string, usage: Record<string, number>) => void;
+  setSelectedCommand: (projectPath: string, commandId: string) => void;
   setCommandUsed: (projectPath: string, commandId: string) => Promise<void>;
 }
 

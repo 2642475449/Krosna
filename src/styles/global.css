@@ -3321,20 +3321,18 @@ html, body, #root {
   background: color-mix(in srgb, var(--cs-bg-card) 74%, var(--cs-primary) 26%);
 }
 
-/* Compact quick-command control used beside the native window buttons. */
+/* Compact quick-command control used beside the native window buttons (Quiet Ghost). */
 .quick-command-trigger,
 .quick-command-trigger-group {
   height: 28px;
-  border: 1px solid color-mix(in srgb, var(--cs-border-secondary) 88%, transparent);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--cs-bg-hover) 58%, transparent);
+  border: 0;
+  border-radius: var(--cs-radius-control);
+  background: transparent;
   color: var(--cs-text-secondary);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, white 10%, transparent);
+  box-shadow: none;
   transition:
     color 150ms ease,
-    background-color 150ms ease,
-    border-color 150ms ease,
-    box-shadow 150ms ease;
+    background-color 150ms ease;
 }
 
 .quick-command-trigger-single,
@@ -3347,48 +3345,89 @@ html, body, #root {
 
 .quick-command-trigger-single {
   gap: 6px;
-  padding: 0 10px;
+  padding: 0 9px;
   font-size: 12px;
   line-height: 1;
+  cursor: pointer;
 }
 
-.quick-command-trigger:hover,
-.quick-command-trigger-group:hover {
+.quick-command-trigger-single:hover {
   color: var(--cs-text-primary);
-  background: color-mix(in srgb, var(--cs-bg-hover) 88%, transparent);
-  border-color: color-mix(in srgb, var(--cs-primary) 24%, var(--cs-border-secondary));
+  background: var(--cs-bg-hover);
 }
 
 .quick-command-trigger-group {
-  overflow: hidden;
+  gap: 2px;
 }
 
 .quick-command-trigger-part {
-  height: 100%;
   border: 0;
+  border-radius: var(--cs-radius-control);
   background: transparent;
   color: inherit;
   font-size: 12px;
   line-height: 1;
-  transition: background-color 150ms ease, color 150ms ease;
+  cursor: pointer;
+  transition:
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 120ms ease;
 }
 
-.quick-command-trigger-part:hover,
-.quick-command-trigger-menu[data-open="true"] {
-  background: color-mix(in srgb, var(--cs-bg-active) 78%, transparent);
+.quick-command-trigger-part:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.quick-command-trigger-select {
+  height: 28px;
+  max-width: 196px;
+  gap: 5px;
+  padding: 0 7px 0 8px;
+}
+
+.quick-command-trigger-select:hover,
+.quick-command-trigger-select[data-open="true"] {
+  background: var(--cs-bg-hover);
   color: var(--cs-text-primary);
 }
 
-.quick-command-trigger-main {
-  max-width: 176px;
-  gap: 6px;
-  padding: 0 9px 0 10px;
+.quick-command-trigger-chevron {
+  font-size: 9px;
+  color: var(--cs-text-tertiary);
+  flex-shrink: 0;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease;
 }
 
-.quick-command-trigger-menu {
-  width: 27px;
-  flex: 0 0 27px;
-  border-left: 1px solid color-mix(in srgb, var(--cs-border-secondary) 80%, transparent);
+.quick-command-trigger-select:hover .quick-command-trigger-chevron,
+.quick-command-trigger-select[data-open="true"] .quick-command-trigger-chevron {
+  color: var(--cs-text-secondary);
+}
+
+.quick-command-trigger-select[data-open="true"] .quick-command-trigger-chevron {
+  transform: rotate(180deg);
+}
+
+.quick-command-trigger-run {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  color: var(--cs-success);
+}
+
+.quick-command-trigger-run:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cs-success) 15%, transparent);
+  color: var(--cs-success);
+}
+
+.quick-command-trigger-run:active:not(:disabled) {
+  background: color-mix(in srgb, var(--cs-success) 24%, transparent);
+  color: var(--cs-success);
+}
+
+.quick-command-trigger-play-icon {
+  display: block;
+  transform: translateX(0.5px);
 }
 
 .quick-command-trigger:focus-visible,
@@ -3396,12 +3435,51 @@ html, body, #root {
   position: relative;
   z-index: 1;
   outline: none;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--cs-primary) 34%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--cs-primary) 42%, transparent);
 }
 
 .quick-command-trigger:active,
-.quick-command-trigger-part:active {
+.quick-command-trigger-part:active:not(:disabled) {
   transform: translateY(0.5px);
+}
+
+/* Popover menu for quick command selector */
+.quick-command-menu {
+  width: 292px;
+  max-height: 360px;
+}
+
+.quick-command-menu-list {
+  max-height: 260px;
+}
+
+.quick-command-menu-item {
+  min-height: 34px;
+  background: transparent;
+}
+
+.quick-command-menu-item[data-highlighted="true"] {
+  background: var(--cs-bg-hover);
+}
+
+.quick-command-menu-item[data-active="true"] {
+  background: color-mix(in srgb, var(--cs-bg-active) 55%, transparent);
+}
+
+.quick-command-menu-item[data-active="true"][data-highlighted="true"] {
+  background: var(--cs-bg-active);
+}
+
+.quick-command-menu-actions {
+  opacity: 0;
+}
+
+.quick-command-menu-item[data-highlighted="true"] .quick-command-menu-actions {
+  opacity: 1;
+}
+
+.quick-command-menu-footer {
+  border-top: 1px solid var(--cs-border-secondary);
 }
 
 /* State feedback uses Ant Design icons; brand logos never animate. */

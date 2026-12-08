@@ -3487,7 +3487,9 @@
     "browseScript": "Browse script file...",
     "selectScriptTitle": "Select Project Script File",
     "scriptFiles": "Script Files (*.bat, *.cmd, *.ps1, *.sh, *.py, *.js)",
-    "allFiles": "All Files"
+    "allFiles": "All Files",
+    "selectCommand": "Select quick command",
+    "runCommand": "Run {{label}}"
   },
   "auxiliaryDock": {
     "toggle": "Toggle auxiliary workspace",

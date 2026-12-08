@@ -3487,7 +3487,9 @@
     "browseScript": "选择脚本文件...",
     "selectScriptTitle": "选择项目脚本文件",
     "scriptFiles": "脚本文件 (*.bat, *.cmd, *.ps1, *.sh, *.py, *.js)",
-    "allFiles": "所有文件"
+    "allFiles": "所有文件",
+    "selectCommand": "选择快捷命令",
+    "runCommand": "启动 {{label}}"
   },
   "auxiliaryDock": {
     "toggle": "切换右侧辅助工作区",

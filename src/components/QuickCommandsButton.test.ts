@@ -38,32 +38,60 @@ beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
   useAppStore.getState().setCurrentProject({ path, name: "Project" });
   useAppStore.getState().setTerminalQuickCommands([preview, build]);
-  useQuickCommandUsageStore.setState({ usageByProject: {} });
+  useQuickCommandUsageStore.setState({ usageByProject: {}, selectedByProject: {} });
 });
 
-it("shows the last used command as both the main action and the first menu item", () => {
+it("renders a two-segment control with a left dropdown selector and a right triangle launch button", () => {
+  const markup = renderToStaticMarkup(createElement(QuickCommandsButton));
+  const selectIndex = markup.indexOf("quick-command-trigger-select");
+  const runIndex = markup.indexOf("quick-command-trigger-run");
+  expect(selectIndex).toBeGreaterThan(-1);
+  expect(runIndex).toBeGreaterThan(selectIndex);
+  expect(markup).toContain("quick-command-trigger-chevron");
+  expect(markup).toContain("quick-command-trigger-play-icon");
+  expect(markup).toContain('aria-haspopup="listbox"');
+});
+
+it("shows the last used command as both the default selected command and the first menu item", () => {
   useQuickCommandUsageStore.getState().setProjectUsage(path, { preview: 100, build: 200 });
   const markup = renderToStaticMarkup(createElement(QuickCommandsButton));
-  const [main, ...items] = markup.split("data-qc-item=");
-  expect(main).toContain(build.label);
-  expect(main).not.toContain(preview.label);
+  const [trigger, ...items] = markup.split("data-qc-item=");
+  expect(trigger).toContain(build.label);
+  expect(trigger).not.toContain(preview.label);
   expect(items[0]).toContain(build.label);
+  expect(items[0]).toContain('data-active="true"');
   expect(items[1]).toContain(preview.label);
+  expect(items[1]).toContain('data-active="false"');
 });
 
-it("falls back to the first available command after the most recent one is deleted", () => {
+it("uses the explicitly selected command per project without altering menu recency order", () => {
   useQuickCommandUsageStore.getState().setProjectUsage(path, { preview: 100, build: 200 });
+  useQuickCommandUsageStore.getState().setSelectedCommand(path, preview.id);
+  const markup = renderToStaticMarkup(createElement(QuickCommandsButton));
+  const [trigger, ...items] = markup.split("data-qc-item=");
+  expect(trigger).toContain(preview.label);
+  expect(trigger).not.toContain(build.label);
+  expect(items[0]).toContain(build.label);
+  expect(items[0]).toContain('data-active="false"');
+  expect(items[1]).toContain(preview.label);
+  expect(items[1]).toContain('data-active="true"');
+});
+
+it("falls back to the first available command after the selected or most recent one is deleted", () => {
+  useQuickCommandUsageStore.getState().setProjectUsage(path, { preview: 100, build: 200 });
+  useQuickCommandUsageStore.getState().setSelectedCommand(path, build.id);
   useAppStore.getState().setTerminalQuickCommands([preview]);
   const markup = renderToStaticMarkup(createElement(QuickCommandsButton));
   expect(markup).toContain(preview.label);
   expect(markup).not.toContain(build.label);
 });
 
-it("uses each project's own history and preserves configuration order without history", () => {
+it("uses each project's own history and selection and preserves configuration order without history", () => {
   useQuickCommandUsageStore.getState().setProjectUsage("E:/other", { build: 300 });
+  useQuickCommandUsageStore.getState().setSelectedCommand("E:/other", build.id);
   const markup = renderToStaticMarkup(createElement(QuickCommandsButton));
-  const [main, ...items] = markup.split("data-qc-item=");
-  expect(main).toContain(preview.label);
-  expect(main).not.toContain(build.label);
+  const [trigger, ...items] = markup.split("data-qc-item=");
+  expect(trigger).toContain(preview.label);
+  expect(trigger).not.toContain(build.label);
   expect(items[0]).toContain(preview.label);
 });

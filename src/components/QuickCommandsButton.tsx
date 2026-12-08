@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Popover, Tooltip, Input, message, Modal, type InputRef } from "antd";
 import {
   PlusOutlined,
-  PlayCircleOutlined,
+  CheckOutlined,
   DownOutlined,
   EditOutlined,
   DeleteOutlined,
@@ -33,11 +33,31 @@ import {
 import { QuickCommandDialog } from "./QuickCommandDialog";
 import { AgentIcon } from "@/components/AgentIcon";
 
+function PlayTriangleIcon() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 10 10"
+      fill="none"
+      aria-hidden="true"
+      className="quick-command-trigger-play-icon"
+    >
+      <path
+        d="M2.2 1.65C2.2 1.13 2.77 0.82 3.21 1.09L8.75 4.44C9.17 4.7 9.17 5.3 8.75 5.56L3.21 8.91C2.77 9.18 2.2 8.87 2.2 8.35V1.65Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
 export function QuickCommandsButton() {
   const { t } = useTranslation();
   const currentProject = useAppStore((s) => s.currentProject);
   const terminalQuickCommands = useAppStore((s) => s.terminalQuickCommands);
   const usageByProject = useQuickCommandUsageStore((s) => s.usageByProject);
+  const selectedByProject = useQuickCommandUsageStore((s) => s.selectedByProject);
+  const setSelectedCommand = useQuickCommandUsageStore((s) => s.setSelectedCommand);
   const saving = useProjectQuickCommandsStore((s) => s.saving);
   const addSession = useAppStore((s) => s.addSession);
   const openTab = useAppStore((s) => s.openTab);
@@ -46,6 +66,7 @@ export function QuickCommandsButton() {
   const defaultTerminalShell = useAppStore((s) => s.defaultTerminalShell);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [selectTooltipOpen, setSelectTooltipOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -83,8 +104,27 @@ export function QuickCommandsButton() {
     return searchQuickCommands(searchQuery, allVisible);
   }, [searchQuery, allVisible]);
 
-  // 主按钮与空搜索列表使用同一个最近使用顺序。
-  const preferredCommand = allVisible[0] ?? null;
+  // 当前选中命令：优先采用用户显式选择的命令，否则回退到最近使用顺序的首项。
+  const selectedCommandId = repositoryId ? selectedByProject[repositoryId] ?? null : null;
+  const activeCommand = useMemo(() => {
+    if (allVisible.length === 0) return null;
+    if (selectedCommandId) {
+      const matched = allVisible.find((command) => command.id === selectedCommandId);
+      if (matched) return matched;
+    }
+    return allVisible[0];
+  }, [allVisible, selectedCommandId]);
+
+  // 在下拉列表中切换当前选中的快捷命令（仅选中，不立即启动）
+  const selectCommand = useCallback(
+    (command: TerminalQuickCommand) => {
+      if (repositoryId) {
+        setSelectedCommand(repositoryId, command.id);
+      }
+      setMenuOpen(false);
+    },
+    [repositoryId, setSelectedCommand],
+  );
 
   // 运行命令
   const runCommand = useCallback(
@@ -215,6 +255,9 @@ export function QuickCommandsButton() {
     async (command: TerminalQuickCommand) => {
       try {
         await persistQuickCommand(command, editingCommand?.scope);
+        if (repositoryId) {
+          setSelectedCommand(repositoryId, command.id);
+        }
         message.success(t("quickCommands.saveSuccess"));
         setDialogOpen(false);
         setEditingCommand(null);
@@ -222,7 +265,7 @@ export function QuickCommandsButton() {
         message.error(t("quickCommands.saveFailed", { error: String(error) }));
       }
     },
-    [editingCommand, t],
+    [editingCommand, repositoryId, setSelectedCommand, t],
   );
 
   // 删除命令
@@ -279,7 +322,7 @@ export function QuickCommandsButton() {
         case "Enter":
           e.preventDefault();
           if (filteredCommands[selectedIndex]) {
-            void runCommand(filteredCommands[selectedIndex]);
+            selectCommand(filteredCommands[selectedIndex]);
           }
           break;
         case "Escape":
@@ -288,7 +331,7 @@ export function QuickCommandsButton() {
           break;
       }
     },
-    [filteredCommands, selectedIndex, runCommand],
+    [filteredCommands, selectedIndex, selectCommand],
   );
 
   // 滚动选中项到视图
@@ -307,65 +350,60 @@ export function QuickCommandsButton() {
     (open: boolean) => {
       setMenuOpen(open);
       if (open) {
+        setSelectTooltipOpen(false);
         if (repositoryId) void refreshQuickCommandUsage(repositoryId);
         setSearchQuery("");
-        setSelectedIndex(0);
+        const activeIndex = activeCommand
+          ? allVisible.findIndex((command) => command.id === activeCommand.id)
+          : 0;
+        setSelectedIndex(activeIndex >= 0 ? activeIndex : 0);
         // 聚焦搜索框
         requestAnimationFrame(() => {
           searchInputRef.current?.focus();
         });
       }
     },
-    [repositoryId],
+    [repositoryId, activeCommand, allVisible],
   );
+
+  // 渲染命令图标
+  const renderCommandIcon = (command: TerminalQuickCommand | null, iconClassName = "text-[12px] shrink-0") => {
+    if (command?.action === "agent-prompt") {
+      if (command.agentId) {
+        return <AgentIcon agentId={command.agentId} size={14} />;
+      }
+      return <RobotOutlined className={`${iconClassName} text-[var(--cs-primary)]`} />;
+    }
+    return <CodeOutlined className={`${iconClassName} text-[var(--cs-text-secondary)]`} />;
+  };
 
   // 渲染命令项
   const renderCommandItem = (command: TerminalQuickCommand, index: number) => {
-    const isSelected = index === selectedIndex;
+    const isHighlighted = index === selectedIndex;
+    const isActive = activeCommand?.id === command.id;
 
     return (
       <div
         key={command.id}
         data-qc-item
-        className="flex items-center gap-2 px-3 py-1.5 cursor-pointer rounded-sm transition-colors"
-        style={{
-          background: isSelected ? "var(--cs-bg-hover)" : "transparent",
-          minHeight: 32,
-        }}
-        onClick={() => void runCommand(command)}
+        data-highlighted={isHighlighted ? "true" : "false"}
+        data-active={isActive ? "true" : "false"}
+        role="option"
+        aria-selected={isActive}
+        className="quick-command-menu-item flex items-center gap-2 px-2.5 py-1.5 cursor-pointer rounded-[6px] transition-colors"
+        onClick={() => selectCommand(command)}
         onMouseEnter={() => {
           setSelectedIndex(index);
           scrollToSelected(index);
         }}
       >
-        {command.action === "agent-prompt" ? (
-          command.agentId ? (
-            <AgentIcon
-              agentId={command.agentId}
-              size={14}
-            />
-          ) : (
-            <RobotOutlined
-              style={{ fontSize: 12, color: "var(--cs-primary)", flexShrink: 0 }}
-            />
-          )
-        ) : (
-          <CodeOutlined
-            style={{ fontSize: 12, color: "var(--cs-text-secondary)", flexShrink: 0 }}
-          />
-        )}
+        {renderCommandIcon(command)}
         <div className="flex-1 min-w-0">
-          <div
-            className="text-xs font-medium truncate flex items-center gap-1.5"
-            style={{ color: "var(--cs-text-primary)" }}
-          >
+          <div className="text-xs font-medium truncate flex items-center gap-1.5 text-[var(--cs-text-primary)]">
             <span className="truncate">{command.label}</span>
           </div>
-          <div
-            className="text-xs truncate"
-            style={{ color: "var(--cs-text-tertiary)" }}
-          >
-            <span>
+          <div className="text-xs truncate text-[var(--cs-text-tertiary)] font-mono">
+            <span className="font-sans">
               {t(
                 command.action === "agent-prompt"
                   ? "quickCommands.actionAgent"
@@ -377,35 +415,40 @@ export function QuickCommandsButton() {
             {command.command}
           </div>
         </div>
-        <div
-          className="flex items-center gap-1 opacity-0 transition-opacity"
-          style={{ opacity: isSelected ? 1 : 0 }}
-        >
-          <Button
-            type="text"
-            size="small"
-            icon={<EditOutlined style={{ fontSize: 11 }} />}
-            onClick={(e) => {
-              e.stopPropagation();
-              openEditDialog(command);
-            }}
-            aria-label={t("quickCommands.editCommand")}
-          />
-          <Button
-            type="text"
-            size="small"
-            danger
-            icon={<DeleteOutlined style={{ fontSize: 11 }} />}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              deleteCommand(command);
-            }}
-            aria-label={t("common.delete")}
-          />
+        <div className="flex items-center gap-0.5 shrink-0">
+          <div className="quick-command-menu-actions flex items-center gap-0.5 transition-opacity">
+            <Button
+              type="text"
+              size="small"
+              icon={<EditOutlined className="text-xs" />}
+              onClick={(e) => {
+                e.stopPropagation();
+                openEditDialog(command);
+              }}
+              aria-label={t("quickCommands.editCommand")}
+            />
+            <Button
+              type="text"
+              size="small"
+              danger
+              icon={<DeleteOutlined className="text-xs" />}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                deleteCommand(command);
+              }}
+              aria-label={t("common.delete")}
+            />
+          </div>
+          {isActive && (
+            <CheckOutlined
+              className="text-xs text-[var(--cs-primary)] ml-0.5"
+              aria-hidden="true"
+            />
+          )}
         </div>
       </div>
     );
@@ -414,8 +457,7 @@ export function QuickCommandsButton() {
   // 菜单内容
   const menuContent = (
     <div
-      style={{ width: 288, maxHeight: 360 }}
-      className="flex flex-col"
+      className="quick-command-menu flex flex-col"
       onKeyDown={handleKeyDown}
     >
       {/* 搜索框 */}
@@ -423,7 +465,7 @@ export function QuickCommandsButton() {
         <div className="px-2 pt-2 pb-1">
           <Input
             ref={searchInputRef}
-            prefix={<SearchOutlined style={{ color: "var(--cs-text-tertiary)", fontSize: 12 }} />}
+            prefix={<SearchOutlined className="text-[12px] text-[var(--cs-text-tertiary)]" />}
             placeholder={t("quickCommands.searchPlaceholder")}
             value={searchQuery}
             onChange={(e) => {
@@ -432,19 +474,21 @@ export function QuickCommandsButton() {
             }}
             size="small"
             allowClear
-            style={{ borderRadius: 6 }}
+            className="rounded-[6px]"
           />
         </div>
       )}
 
       {/* 命令列表 */}
-      <div ref={listRef} className="app-thin-scrollbar flex-1 overflow-y-auto px-1 py-1" style={{ maxHeight: 260 }}>
+      <div
+        ref={listRef}
+        role="listbox"
+        aria-label={t("quickCommands.selectCommand")}
+        className="quick-command-menu-list app-thin-scrollbar flex-1 overflow-y-auto px-1 py-1"
+      >
         {filteredCommands.length === 0 ? (
-          <div
-            className="text-xs text-center py-4"
-            style={{ color: "var(--cs-text-tertiary)" }}
-          >
-            {searchQuery ? t("quickCommands.noCommands") : t("quickCommands.noCommands")}
+          <div className="text-xs text-center py-4 text-[var(--cs-text-tertiary)]">
+            {t("quickCommands.noCommands")}
           </div>
         ) : (
           filteredCommands.map((command, index) => renderCommandItem(command, index))
@@ -452,17 +496,14 @@ export function QuickCommandsButton() {
       </div>
 
       {/* 底部添加按钮 */}
-      <div
-        className="px-2 py-1.5"
-        style={{ borderTop: "1px solid var(--cs-border-secondary)" }}
-      >
+      <div className="quick-command-menu-footer px-2 py-1.5">
         <Button
           type="text"
           block
           size="small"
-          icon={<PlusOutlined style={{ fontSize: 11 }} />}
+          icon={<PlusOutlined className="text-xs" />}
           onClick={openAddDialog}
-          style={{ textAlign: "left", fontSize: 12 }}
+          className="!justify-start text-xs"
         >
           {t("quickCommands.addCommand")}
         </Button>
@@ -483,7 +524,7 @@ export function QuickCommandsButton() {
             className="quick-command-trigger quick-command-trigger-single"
             onClick={openAddDialog}
           >
-            <PlusOutlined style={{ fontSize: 10 }} />
+            <PlusOutlined className="text-[10px]" />
             <span className="leading-none">{t("quickCommands.addCommand")}</span>
           </button>
         </Tooltip>
@@ -502,69 +543,82 @@ export function QuickCommandsButton() {
     );
   }
 
-  // 非空状态：分裂按钮
+  // 非空状态：两段式控件（左侧下拉选择 + 右侧三角启动按钮）
   return (
     <>
-      <div className="quick-command-trigger-group">
-        {/* 左侧主按钮：启动首选命令 */}
+      <div
+        className="quick-command-trigger-group"
+        data-open={menuOpen ? "true" : "false"}
+      >
+        {/* 左侧：下拉选择当前快捷命令 */}
+        <Tooltip
+          open={!menuOpen && selectTooltipOpen}
+          onOpenChange={setSelectTooltipOpen}
+          title={
+            activeCommand
+              ? `${activeCommand.label}: ${activeCommand.command}`
+              : t("quickCommands.selectCommand")
+          }
+        >
+          <Popover
+            content={menuContent}
+            trigger="click"
+            open={menuOpen}
+            onOpenChange={handleOpenChange}
+            placement="bottomRight"
+            styles={{ container: { padding: 0 } }}
+            arrow={false}
+          >
+            <button
+              type="button"
+              className="quick-command-trigger-part quick-command-trigger-select"
+              onMouseDown={(event) => {
+                if (document.activeElement instanceof HTMLElement) {
+                  workspaceFocusRef.current = document.activeElement;
+                }
+                event.preventDefault();
+              }}
+              data-open={menuOpen ? "true" : "false"}
+              aria-label={t("quickCommands.selectCommand")}
+              aria-haspopup="listbox"
+              aria-expanded={menuOpen}
+            >
+              {renderCommandIcon(activeCommand)}
+              <span className="truncate leading-none font-medium">
+                {activeCommand?.label ?? ""}
+              </span>
+              <DownOutlined className="quick-command-trigger-chevron" aria-hidden="true" />
+            </button>
+          </Popover>
+        </Tooltip>
+
+        {/* 右侧：三角启动按钮 */}
         <Tooltip
           title={
-            preferredCommand
-              ? `${preferredCommand.label}: ${preferredCommand.command}`
+            activeCommand
+              ? `${t("quickCommands.runCommand", { label: activeCommand.label })}: ${activeCommand.command}`
               : undefined
           }
         >
           <button
             type="button"
-            className="quick-command-trigger-part quick-command-trigger-main"
+            className="quick-command-trigger-part quick-command-trigger-run"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              if (preferredCommand) {
-                void runCommand(preferredCommand);
+              if (activeCommand) {
+                void runCommand(activeCommand);
               }
             }}
-            disabled={!preferredCommand}
+            disabled={!activeCommand}
+            aria-label={
+              activeCommand
+                ? t("quickCommands.runCommand", { label: activeCommand.label })
+                : t("settings.menu.quickCommands")
+            }
           >
-            {preferredCommand?.action === "agent-prompt" ? (
-              preferredCommand.agentId ? (
-                <AgentIcon
-                  agentId={preferredCommand.agentId}
-                  size={14}
-                />
-              ) : (
-                <RobotOutlined style={{ fontSize: 12, flexShrink: 0 }} />
-              )
-            ) : (
-              <PlayCircleOutlined style={{ fontSize: 12, flexShrink: 0 }} />
-            )}
-            <span className="truncate leading-none">{preferredCommand?.label ?? ""}</span>
+            <PlayTriangleIcon />
           </button>
         </Tooltip>
-
-        {/* 右侧下拉箭头 */}
-        <Popover
-          content={menuContent}
-          trigger="click"
-          open={menuOpen}
-          onOpenChange={handleOpenChange}
-          placement="bottomRight"
-          styles={{ container: { padding: 0 } }}
-          arrow={false}
-        >
-          <button
-            type="button"
-            className="quick-command-trigger-part quick-command-trigger-menu"
-            onMouseDown={(event) => {
-              if (document.activeElement instanceof HTMLElement) workspaceFocusRef.current = document.activeElement;
-              event.preventDefault();
-            }}
-            data-open={menuOpen ? "true" : "false"}
-            aria-label={t("settings.menu.quickCommands")}
-            aria-expanded={menuOpen}
-          >
-            <DownOutlined style={{ fontSize: 9 }} />
-          </button>
-        </Popover>
       </div>
 
       <QuickCommandDialog
