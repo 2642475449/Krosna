@@ -1,15 +1,6 @@
 import type { VoicePolishStyle } from "@/lib/voicePolish";
 import { invoke } from "@tauri-apps/api/core";
-import type { WebviewAllocations, WebviewMemorySample } from "@/lib/memoryDiagnostics";
 import type { RunnerOutputSnapshot } from "@/lib/runnerOutputSnapshot";
-
-export function sampleWebviewMemory(): Promise<WebviewMemorySample> {
-  return invoke("sample_webview_memory");
-}
-
-export function captureWebviewAllocations(): Promise<WebviewAllocations> {
-  return invoke("capture_webview_allocations");
-}
 
 export function getWorkspaceRestoreEnabled(): Promise<boolean> {
   return invoke("get_workspace_restore_enabled");

@@ -89,7 +89,6 @@ import { createTerminalLayoutScheduler } from "@/lib/terminalResize";
 import { createTerminalSizeReconciler } from "@/lib/terminalSizeReconcile";
 import { initializePtyTextLayout } from "@/lib/terminalTextLayout";
 import { attachTerminalScrollbar } from "@/lib/terminalScrollbar";
-import { registerMemoryDiagnosticTerminal } from "@/lib/memoryDiagnostics";
 import { createTerminalImeOutputGate } from "@/lib/terminalImeOutput";
 import { installTerminalImeComposition } from "@/lib/terminalImeComposition";
 import {
@@ -1914,9 +1913,7 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
       }
     });
 
-    const unregisterMemory = registerMemoryDiagnosticTerminal(term);
     return () => {
-      unregisterMemory();
       disposeLinkMouseSuppression();
       container.removeEventListener("mousedown", handleMouseShortcut, true);
       isTerminalDisposed = true;

@@ -25,7 +25,6 @@ vi.mock("@xterm/xterm", () => ({
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = fixture.fit; } }));
 vi.mock("@/lib/terminalTextLayout", () => ({ initializePtyTextLayout: vi.fn() }));
 vi.mock("@/lib/terminalScrollbar", () => ({ attachTerminalScrollbar: () => () => {} }));
-vi.mock("@/lib/memoryDiagnostics", () => ({ registerMemoryDiagnosticTerminal: () => () => {} }));
 vi.mock("@/lib/runnerOutputSnapshot", () => ({ restoreRunnerOutputSnapshot: fixture.restore }));
 vi.mock("@/store", () => ({
   useAppStore: (select: (state: unknown) => unknown) =>

@@ -13,7 +13,6 @@ import { restoreRunnerOutputSnapshot } from "@/lib/runnerOutputSnapshot";
 import { getTerminalTheme, TERMINAL_FONT_FAMILY } from "@/lib/terminalTheme";
 import { initializePtyTextLayout } from "@/lib/terminalTextLayout";
 import { attachTerminalScrollbar } from "@/lib/terminalScrollbar";
-import { registerMemoryDiagnosticTerminal } from "@/lib/memoryDiagnostics";
 import "@xterm/xterm/css/xterm.css";
 import "./TerminalHistoryView.css";
 
@@ -102,9 +101,7 @@ export function TerminalHistoryView({ session, onResume, onReturn }: TerminalHis
     }).catch((error: unknown) => {
       if (!lifetime.signal.aborted) console.warn("Failed to display terminal history:", error);
     });
-    const unregisterMemory = registerMemoryDiagnosticTerminal(terminal);
     return () => {
-      unregisterMemory();
       lifetime.abort();
       observer.disconnect();
       detachScrollbar();

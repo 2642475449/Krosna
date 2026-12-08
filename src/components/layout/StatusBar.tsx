@@ -8,7 +8,6 @@ import { useTranslation } from "react-i18next";
 import { AgentIcon } from "@/components/AgentIcon";
 import { getPetSpriteFrame } from "@/lib/pixelPetSprites";
 import { FileStatusDetails, FileStatusPath } from "./FileStatusBar";
-import { MemoryDiagnosticsPopover } from "./MemoryDiagnosticsPopover";
 import { QuotaUsageRing } from "./QuotaUsageRing";
 import { QuotaUsageStatus } from "./QuotaUsageStatus";
 import { WorkbenchFeedback } from "./WorkbenchFeedback";
@@ -676,7 +675,6 @@ function StatusBar() {
             <span className="app-statusbar-divider" aria-hidden="true" />
           </>
         ) : null}
-        <MemoryDiagnosticsPopover />
         {fileTab ? <FileStatusDetails tabId={fileTab.id} path={fileTab.resourceId} /> : <span
           className="min-w-0 max-w-[360px] truncate text-[12px]"
           title={versionLabel}
