@@ -247,14 +247,20 @@ it("places markdown mode buttons and file actions in the auxiliary tab bar witho
   expect(tabBar.querySelector(".app-tabbar-new-button")).not.toBeNull();
   expect(host.querySelector("[data-file-document-toolbar]")).toBeNull();
 
-  const editButton = tabBar.querySelector<HTMLButtonElement>('button[aria-label="fileTabs.markdownModeEdit"]')!;
-  const previewButton = tabBar.querySelector<HTMLButtonElement>('button[aria-label="fileTabs.markdownModePreview"]')!;
-  expect(editButton.getAttribute("aria-pressed")).toBe("false");
+  const sourceButton = tabBar.querySelector<HTMLButtonElement>('button[aria-label="fileTabs.previewModeSource"]')!;
+  const splitButton = tabBar.querySelector<HTMLButtonElement>('button[aria-label="fileTabs.previewModeSplit"]')!;
+  const previewButton = tabBar.querySelector<HTMLButtonElement>('button[aria-label="fileTabs.previewModePreview"]')!;
+  expect(sourceButton.getAttribute("aria-pressed")).toBe("false");
+  expect(splitButton.getAttribute("aria-pressed")).toBe("false");
   expect(previewButton.getAttribute("aria-pressed")).toBe("true");
 
-  await act(async () => editButton.click());
-  expect(editButton.getAttribute("aria-pressed")).toBe("true");
-  expect(useAuxiliaryDockStore.getState().tabs[0].markdownViewMode).toBe("edit");
+  await act(async () => splitButton.click());
+  expect(splitButton.getAttribute("aria-pressed")).toBe("true");
+  expect(useAuxiliaryDockStore.getState().tabs[0].markdownViewMode).toBe("split");
+
+  await act(async () => sourceButton.click());
+  expect(sourceButton.getAttribute("aria-pressed")).toBe("true");
+  expect(useAuxiliaryDockStore.getState().tabs[0].markdownViewMode).toBe("source");
 
   const associated = tabBar.querySelector<HTMLButtonElement>('[aria-label="common.openInAssociatedApp"]')!;
   await act(async () => associated.click());
@@ -270,7 +276,7 @@ it.each(["pdf", "docx", "bin"])("shows workspace promotion and external open act
   const path = `D:/repo/document.${extension}`;
   await act(async () => store.openFile({ projectPath: "D:/repo", path }));
   const tabBar = host.querySelector(".app-tabbar")!;
-  expect(tabBar.querySelector('[aria-label="fileTabs.markdownModeEdit"]')).toBeNull();
+  expect(tabBar.querySelector('[aria-label="fileTabs.previewModeSource"]')).toBeNull();
   expect(tabBar.querySelector('[aria-label="common.openInAssociatedApp"]')).not.toBeNull();
   await act(async () => tabBar.querySelector<HTMLButtonElement>('[aria-label="auxiliaryDock.openInWorkspace"]')!.click());
   expect(useAppStore.getState().openFileTab).toHaveBeenCalledWith(path, { preview: false });

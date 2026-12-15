@@ -7,6 +7,8 @@ pub mod diff;
 pub mod error;
 pub mod graph;
 pub mod ignore;
+#[cfg(windows)]
+pub(crate) mod line_blame;
 mod preview;
 pub mod remote;
 pub mod status;

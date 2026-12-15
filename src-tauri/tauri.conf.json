@@ -4,6 +4,7 @@
   "version": "1.8.40",
   "identifier": "com.krosna.desktop",
   "build": {
+    "additionalWatchFolders": ["../crates/native-editor/src"],
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:1420",
     "beforeDevCommand": "pnpm dev",

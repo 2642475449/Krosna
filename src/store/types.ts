@@ -197,6 +197,7 @@ export type TabKind =
   | "scheduled-tasks"
   | "skill-market"
   | "diff"
+  | "git-log"
   | "file-history"
   | "file-version"
   | "preview"
@@ -240,12 +241,13 @@ export interface TabEntity {
   id: string;
   kind: TabKind;
   resourceId: string;
+  gitLogTarget?: { hash: string; root: string; request: number };
   title: string;
   closable: boolean;
   pinned: boolean;
   dirty: boolean;
   preview: boolean;
-  markdownViewMode?: "edit" | "preview";
+  markdownViewMode?: "source" | "split" | "preview" | "edit";
   createdAt: number;
   lastActivatedAt: number;
 }
@@ -407,6 +409,8 @@ export interface AppState
   language: Language;
   // Terminal
   editorFontSize: number;
+  nativeEditorRecovery: boolean;
+  nativeEditorLigatures: boolean;
   terminalFontSize: number;
   terminalCursorBlink: boolean;
   terminalScrollback: number;
@@ -456,6 +460,7 @@ export interface AppState
     document: Omit<GitDiffDocumentState, "tabId">,
     options?: { preview?: boolean },
   ) => string | null;
+  openGitLogTab: (path: string, hash: string, root: string) => string | null;
   openGitFileHistoryTab: (filePath: string) => string | null;
   openGitFileVersionTab: (params: {
     oid: string;
@@ -466,7 +471,7 @@ export interface AppState
   closeTab: (tabId: string, paneId?: string) => void;
   registerFileDocument: (document: FileDocumentState) => void;
   setTabDirty: (tabId: string, dirty: boolean) => void;
-  setTabMarkdownViewMode: (tabId: string, mode: "edit" | "preview") => void;
+  setTabMarkdownViewMode: (tabId: string, mode: "source" | "split" | "preview" | "edit") => void;
   reorderTabs: (
     sourceTabId: string,
     targetTabId: string,
@@ -519,6 +524,8 @@ export interface AppState
   setExplorerContextMenuEnabled: (enabled: boolean) => void;
   // Terminal actions
   setEditorFontSize: (size: number) => void;
+  setNativeEditorRecovery: (enabled: boolean) => void;
+  setNativeEditorLigatures: (enabled: boolean) => void;
   setTerminalFontSize: (size: number) => void;
   setTerminalCursorBlink: (blink: boolean) => void;
   setTerminalScrollback: (rows: number) => void;

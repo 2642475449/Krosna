@@ -14,6 +14,14 @@ crate-type = ["lib", "cdylib", "staticlib"]
 debug = "line-tables-only"
 incremental = false
 
+# The desktop debug build is used for large-file interaction testing too.
+# Keep indexing and UTF-16 accounting competitive without optimizing all of Tauri.
+[profile.dev.package.krosna-native-editor]
+opt-level = 2
+
+[profile.release.package.krosna-native-editor]
+opt-level = 2
+
 [profile.release]
 opt-level = "z"
 lto = true
@@ -25,6 +33,15 @@ panic = "abort"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tree-sitter = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-go = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -63,12 +80,16 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled", 
 notify = "7"
 notify-debouncer-mini = "0.5"
 regex = "1"
+quick-xml = "0.39"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
 tauri-plugin-updater = "2.10.0"
 
 [dev-dependencies]
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+krosna-native-editor = { path = "../crates/native-editor" }
 tauri-winrt-notification = "0.7.2"
 windows-registry = "0.6"
 webview2-com = "0.38.2"

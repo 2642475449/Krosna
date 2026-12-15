@@ -235,7 +235,7 @@ pub fn set_background_settings(
 }
 
 #[tauri::command]
-pub fn complete_workspace_close(window: WebviewWindow, background: bool) -> Result<(), String> {
+pub async fn complete_workspace_close(window: WebviewWindow, background: bool) -> Result<(), String> {
     if !is_workspace(window.label()) {
         return Err("Not a workspace window".into());
     }
@@ -250,6 +250,8 @@ pub fn complete_workspace_close(window: WebviewWindow, background: bool) -> Resu
         // 隐藏而不销毁，保留 PTY、工作区与调度器。
         window.hide().map_err(|error| error.to_string())
     } else {
+        // Let each child finish or veto before destroying its parent HWND.
+        super::native_editor::close_native_editors(window.label()).await?;
         window.destroy().map_err(|error| error.to_string())
     }
 }
@@ -265,6 +267,7 @@ pub fn acknowledge_workspace_exit(
     if !is_workspace(window.label()) {
         return Err("Not a workspace window".into());
     }
+    let ready = ready && !super::native_editor::has_dirty_native_editors(window.label());
     state.acknowledge(&nonce, window.label(), ready)
 }
 
@@ -318,6 +321,12 @@ pub async fn exit_background_application(
             let _ = window.set_focus();
         }
         return Err(error);
+    }
+    for label in app.webview_windows().keys().filter(|label| is_workspace(label)) {
+        if let Err(error) = super::native_editor::close_native_editors(label).await {
+            let _ = app.emit(WORKSPACE_EXIT_CANCELLED_EVENT, &nonce);
+            return Err(error);
+        }
     }
     app.state::<Arc<PtyManager>>().cleanup_all();
     app.state::<Arc<crate::remote_ssh::RemoteSshManager>>()

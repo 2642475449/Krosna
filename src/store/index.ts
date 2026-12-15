@@ -259,6 +259,8 @@ export function getPersistentSettingsSnapshot(): PersistentSettings {
     explorerContextMenuEnabled: state.explorerContextMenuEnabled,
     lastProjectPath: state.lastProject?.path ?? null,
     editorFontSize: state.editorFontSize,
+    nativeEditorRecovery: state.nativeEditorRecovery,
+    nativeEditorLigatures: state.nativeEditorLigatures,
     terminalFontSize: state.terminalFontSize,
     terminalCursorBlink: state.terminalCursorBlink,
     terminalLineHeight: TERMINAL_LINE_HEIGHT,
@@ -320,6 +322,8 @@ export function applyPersistentSettingsToStore(settings: PersistentSettings) {
     explorerContextMenuEnabled: settings.explorerContextMenuEnabled ?? true,
     lastProject: lastProjectPath ? projectInfoFromPath(lastProjectPath) : null,
     editorFontSize: Math.max(10, Math.round(settings.editorFontSize || 14)),
+    nativeEditorRecovery: settings.nativeEditorRecovery === true,
+    nativeEditorLigatures: settings.nativeEditorLigatures === true,
     terminalFontSize: Math.max(10, Math.round(settings.terminalFontSize || 14)),
     terminalCursorBlink: settings.terminalCursorBlink ?? false,
     terminalScrollback: normalizeTerminalScrollback(settings.terminalScrollback),
@@ -800,6 +804,8 @@ const createAppState = (archiveActions: ArchiveSessionActions): StateCreator<App
       systemPrefersDark: false,
       language: "zh_CN",
       editorFontSize: 14,
+      nativeEditorRecovery: false,
+      nativeEditorLigatures: false,
       terminalFontSize: 14,
       terminalCursorBlink: false,
       terminalScrollback: DEFAULT_TERMINAL_SCROLLBACK,
@@ -1201,6 +1207,31 @@ const createAppState = (archiveActions: ArchiveSessionActions): StateCreator<App
               },
             },
           };
+        });
+        return tabId;
+      },
+
+      openGitLogTab: (path, hash, root) => {
+        const projectPath = get().currentProject?.path;
+        if (!projectPath || !path || !root || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(hash)) return null;
+        const tabId = "git-log:" + normalizeFilePath(root);
+        set((state) => {
+          const workspace = cloneWorkspace(state.projectWorkspaces[projectPath] || createDefaultWorkspace());
+          const pane = getActivePane(workspace);
+          const now = Date.now();
+          workspace.tabsById[tabId] = {
+            id: tabId, kind: "git-log", title: "Git Log", closable: true,
+            pinned: workspace.tabsById[tabId]?.pinned ?? false, dirty: false, preview: false,
+            createdAt: workspace.tabsById[tabId]?.createdAt ?? now,
+            resourceId: path, lastActivatedAt: now,
+            gitLogTarget: { hash, root, request: (workspace.tabsById[tabId]?.gitLogTarget?.request ?? 0) + 1 },
+          };
+          if (!pane.tabIds.includes(tabId)) pane.tabIds.push(tabId);
+          pane.activeTabId = tabId;
+          touchPaneHistory(pane, tabId);
+          workspace.activePaneId = pane.id;
+          workspace.focusedTabId = tabId;
+          return syncProjectState(state, projectPath, state.sessions, workspace);
         });
         return tabId;
       },
@@ -1706,6 +1737,8 @@ const createAppState = (archiveActions: ArchiveSessionActions): StateCreator<App
       setExplorerContextMenuEnabled: (explorerContextMenuEnabled) =>
         set({ explorerContextMenuEnabled }),
       setEditorFontSize: (size) => set({ editorFontSize: size }),
+      setNativeEditorRecovery: (enabled) => set({ nativeEditorRecovery: enabled }),
+      setNativeEditorLigatures: (enabled) => set({ nativeEditorLigatures: enabled }),
       setTerminalFontSize: (size) => set({ terminalFontSize: size }),
       setTerminalCursorBlink: (blink) => set({ terminalCursorBlink: blink }),
       setTerminalScrollback: (rows) =>

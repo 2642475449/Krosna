@@ -96,6 +96,8 @@ pub enum ProjectFileKind {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFileStatus {
+    pub native_editor_active: bool,
+    pub native_editor_required: bool,
     pub path: String,
     pub name: String,
     pub kind: ProjectFileKind,
@@ -491,7 +493,11 @@ pub fn read_project_file_blocking(
 
     let metadata = fs::metadata(&target_path).map_err(|e| format!("读取文件元数据失败: {}", e))?;
     let kind = detect_file_kind(&target_path)?;
-    if kind != ProjectFileKind::Text {
+    let is_svg = target_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    if kind != ProjectFileKind::Text && !is_svg {
         return Err("当前文件不是可内置编辑的文本文件".to_string());
     }
     let size_bytes = metadata.len();
@@ -610,26 +616,34 @@ pub async fn read_project_office_preview(
     .await
 }
 
-pub fn read_project_office_preview_blocking(
-    project_path: String,
-    path: String,
-) -> Result<tauri::ipc::Response, String> {
-    let root_path = normalize_input_path(&project_path);
+pub(super) fn resolve_canonical_project_file(
+    project_path: &str,
+    path: &str,
+) -> Result<PathBuf, String> {
+    let root_path = normalize_input_path(project_path);
     if !root_path.exists() {
         return Err("项目目录不存在".to_string());
     }
 
     let canonical_root =
         fs::canonicalize(&root_path).map_err(|e| format!("解析项目目录失败: {}", e))?;
-    let target_path = resolve_entry_path(&root_path, &path)?;
+    let target_path = resolve_entry_path(&root_path, path)?;
     let target_path =
-        fs::canonicalize(&target_path).map_err(|e| format!("解析 Office 文件路径失败: {}", e))?;
+        fs::canonicalize(&target_path).map_err(|e| format!("解析文件路径失败: {}", e))?;
     if !target_path.starts_with(&canonical_root) {
-        return Err("不允许通过链接访问项目目录之外的 Office 文件".to_string());
+        return Err("不允许通过链接访问项目目录之外的文件".to_string());
     }
     if !target_path.is_file() {
         return Err("目标路径不是文件".to_string());
     }
+    Ok(target_path)
+}
+
+pub fn read_project_office_preview_blocking(
+    project_path: String,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    let target_path = resolve_canonical_project_file(&project_path, &path)?;
     if !is_previewable_office_file(&target_path) {
         return Err("当前文件不是受支持的 Office 预览格式".to_string());
     }
@@ -701,6 +715,10 @@ fn write_project_file_checked_blocking(
 
     // 编码失败不得触碰原文件；比较与写入使用同一个受锁保护的句柄，
     // 防止前端预检和写入两次 IPC 之间的外部修改被静默覆盖。
+    #[cfg(windows)]
+    let _lease = super::native_editor::platform::acquire(
+        &target_path.canonicalize().map_err(|e| e.to_string())?,
+    )?;
     let bytes = encode_text_bytes(&content, encoding.as_deref())?;
     let expected_bytes = expected
         .map(|value| encode_text_bytes(&value.content, Some(&value.encoding)))
@@ -776,13 +794,22 @@ pub fn inspect_project_file_blocking(
 
     let metadata = fs::metadata(&target_path).map_err(|e| format!("读取文件元数据失败: {}", e))?;
 
+    let kind = detect_file_kind(&target_path)?;
+    #[cfg(windows)]
+    let native_editor_active = kind == ProjectFileKind::Text
+        && super::native_editor::platform::active(&target_path);
+    #[cfg(not(windows))]
+    let native_editor_active = false;
     Ok(ProjectFileStatus {
+        native_editor_active,
+        native_editor_required: cfg!(windows) && kind == ProjectFileKind::Text
+            && metadata.len() > MAX_PREVIEWABLE_TEXT_FILE_BYTES,
         path: display_path(&target_path),
         name: target_path
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| display_path(&target_path)),
-        kind: detect_file_kind(&target_path)?,
+        kind,
         read_only: metadata.permissions().readonly()
             || metadata.len() > MAX_EDITABLE_TEXT_FILE_BYTES,
         size_bytes: metadata.len(),
@@ -1244,7 +1271,7 @@ fn directory_has_children(path: &Path) -> Result<bool, String> {
         .is_some())
 }
 
-fn metadata_modified_at_ms(metadata: &fs::Metadata) -> Option<u64> {
+pub(super) fn metadata_modified_at_ms(metadata: &fs::Metadata) -> Option<u64> {
     metadata
         .modified()
         .ok()
@@ -1252,7 +1279,7 @@ fn metadata_modified_at_ms(metadata: &fs::Metadata) -> Option<u64> {
         .map(|duration| duration.as_millis() as u64)
 }
 
-fn decode_text_bytes(bytes: &[u8]) -> (String, &'static str) {
+pub(super) fn decode_text_bytes(bytes: &[u8]) -> (String, &'static str) {
     if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
         let (content, _, _) = encoding.decode(&bytes[bom_len..]);
         let label = if encoding == UTF_8 {
@@ -1385,7 +1412,7 @@ fn image_mime_type(path: &Path) -> Result<&'static str, String> {
     }
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
+pub(super) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
 
@@ -1430,7 +1457,8 @@ fn matches_text_extension(path: &Path) -> bool {
                 "pyw", "pyi", "java", "kt", "kts", "groovy", "gradle", "scala", "go", "c", "cc", "cp",
                 "cpp", "cxx", "h", "hh", "hpp", "hxx", "cs", "fs", "fsx", "vb", "swift", "m", "mm",
                 "rb", "rake", "gemspec", "pl", "pm", "lua", "r", "dart", "ex", "exs", "erl", "hrl",
-                "clj", "cljs", "cljc", "edn", "hs", "lhs", "jl", "nim", "zig", "sol", "lock"
+                "clj", "cljs", "cljc", "edn", "hs", "lhs", "jl", "nim", "zig", "sol", "lock",
+                "mmd", "mermaid", "mdx", "tex", "latex", "bib"
             ]
             .contains(&extension.as_str())
     )

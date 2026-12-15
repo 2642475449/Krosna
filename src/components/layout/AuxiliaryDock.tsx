@@ -6,6 +6,7 @@ import {
   FileOutlined,
   FileSearchOutlined,
   FolderOpenOutlined,
+  GlobalOutlined,
   PlusOutlined,
   RobotOutlined,
 } from "@ant-design/icons";
@@ -26,7 +27,8 @@ import {
   type OpenAuxiliaryFileDetail,
 } from "@/lib/auxiliaryDock";
 import { useAppStore } from "@/store";
-import { getFileIconByName, isMarkdownFile } from "@/lib/fileIcon";
+import { getFileIconByName } from "@/lib/fileIcon";
+import { isHtmlPreviewPage, supportsPreviewModeToggle } from "@/lib/filePreviewMode";
 import {
   clampAuxiliaryDockWidth,
   defaultAuxiliaryDockWidth,
@@ -418,7 +420,8 @@ export default function AuxiliaryDock({
   ];
 
   const isActiveFileTab = activeTab?.kind === "file";
-  const isActiveMarkdownTab = Boolean(isActiveFileTab && isMarkdownFile(activeTab.resourceId));
+  const isActiveMarkdownTab = Boolean(isActiveFileTab && supportsPreviewModeToggle(activeTab.resourceId));
+  const isActiveHtmlTab = Boolean(isActiveFileTab && isHtmlPreviewPage(activeTab.resourceId));
   const activeMarkdownViewMode = activeTab?.markdownViewMode ?? "preview";
 
   return (
@@ -615,6 +618,22 @@ export default function AuxiliaryDock({
                       mode={activeMarkdownViewMode}
                       onChange={(mode) => setTabMarkdownViewMode(activeTab.id, mode)}
                     />
+                    <span className="mx-1 h-3.5 w-px bg-[var(--cs-border-sidebar)]" aria-hidden="true" />
+                  </>
+                ) : isActiveHtmlTab ? (
+                  <>
+                    <Tooltip title={t("fileTabs.openInBrowser")} mouseEnterDelay={0.4}>
+                      <button
+                        type="button"
+                        className="app-tabbar-mode-button"
+                        aria-label={t("fileTabs.openInBrowser")}
+                        onClick={() => {
+                          void openInAssociatedApplication(activeTab.resourceId).catch((error) => message.error(String(error)));
+                        }}
+                      >
+                        <GlobalOutlined />
+                      </button>
+                    </Tooltip>
                     <span className="mx-1 h-3.5 w-px bg-[var(--cs-border-sidebar)]" aria-hidden="true" />
                   </>
                 ) : null}

@@ -61,7 +61,7 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
       const repeat = "repeat" in e && e.repeat;
       const isTerminalTarget = isTerminalShortcutTarget(e.target);
 
-      // 全局快捷键在 Monaco 编辑器中也生效
+      // 全局快捷键在 文本编辑器中也生效
       // 鼠标侧键不会输入文字，语音绑定应在输入框和编辑器上同样生效。
       const isMouseVoiceShortcut = !("key" in e) &&
         handlers.enableVoiceShortcut !== false &&
@@ -243,11 +243,8 @@ export function shouldIgnoreShortcut(event: ShortcutInputEvent): boolean {
     return false;
   }
 
-  if (target.closest(".monaco-editor")) {
-    return true;
-  }
-
-  if (target.isContentEditable || target.closest("[contenteditable='true']")) {
+  // Read-only CodeMirror panes still own selection, copy and search shortcuts.
+  if (target.isContentEditable || target.closest("[contenteditable='true'], .cm-content")) {
     return true;
   }
 

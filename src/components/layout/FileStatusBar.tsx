@@ -37,10 +37,13 @@ export function FileStatusDetails({ tabId, path }: { tabId: string; path: string
   const dirty = useAppStore((state) => state.tabsById[tabId]?.dirty ?? false);
   const extension = path.split(/[\\/]/).pop()?.split(".").slice(1).pop();
   const language = editor?.language || extension?.toUpperCase() || t("statusBar.file.file");
-  const stateLabel = document?.readOnly ? t("fileTabs.readOnly")
+  const stateLabel = (editor?.readOnly ?? document?.readOnly) ? t("fileTabs.readOnly")
     : dirty ? t("statusBar.file.unsaved") : null;
   const formatHint = editor ? `${editor.eol} · ${t(editor.insertSpaces ? "statusBar.file.spaces" : "statusBar.file.tabs", { count: editor.tabSize })}` : undefined;
   return <div className="app-statusbar-file-details">
+    {editor?.cursorCount && editor.cursorCount > 1 ? (
+      <span className="tabular-nums text-[var(--cs-primary)]">{t("statusBar.file.cursors", {count:editor.cursorCount})}</span>
+    ) : null}
     {editor && <span className="tabular-nums">{t("statusBar.file.position", { line: editor.line, column: editor.column })}</span>}
     <span className="app-statusbar-file-type" title={formatHint}>{language}</span>
     {stateLabel && <span className={dirty ? "text-[var(--cs-warning)]" : undefined}>{stateLabel}</span>}

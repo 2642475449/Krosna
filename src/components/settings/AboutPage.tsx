@@ -69,12 +69,6 @@ const THIRD_PARTY_LIBRARIES: ThirdPartyNotice[] = [
     url: "https://react.dev",
   },
   {
-    name: "Monaco Editor",
-    license: "MIT",
-    descriptionKey: "settings.about.thirdPartyMonaco",
-    url: "https://microsoft.github.io/monaco-editor",
-  },
-  {
     name: "xterm.js",
     license: "MIT",
     descriptionKey: "settings.about.thirdPartyXterm",

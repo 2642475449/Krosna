@@ -1,4 +1,5 @@
-import { Modal, message } from "antd";
+import { Button, Modal, message } from "antd";
+import { createElement, Fragment } from "react";
 import type { TFunction } from "i18next";
 import type { TabEntity } from "@/store";
 import { closePty } from "@/lib/api";
@@ -31,10 +32,10 @@ export async function confirmCloseTab(tab: TabEntity | undefined, t: TFunction):
   const projectPath = useAppStore.getState().currentProject?.path;
   const document = projectPath ? findFileDocument(projectPath, tab.resourceId) : undefined;
   const state = document?.store.getState();
-  if (state ? state.content === state.savedContent : !tab.dirty) return true;
+  if (state ? !state.nativeDirty && state.content === state.savedContent : !tab.dirty) return true;
   // Keep the decision meaningful while the confirmation is open: idle/blur
   // auto-save from any host of this shared document must wait for the result.
-  const releaseAutoSave = document?.pauseAutoSave();
+  const releaseAutoSave = state?.native ? undefined : document?.pauseAutoSave();
 
   return await new Promise<boolean>((resolve) => {
     let finished = false;
@@ -53,11 +54,30 @@ export async function confirmCloseTab(tab: TabEntity | undefined, t: TFunction):
         maskTransitionName: "",
         title: t("fileTabs.closeDirtyTitle"),
         content: t("fileTabs.closeDirtyDescription", { name: tab.title }),
-        okText: t("fileTabs.closeWithoutSaving"),
+        okText: t(state?.native ? "fileTabs.save" : "fileTabs.closeWithoutSaving"),
         cancelText: t("common.cancel"),
-        okButtonProps: { danger: true },
+        okButtonProps: { danger: !state?.native },
+        footer: state?.native ? (buttons) => createElement(Fragment, null,
+          createElement(Button, {
+            danger: true,
+            onClick: async () => {
+              try {
+                await document?.discardChanges();
+                finish(true);
+              } catch (error) {
+                void message.error(String(error));
+                finish(false);
+              }
+            },
+          }, t("fileTabs.closeWithoutSaving")),
+          buttons,
+        ) : undefined,
         onOk: async () => {
           try {
+            if (state?.native) {
+              finish(await document!.save());
+              return;
+            }
             await document?.discardChanges();
             finish(true);
           } catch (error) {

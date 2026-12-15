@@ -1,22 +1,17 @@
-import { registerRichCodeTokens } from "@/lib/monaco";
+import TextEditor from "@/components/editors/TextEditor";
+import type { FileRevealTarget } from "@/lib/fileNavigation";
 import { CheckOutlined, CopyOutlined, ReloadOutlined, WarningOutlined } from "@ant-design/icons";
-import { Editor, loader } from "@monaco-editor/react";
 import { Alert, Button, Empty, Modal, Spin, message } from "antd";
-import * as monaco from "@/lib/monacoRuntime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { gitConflictDetail, gitResolveConflict } from "@/lib/api";
 import { getGitConflictResolutionLabelKeys, getGitOperationLabelKey } from "@/lib/gitOperationState";
 import { requestGitStatusRefresh } from "@/lib/gitStatusEvents";
-import { getMonacoLanguage, getMonacoThemeName, getMonacoTypography, MONACO_SCROLLBAR_OPTIONS, observeMonacoTheme } from "@/lib/monaco";
-import { useAppStore } from "@/store";
 import { hasGitConflictMarkers, parseGitConflictBlocks, resolveGitConflictBlock } from "@/lib/gitConflict";
 import { useGitConflictDraftStore } from "@/store/slices/gitConflictDraft";
 import { useGitRemoteStore } from "@/store/slices/gitRemote";
 import { useGitStatusStore } from "@/store/slices/gitStatus";
 
-loader.config({ monaco });
-registerRichCodeTokens();
 
 type ConflictSource = "base" | "ours" | "theirs";
 
@@ -29,9 +24,6 @@ interface GitConflictTabViewProps {
 interface ConflictSourcePaneProps {
   title: string;
   content: string | null;
-  language: string;
-  theme: string;
-  typography: ReturnType<typeof getMonacoTypography>;
   actionLabel?: string;
   deleteActionLabel?: string;
   disabled: boolean;
@@ -43,9 +35,6 @@ interface ConflictSourcePaneProps {
 function ConflictSourcePane({
   title,
   content,
-  language,
-  theme,
-  typography,
   actionLabel,
   deleteActionLabel,
   disabled,
@@ -71,25 +60,7 @@ function ConflictSourcePane({
         </div>
       ) : (
         <div className="min-h-0 flex-1 bg-[var(--cs-bg-card-solid)]">
-          <Editor
-            height="100%"
-            loading={null}
-            language={language}
-            theme={theme}
-            value={content}
-            options={{
-              readOnly: true,
-              contextmenu: false,
-              automaticLayout: true,
-              minimap: { enabled: false },
-              scrollBeyondLastLine: false,
-              smoothScrolling: true,
-              renderWhitespace: "selection",
-              wordWrap: "off",
-              ...MONACO_SCROLLBAR_OPTIONS,
-              ...typography,
-            }}
-          />
+          <TextEditor filePath={title} value={content} readOnly onChange={() => {}} />
         </div>
       )}
     </section>
@@ -99,11 +70,6 @@ function ConflictSourcePane({
 /** Git 冲突专用标签页：同时展示共同祖先、双方版本和可编辑的最终结果。 */
 export function GitConflictTabView({ projectPath, filePath, isBinary }: GitConflictTabViewProps) {
   const { t } = useTranslation();
-  const lightTheme = useAppStore((state) => state.lightTheme);
-  const darkTheme = useAppStore((state) => state.darkTheme);
-  const themeCategory = useAppStore((state) => state.themeCategory);
-  const editorFontSize = useAppStore((state) => state.editorFontSize);
-  const systemPrefersDark = useAppStore((state) => state.systemPrefersDark);
   const operationState = useGitStatusStore((state) => state.entries[projectPath]?.branchInfo?.operationState ?? "clean");
   const draftKey = JSON.stringify([projectPath, filePath]);
   const draft = useGitConflictDraftStore(state => state.drafts[draftKey]);
@@ -114,17 +80,10 @@ export function GitConflictTabView({ projectPath, filePath, isBinary }: GitConfl
   const setResult = useCallback((value: string) => useGitConflictDraftStore.getState().setResult(draftKey, value), [draftKey]);
   const [modal, modalContextHolder] = Modal.useModal();
   const loadRequestRef = useRef(0);
-  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
-  const decorationsRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  const [revealTarget, setRevealTarget] = useState<FileRevealTarget | null>(null);
   const [blockIndex, setBlockIndex] = useState(0);
   const blocks = useMemo(() => parseGitConflictBlocks(result), [result]);
   const currentBlock = Math.min(blockIndex, Math.max(0, blocks.length - 1));
-  const blockDecorations = useMemo<monaco.editor.IModelDeltaDecoration[]>(() => {
-    const block = blocks[currentBlock];
-    return block ? [{ range: new monaco.Range(block.line, 1, block.line + result.slice(block.start, block.end).replace(/\r?\n$/, "").split("\n").length - 1, 1),
-      options: { isWholeLine: true, className: "app-git-conflict-current", linesDecorationsClassName: "app-git-conflict-gutter" } }] : [];
-  }, [blocks, currentBlock, result]);
-  useEffect(() => { decorationsRef.current?.set(blockDecorations); }, [blockDecorations]);
   const remoteOperationBusy = useGitRemoteStore(state => Boolean(state.busy[projectPath]));
   const conflictBusy = useGitConflictDraftStore(state => Boolean(state.busy[projectPath]));
   const remoteBusy = remoteOperationBusy || conflictBusy;
@@ -134,17 +93,6 @@ export function GitConflictTabView({ projectPath, filePath, isBinary }: GitConfl
   const [loadError, setLoadError] = useState<string | null>(null);
   const [resolved, setResolved] = useState(false);
 
-  const isDark = useMemo(() => {
-    if (themeCategory === "system") return systemPrefersDark;
-    return themeCategory === "dark";
-  }, [darkTheme, lightTheme, systemPrefersDark, themeCategory]);
-  const language = useMemo(() => getMonacoLanguage(filePath), [filePath]);
-  const theme = useMemo(() => getMonacoThemeName(isDark), [isDark]);
-  useEffect(() => {
-    const observer = observeMonacoTheme(isDark);
-    return () => observer.dispose();
-  }, [isDark]);
-  const typography = useMemo(() => getMonacoTypography(Math.max(13, editorFontSize)), [editorFontSize]);
   const resolutionLabels = getGitConflictResolutionLabelKeys(operationState);
   const oursLabel = t(resolutionLabels.ours);
   const theirsLabel = t(resolutionLabels.theirs);
@@ -205,26 +153,14 @@ export function GitConflictTabView({ projectPath, filePath, isBinary }: GitConfl
   const navigateBlock = (index: number) => {
     setBlockIndex(index);
     const block = blocks[index];
-    if (block) { editorRef.current?.revealLineInCenter(block.line); editorRef.current?.setPosition({ lineNumber: block.line, column: 1 }); }
+    if (block) setRevealTarget({ lineNumber: block.line, startColumn: 1, endColumn: 1, requestId: String(Date.now()) });
   };
   const acceptBlock = (choice: "ours" | "theirs" | "both") => {
     const next = resolveGitConflictBlock(result, currentBlock, choice);
-    const editor = editorRef.current;
-    const model = editor?.getModel();
-    const block = blocks[currentBlock];
-    if (editor && model && block && model.getValue() === result) {
-      const start = model.getPositionAt(block.start);
-      const end = model.getPositionAt(block.end);
-      const replacement = choice === "both" ? block.ours + block.theirs : block[choice];
-      editor.pushUndoStop();
-      editor.executeEdits("git-conflict", [{ range: new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column), text: replacement }]);
-      editor.pushUndoStop();
-    }
     setResult(next);
     const remaining = parseGitConflictBlocks(next);
     const nextBlock = remaining[Math.min(currentBlock, remaining.length - 1)];
-    if (nextBlock) editor?.revealLineInCenter(nextBlock.line);
-    editor?.focus();
+    if (nextBlock) setRevealTarget({ lineNumber: nextBlock.line, startColumn: 1, endColumn: 1, requestId: String(Date.now()) });
   };
 
   const handleResolveAsDeletedSide = useCallback(async (resolution: "ours" | "theirs") => {
@@ -319,9 +255,6 @@ export function GitConflictTabView({ projectPath, filePath, isBinary }: GitConfl
             key={pane.source}
             title={pane.title}
             content={pane.content}
-            language={language}
-            theme={theme}
-            typography={typography}
             actionLabel={pane.actionLabel}
             deleteActionLabel={pane.deleteActionLabel}
             disabled={resolving || remoteBusy}
@@ -346,15 +279,12 @@ export function GitConflictTabView({ projectPath, filePath, isBinary }: GitConfl
           <Button size="small" disabled={resolving || remoteBusy || result === initialResult} onClick={() => confirmReplacement(() => setResult(initialResult))}>{t("sidebar.gitConflictResolverReset")}</Button>
         </div>
         <div className="min-h-0 flex-1 bg-[var(--cs-bg-card-solid)]">
-          <Editor
-            height="100%"
-            loading={null}
-            language={language}
-            theme={theme}
+          <TextEditor
+            filePath={filePath}
             value={result}
-            onMount={(editor) => { editorRef.current = editor; decorationsRef.current = editor.createDecorationsCollection(blockDecorations); }}
-            onChange={(value) => setResult(value ?? "")}
-            options={{ readOnly: resolving || remoteBusy, contextmenu: false, automaticLayout: true, minimap: { enabled: false }, scrollBeyondLastLine: false, smoothScrolling: true, renderWhitespace: "selection", wordWrap: "off", ...MONACO_SCROLLBAR_OPTIONS, ...typography }}
+            onChange={setResult}
+            readOnly={resolving || remoteBusy}
+            revealTarget={revealTarget}
           />
         </div>
       </section>

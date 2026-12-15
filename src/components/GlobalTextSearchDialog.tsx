@@ -47,7 +47,7 @@ interface GlobalTextSearchDialogProps {
 
 const RESULT_FLUSH_INTERVAL_MS = 100;
 // 弹窗常驻以保留搜索状态；仅显示结果预览时加载编辑器。
-const MonacoTextEditor = lazy(() => import("@/components/editors/MonacoTextEditor"));
+const TextEditor = lazy(() => import("@/components/editors/TextEditor"));
 
 function parsePatterns(value: string): string[] {
   return value
@@ -762,7 +762,7 @@ function GlobalTextSearchDialog({
                     </div>
                   ) : (
                     <Suspense fallback={<div className="app-global-search-empty"><Spin /></div>}>
-                      <MonacoTextEditor
+                      <TextEditor
                         key={selectedMatch.path}
                         filePath={`search-preview:///${selectedMatch.path.replace(/\\/g, "/")}`}
                         value={preview.content}

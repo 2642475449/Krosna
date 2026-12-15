@@ -1,17 +1,23 @@
 import { createStore } from "zustand/vanilla";
 import {
-  inspectProjectFile, readProjectFile, readProjectImage, readProjectPdf, writeProjectFile,
+  inspectProjectFile, readProjectFile, readProjectImage, readProjectPdf, writeProjectFile, readProjectHexChunk,
 } from "@/lib/api";
 import { stripAnsiEscapeSequences } from "@/lib/textContent";
-import { isMarkdownFile } from "@/lib/fileIcon";
+import { getPreviewKind, isSvgFile } from "@/lib/filePreviewMode";
+import { canUseNativeEditor } from "./nativeEditor";
+import { connectNativeDocuments, nativeAction, type NativeDocumentEvent } from "./nativeDocument";
 
 type FileStatus = Awaited<ReturnType<typeof inspectProjectFile>>;
 
 function documentText(file: Awaited<ReturnType<typeof readProjectFile>>) {
-  return isMarkdownFile(file.path) && !file.readOnly && !file.largeFile
+  // An edit must never persist a presentation-only ANSI transformation.
+  return !file.readOnly && !file.largeFile
     ? file.content : stripAnsiEscapeSequences(file.content);
 }
 export interface FileDocumentState {
+  native: boolean;
+  nativeDirty: boolean;
+  nativeRevision: number;
   status: FileStatus | null;
   loading: boolean;
   content: string;
@@ -38,7 +44,8 @@ export function fileDocumentKey(projectPath: string, path: string) {
 
 export function createFileDocument(projectPath: string, path: string, onActivityComplete?: () => void) {
   const store = createStore<FileDocumentState>(() => ({
-    status: null, loading: true, content: "", savedContent: "", savedDiskContent: "", encoding: null,
+    status: null, loading: true, native: false, nativeDirty: false, nativeRevision: 0,
+    content: "", savedContent: "", savedDiskContent: "", encoding: null,
     imageSrc: null, pdfData: null, error: null, conflict: false, saving: false, autoSavePaused: false,
   }));
   let loadInFlight: Promise<void> | null = null;
@@ -46,7 +53,10 @@ export function createFileDocument(projectPath: string, path: string, onActivity
   let refreshInFlight: Promise<void> | null = null;
   let generation = 0;
   let autoSavePauses = 0;
-  const dirty = () => store.getState().content !== store.getState().savedContent;
+  let fallback = false;
+  let nativeStatusVersion = 0;
+  let attached = false;
+  const dirty = () => store.getState().nativeDirty || store.getState().content !== store.getState().savedContent;
   const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
   function load(discardChanges = false): Promise<void> {
@@ -59,8 +69,29 @@ export function createFileDocument(projectPath: string, path: string, onActivity
     loadInFlight = (async () => {
       try {
         const status = await inspectProjectFile(projectPath, path);
-        let patch: Partial<FileDocumentState> = { status, conflict: false };
-        if (status.kind === "text") {
+        let patch: Partial<FileDocumentState> = { status, conflict: false, native: false };
+        const preferNative = status.kind === "text" && !fallback && canUseNativeEditor() &&
+          (status.nativeEditorRequired || !getPreviewKind(path));
+        if (preferNative) {
+          try {
+            await connectNativeDocuments(dispatchNativeEvent);
+          } catch (error) {
+            fallback = true;
+            console.warn("Native editor event subscription failed", error);
+          }
+        }
+        if (preferNative && !fallback) {
+          // The child reads its own snapshot. No full-text IPC for native documents.
+          patch = { ...patch, native: true, content: "", savedContent: "", savedDiskContent: "", encoding: "utf-8" };
+        } else if (status.kind === "text" && status.nativeEditorRequired) {
+          // Keep this read-only excerpt out of the full-text save path. A partial final
+          // code point stays buffered in the disposable decoder.
+          const chunk = await readProjectHexChunk(projectPath, path, 0, 64 * 1024);
+          const bytes = Uint8Array.from(atob(chunk.dataBase64), c => c.charCodeAt(0));
+          const excerpt = new TextDecoder().decode(bytes, { stream: true });
+          patch = { ...patch, status: { ...status, readOnly: true }, content: excerpt,
+            savedContent: excerpt, savedDiskContent: "", encoding: null };
+        } else if (status.kind === "text") {
           const file = await readProjectFile(projectPath, path);
           const content = documentText(file);
           patch = {
@@ -69,7 +100,21 @@ export function createFileDocument(projectPath: string, path: string, onActivity
             content, savedContent: content, savedDiskContent: file.content, encoding: file.encoding,
           };
         } else if (status.kind === "image") {
-          patch.imageSrc = (await readProjectImage(projectPath, path)).dataUrl;
+          if (isSvgFile(path)) {
+            try {
+              const file = await readProjectFile(projectPath, path);
+              const content = documentText(file);
+              patch = {
+                ...patch,
+                status: { ...status, readOnly: file.readOnly, sizeBytes: file.sizeBytes, largeFile: file.largeFile, modifiedAtMs: file.modifiedAtMs ?? status.modifiedAtMs },
+                content, savedContent: content, savedDiskContent: file.content, encoding: file.encoding,
+              };
+            } catch {
+              patch.imageSrc = (await readProjectImage(projectPath, path)).dataUrl;
+            }
+          } else {
+            patch.imageSrc = (await readProjectImage(projectPath, path)).dataUrl;
+          }
         } else if (status.kind === "pdf") {
           patch.pdfData = await readProjectPdf(projectPath, path);
         }
@@ -95,8 +140,21 @@ export function createFileDocument(projectPath: string, path: string, onActivity
         const status = await inspectProjectFile(projectPath, path);
         if (version !== generation || store.getState().saving) return;
         const previousStatus = store.getState().status;
-        if (status.modifiedAtMs === previousStatus?.modifiedAtMs && status.sizeBytes === previousStatus?.sizeBytes) return;
-        if (dirty()) store.setState({ conflict: true });
+        if (status.modifiedAtMs === previousStatus?.modifiedAtMs && status.sizeBytes === previousStatus?.sizeBytes) {
+          if (status.nativeEditorActive !== previousStatus?.nativeEditorActive) {
+            store.setState({ status: { ...previousStatus, nativeEditorActive: status.nativeEditorActive } });
+          }
+          return;
+        }
+        if (store.getState().native && attached) {
+          if (dirty()) {
+            store.setState({ conflict: true });
+          } else {
+            await nativeAction(projectPath, path, "reload");
+            if (version === generation) store.setState({ status, conflict: false, error: null });
+          }
+        } else if (dirty()) store.setState({ conflict: true, status: previousStatus &&
+          { ...previousStatus, nativeEditorActive: status.nativeEditorActive } });
         else await load();
       } catch (error) {
         if (version === generation) store.setState({ error: errorText(error) });
@@ -112,7 +170,27 @@ export function createFileDocument(projectPath: string, path: string, onActivity
     if (store.getState().autoSavePaused) return Promise.resolve(false);
     if (saveInFlight) return saveInFlight;
     if (!dirty()) return Promise.resolve(true);
-    if (store.getState().status?.readOnly || store.getState().status?.kind !== "text") return Promise.resolve(false);
+    if (store.getState().native) {
+      store.setState({ saving: true });
+      const beforeSave = nativeStatusVersion;
+      saveInFlight = nativeAction(projectPath, path, "save").then(() => {
+        // An edit can arrive after the saved event but before the IPC reply.
+        if (nativeStatusVersion !== beforeSave && dirty()) return false;
+        store.setState({ nativeDirty: false, conflict: false, error: null });
+        return true;
+      }).catch((error) => {
+        store.setState({ error: errorText(error) });
+        return false;
+      }).finally(() => {
+        saveInFlight = null;
+        store.setState({ saving: false });
+        onActivityComplete?.();
+      });
+      return saveInFlight;
+    }
+    if (store.getState().status?.nativeEditorActive ||
+        store.getState().status?.nativeEditorRequired) return Promise.resolve(false);
+    if (store.getState().status?.readOnly || (store.getState().status?.kind !== "text" && !isSvgFile(path))) return Promise.resolve(false);
     const version = ++generation;
     store.setState({ saving: true });
     saveInFlight = (async () => {
@@ -183,6 +261,14 @@ export function createFileDocument(projectPath: string, path: string, onActivity
   }
 
   async function discardChanges() {
+    if (store.getState().native) {
+      await saveInFlight;
+      await nativeAction(projectPath, path, "discard");
+      // Discard destroys the shared HWND. Reattach any surviving split view.
+      attached = false;
+      store.setState(s => ({ nativeDirty: false, conflict: false, error: null, nativeRevision: s.nativeRevision + 1 }));
+      return;
+    }
     const resume = pauseAutoSave();
     ++generation;
     // Clear edits synchronously so unmount cleanup and other hosts cannot save them.
@@ -197,20 +283,60 @@ export function createFileDocument(projectPath: string, path: string, onActivity
     }
   }
 
+  async function useWebFallback(reason: string) {
+    if (dirty() || attached || fallback) {
+      store.setState({ error: reason });
+      return;
+    }
+    fallback = true;
+    store.setState({ native: false, loading: true, status: null });
+    await load();
+  }
+
+  function nativeEvent(event: NativeDocumentEvent) {
+    if (!store.getState().native) return;
+    if (event.kind === "closed") {
+      attached = false;
+      return;
+    }
+    if (event.kind === "error" || event.kind === "saveFailed") {
+      if (event.message) store.setState({ error: event.message });
+      return;
+    }
+    if (event.kind === "status") {
+      nativeStatusVersion++;
+      attached = true;
+      if (event.dirty !== store.getState().nativeDirty) store.setState({ nativeDirty: event.dirty });
+    }
+    if (event.kind === "saved") {
+      const version = ++generation;
+      store.setState({ nativeDirty: false, conflict: false, error: null });
+      void inspectProjectFile(projectPath, path).then(status => {
+        if (generation !== version) return;
+        store.setState({ status });
+        window.dispatchEvent(new CustomEvent("krosna:git-refresh", { detail: { projectPath, path } }));
+      }).catch(e => { if (version === generation) store.setState({ error: errorText(e) }); });
+    }
+    window.dispatchEvent(new CustomEvent("krosna:native-document", { detail: event }));
+  }
+
   return {
     projectPath, path,
-    store, load, refresh, save, pauseAutoSave, discardChanges,
+    store, load, refresh, save, pauseAutoSave, discardChanges, nativeEvent, useWebFallback,
     isBusy: () => Boolean(loadInFlight || saveInFlight || refreshInFlight),
     setContent(content: string) { store.setState({ content }); },
   };
 }
 
 const documents = new Map<string, ReturnType<typeof createFileDocument>>();
+function dispatchNativeEvent(event: NativeDocumentEvent) {
+  findFileDocument(event.projectPath, event.path)?.nativeEvent(event);
+}
 // 包括辅助栏与暂时没有挂载视图的草稿，关闭时不能只检查主工作区标签。
 export function getUnsavedFileDocuments() {
   return [...documents.values()].filter((document) => {
     const state = document.store.getState();
-    return state.saving || state.content !== state.savedContent;
+    return state.saving || state.nativeDirty || state.content !== state.savedContent;
   }).map((document) => ({ projectPath: document.projectPath, path: document.path, document }));
 }
 interface FileDocumentLease {
@@ -242,7 +368,7 @@ function reconsiderDocumentCleanup(key: string, lease: FileDocumentLease) {
   }
   const state = document?.store.getState();
   // 忙碌和未保存草稿由状态订阅、异步完成回调再次检查，不轮询，也不丢弃编辑。
-  if (document?.isBusy() || state?.saving || state?.loading || state?.content !== state?.savedContent) return;
+  if (document?.isBusy() || state?.saving || state?.loading || state?.nativeDirty || state?.content !== state?.savedContent) return;
   stopDocumentCleanup(lease);
   documents.delete(key);
   leases.delete(key);

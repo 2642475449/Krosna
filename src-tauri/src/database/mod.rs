@@ -243,6 +243,10 @@ pub struct PersistentSettingsRecord {
     pub last_project_path: Option<String>,
     #[serde(default = "default_editor_font_size")]
     pub editor_font_size: i64,
+    #[serde(default)]
+    pub native_editor_recovery: bool,
+    #[serde(default)]
+    pub native_editor_ligatures: bool,
     pub terminal_font_size: i64,
     pub terminal_cursor_blink: bool,
     pub terminal_line_height: f64,
@@ -331,6 +335,8 @@ impl Default for PersistentSettingsRecord {
             project_open_behavior: default_project_open_behavior(),
             last_project_path: None,
             editor_font_size: default_editor_font_size(),
+            native_editor_recovery: false,
+            native_editor_ligatures: false,
             terminal_font_size: 14,
             terminal_cursor_blink: true,
             terminal_line_height: 1.0,
@@ -995,6 +1001,10 @@ impl Database {
             read_setting(&conn, "general.lastProjectPath")?.unwrap_or(settings.last_project_path);
         settings.editor_font_size =
             read_setting(&conn, "editor.fontSize")?.unwrap_or(settings.editor_font_size);
+        settings.native_editor_recovery =
+            read_setting(&conn, "editor.nativeRecovery")?.unwrap_or(false);
+        settings.native_editor_ligatures =
+            read_setting(&conn, "editor.nativeLigatures")?.unwrap_or(false);
         settings.auxiliary_dock_width = read_setting(&conn, "layout.auxiliaryDockWidth")?;
         settings.auxiliary_dock_widths = read_setting(&conn, "layout.auxiliaryDockWidths")?;
         settings.terminal_font_size =
@@ -1292,6 +1302,8 @@ impl Database {
             )?;
         }
         write_setting(&conn, "editor.fontSize", &settings.editor_font_size)?;
+        write_setting(&conn, "editor.nativeRecovery", &settings.native_editor_recovery)?;
+        write_setting(&conn, "editor.nativeLigatures", &settings.native_editor_ligatures)?;
         if let Some(width) = settings
             .auxiliary_dock_width
             .filter(|width| width.is_finite())
@@ -2176,6 +2188,19 @@ mod tests {
         assert_eq!(restored.network_proxy_mode, "system");
         assert_eq!(restored.network_custom_proxy_url, "");
         assert_eq!(restored.network_no_proxy, "localhost,127.0.0.1,::1");
+    }
+
+    #[test]
+    fn native_ligatures_are_opt_in_and_persisted() {
+        let database = Database::open_in_memory();
+        let mut settings = database.load_persistent_settings().unwrap();
+        assert!(!settings.native_editor_ligatures);
+        for enabled in [true, false] {
+            settings.native_editor_ligatures = enabled;
+            database.save_persistent_settings(&settings).unwrap();
+            let restored = database.load_persistent_settings().unwrap();
+            assert_eq!(restored.native_editor_ligatures, enabled);
+        }
     }
 
     #[test]

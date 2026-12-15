@@ -3,14 +3,31 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
+import { invoke } from "@tauri-apps/api/core";
+import { findFileDocument, getUnsavedFileDocuments } from "@/lib/fileDocument";
+import type { NativeDocumentEvent } from "@/lib/nativeDocument";
+import { useFileEditorStatusStore } from "@/store/slices/fileEditorStatus";
+import type { LegacyCompatiblePreviewMode } from "@/lib/filePreviewMode";
 import FileTabView from "./FileTabView";
 import AuxiliaryFileView from "./AuxiliaryFileView";
 import { inspectProjectFile, readProjectFile, readProjectImage, writeProjectFile, openInAssociatedApplication } from "@/lib/api";
 
 const app = vi.hoisted(() => ({
+  language: "zh_CN", editorFontSize: 14, nativeEditorRecovery: false,
   activeTheme: () => "light-glass" as const, registerFileDocument: vi.fn(), setTabDirty: vi.fn(), setTabMarkdownViewMode: vi.fn(), setSidebarCollapsed: vi.fn(),
   setActiveSidebarSection: vi.fn(), openFileTab: vi.fn(), promoteTab: vi.fn(),
-  tabsById: { main: { preview: true, markdownViewMode: "preview" as "edit" | "preview" } },
+  tabsById: { main: { preview: true, markdownViewMode: "preview" as LegacyCompatiblePreviewMode } },
+}));
+let notifyNative: (event: { payload: NativeDocumentEvent }) => void;
+vi.mock("@tauri-apps/api/event", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tauri-apps/api/event")>(),
+  listen: vi.fn(async (name, handle) => {
+    if (name === "native-editor-status") notifyNative = handle;
+    return () => {};
+  }),
+}));
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
 }));
 vi.mock("@/store", () => ({ useAppStore: (select: (state: typeof app) => unknown) => select(app) }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -18,6 +35,9 @@ vi.mock("@/i18n", () => ({ default: { t: (key: string, options: { limit: number 
 vi.mock("@/lib/api", () => ({
   inspectProjectFile: vi.fn(), readProjectFile: vi.fn(), writeProjectFile: vi.fn(),
   readProjectImage: vi.fn(), readProjectPdf: vi.fn(async () => new Uint8Array([1, 2, 3])),
+  parseProjectTable: vi.fn(async () => ({ path: "D:/t.xlsx", name: "t.xlsx", sheets: [] })),
+  parseProjectDocx: vi.fn(async () => ({ path: "D:/d.docx", name: "d.docx", markdown: "# Docx", media: {} })),
+  readProjectHexChunk: vi.fn(async () => ({ path: "D:/b.bin", name: "b.bin", sizeBytes: 4, modifiedAtMs: 100, offset: 0, length: 4, dataBase64: "AQIDBA==" })),
   openInAssociatedApplication: vi.fn(async () => undefined),
 }));
 vi.mock("@/lib/explorer", () => ({ revealExplorerPath: vi.fn() }));
@@ -25,13 +45,17 @@ vi.mock("@/lib/officePreview", () => ({ supportsOfficePreview: (path: string) =>
 vi.mock("@/components/markdown/MarkdownPreview", () => ({
   default: ({ content }: { content: string }) => createElement("article", { "data-preview": true }, content),
 }));
-vi.mock("@/components/editors/MonacoTextEditor", () => ({
+vi.mock("@/components/editors/TextEditor", () => ({
   default: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => createElement("div", null,
     createElement("pre", { "data-editor": true }, value),
     createElement("button", { onClick: () => onChange("# Edited in shared document") }, "Edit document")),
 }));
 vi.mock("@/components/pdf/PdfPreview", () => ({ default: () => createElement("div", { "data-pdf": true }, "PDF") }));
 vi.mock("@/components/documents/OfficeFilePreview", () => ({ default: () => createElement("div", { "data-office": true }, "Office") }));
+vi.mock("@/components/documents/DocxPreview", () => ({ default: () => createElement("div", { "data-docx": true }, "Docx") }));
+vi.mock("@/components/documents/TablePreview", () => ({ default: ({ liveDelimitedText }: { liveDelimitedText?: string | null }) => createElement("div", { "data-table": true }, liveDelimitedText ?? "Table") }));
+vi.mock("@/components/editors/PicturePreview", () => ({ default: ({ svgText }: { svgText?: string | null }) => createElement("div", { "data-picture": true }, svgText ?? "Picture") }));
+vi.mock("@/components/editors/HexViewer", () => ({ default: () => createElement("div", { "data-hex": true }, "Hex") }));
 vi.mock("antd", () => {
   const Pass = ({ children }: { children?: ReactNode }) => children;
   return {
@@ -56,6 +80,7 @@ let projectPath: string;
 beforeAll(async () => { await import("./markdown/MarkdownLiveEditor"); });
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(invoke).mockResolvedValue(undefined);
   app.tabsById.main.markdownViewMode = "preview";
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   projectPath = `D:/integration-${++sequence}`;
@@ -76,11 +101,12 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function auxiliary(
   path: string,
-  options?: { markdownViewMode?: "edit" | "preview"; onMarkdownViewModeChange?: (mode: "edit" | "preview") => void },
+  options?: { markdownViewMode?: LegacyCompatiblePreviewMode; onMarkdownViewModeChange?: (mode: LegacyCompatiblePreviewMode) => void },
 ) {
   return createElement(AuxiliaryFileView, {
     projectPath,
@@ -89,6 +115,70 @@ function auxiliary(
     ...options,
   });
 }
+
+it.each([["Main.java", 2048], ["large.ts", 314572800]] as const)("mounts %s inside the active tab without opening another window", async (name, sizeBytes) => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" } } });
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  const path = projectPath + "/" + name;
+  vi.mocked(inspectProjectFile).mockResolvedValue({
+    path, name, kind: "text", readOnly: sizeBytes > 1048576, largeFile: sizeBytes > 1048576,
+    sizeBytes, nativeEditorRequired: sizeBytes > 16777216, modifiedAtMs: 100,
+  });
+  const tab = (isActive: boolean) => createElement(FileTabView, { tabId: "main", projectPath, path, isActive });
+  await act(async () => root.render(tab(true)));
+  expect(readProjectFile).not.toHaveBeenCalled();
+  expect(host.querySelector("[data-native-editor-host]")).toBeTruthy();
+  expect(host.querySelector("[data-editor]")).toBeNull();
+  expect(invoke).toHaveBeenCalledWith("attach_native_editor", expect.objectContaining({
+    projectPath, path, config: expect.objectContaining({ line: 1, font_size: 14 }),
+  }));
+  const status = { projectPath, path, dirty: true, line: 2, column: 3, crlf: true,
+    insertSpaces: true, tabSize: name.endsWith(".ts") ? 2 : 4, readOnly: false, kind: "status" as const };
+  act(() => notifyNative({ payload: status }));
+  expect(useFileEditorStatusStore.getState().editors.main).toMatchObject({
+    eol: "CRLF", readOnly: false, insertSpaces: true, tabSize: status.tabSize,
+  });
+  expect(app.setTabDirty).toHaveBeenCalledWith("main", true);
+  expect(getUnsavedFileDocuments().some(doc => doc.path === path)).toBe(true);
+  await act(async () => root.render(tab(false)));
+  await act(async () => root.render(tab(true)));
+  expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "attach_native_editor")).toHaveLength(1);
+  const doc = findFileDocument(projectPath, path)!;
+  vi.mocked(invoke).mockRejectedValueOnce(new Error("disk changed"));
+  await act(async () => { expect(await doc.save()).toBe(false); });
+  expect(doc.store.getState().nativeDirty).toBe(true);
+  await act(async () => { await findFileDocument(projectPath, path)!.save(); });
+  expect(invoke).toHaveBeenCalledWith("native_editor_action", { projectPath, path, action: "save" });
+  expect(writeProjectFile).not.toHaveBeenCalled();
+  expect(openInAssociatedApplication).not.toHaveBeenCalled();
+  act(() => notifyNative({ payload: status }));
+  vi.mocked(invoke).mockImplementationOnce(async () => {
+    notifyNative({ payload: { ...status, kind: "saved", dirty: false } });
+    notifyNative({ payload: { ...status, column: 4 } });
+  });
+  await act(async () => { expect(await doc.save()).toBe(false); });
+  expect(doc.store.getState().nativeDirty).toBe(true);
+  await act(async () => { await doc.discardChanges(); });
+  expect(doc.store.getState().nativeDirty).toBe(false);
+  expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "attach_native_editor")).toHaveLength(2);
+  await act(async () => root.render(null));
+  expect(invoke).toHaveBeenCalledWith("detach_native_editor", expect.anything());
+});
+
+it("keeps a text file in the same tab when native startup fails", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" } } });
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  const path = projectPath + "/legacy.java";
+  vi.mocked(inspectProjectFile).mockResolvedValue({
+    path, name: "legacy.java", kind: "text", readOnly: false, largeFile: false,
+    sizeBytes: 1024, modifiedAtMs: 100,
+  });
+  vi.mocked(invoke).mockRejectedValueOnce(new Error("unsupported encoding"));
+  await act(async () => root.render(createElement(FileTabView, { tabId: "main", projectPath, path, isActive: true })));
+  expect(host.querySelector("[data-native-editor-host]")).toBeNull();
+  expect(host.querySelector("[data-editor]")?.textContent).toBe("# Initial shared document");
+  expect(openInAssociatedApplication).not.toHaveBeenCalled();
+});
 
 it("shares one disk read and live edits between the workspace and auxiliary hosts", async () => {
   const path = `${projectPath}/report.md`;
@@ -132,13 +222,31 @@ it("omits the redundant document toolbar in auxiliary file view and respects con
   expect(host.querySelector("[data-editor]")?.textContent).toBe("# Initial shared document");
 });
 
-it.each(["pdf", "docx", "bin"])("renders %s auxiliary files cleanly without an inline toolbar", async (extension) => {
+it.each(["pdf", "docx", "xlsx", "bin"])("renders %s auxiliary files cleanly without an inline toolbar", async (extension) => {
   const path = `${projectPath}/document.${extension}`;
   await act(async () => root.render(auxiliary(path)));
+  await act(() => vi.dynamicImportSettled());
   expect(host.querySelector("[data-file-document-toolbar]")).toBeNull();
   if (extension === "pdf") expect(host.querySelector("[data-pdf]")).not.toBeNull();
-  if (extension === "docx") expect(host.querySelector("[data-office]")).not.toBeNull();
-  if (extension === "bin") expect(host.querySelector("[data-empty]")?.textContent).toContain("fileTabs.binaryUnsupported");
+  if (extension === "docx") expect(host.querySelector("[data-docx]")).not.toBeNull();
+  if (extension === "xlsx") expect(host.querySelector("[data-table]")).not.toBeNull();
+  if (extension === "bin") expect(host.querySelector("[data-hex]")).not.toBeNull();
+});
+
+it("renders split source and live table preview for csv files", async () => {
+  const path = `${projectPath}/metrics.csv`;
+  vi.mocked(inspectProjectFile).mockResolvedValueOnce({
+    path, name: "metrics.csv", kind: "text", readOnly: false, modifiedAtMs: 100, sizeBytes: 24, largeFile: false,
+  });
+  vi.mocked(readProjectFile).mockResolvedValueOnce({
+    path, name: "metrics.csv", kind: "text", sizeBytes: 24, largeFile: false,
+    content: "col,val\na,1", encoding: "utf-8", readOnly: false, modifiedAtMs: 100,
+  });
+  await act(async () => root.render(auxiliary(path, { markdownViewMode: "split" })));
+  await act(() => vi.dynamicImportSettled());
+  expect(host.querySelector("[data-split-preview]")).not.toBeNull();
+  expect(host.querySelector("[data-editor]")?.textContent).toBe("col,val\na,1");
+  expect(host.querySelector("[data-table]")?.textContent).toBe("col,val\na,1");
 });
 
 
@@ -208,8 +316,9 @@ it.each(["text", "image"] as const)("shows a localized %s preview limit and offe
   expect(host.textContent).not.toContain("FILE_PREVIEW_TOO_LARGE");
   expect(host.querySelector("[data-editor]")).toBeNull();
   expect(host.querySelector("[data-preview]")).toBeNull();
-  const external = empty.querySelector<HTMLButtonElement>("button")!;
-  expect(external.textContent).toBe("common.openInAssociatedApp");
+  const buttons = Array.from(empty.querySelectorAll<HTMLButtonElement>("button"));
+  const external = buttons.find((button) => button.textContent === "common.openInAssociatedApp")!;
+  expect(external).toBeDefined();
   await act(async () => external.click());
   expect(openInAssociatedApplication).toHaveBeenCalledWith(path);
 });

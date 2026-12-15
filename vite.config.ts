@@ -56,8 +56,6 @@ export default defineConfig(async () => ({
   },
   clearScreen: false,
   build: {
-    // Monaco's offline editor core remains large even without compiler services.
-    // Keep a guardrail without warning on the intentional editor runtime chunk.
     chunkSizeWarningLimit: 4000,
     rollupOptions: {
       output: {

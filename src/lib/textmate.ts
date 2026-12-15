@@ -1,6 +1,5 @@
 import { createHighlighterCore } from "@shikijs/core";
 import { createOnigurumaEngine } from "@shikijs/engine-oniguruma";
-import type * as Monaco from "monaco-editor";
 import csharp from "@shikijs/langs/csharp";
 import diff from "@shikijs/langs/diff";
 import java from "@shikijs/langs/java";
@@ -61,7 +60,7 @@ export const TEXTMATE_LANGUAGES = {
   makefile: makefile,
   vue: vue,
 };
-// 编辑器与 Markdown 共用一次初始化，避免重复创建 WASM 和语法注册表。
+// Markdown 高亮复用一次初始化，避免重复创建 WASM 和语法注册表。
 let highlighterPromise: ReturnType<typeof createHighlighterCore> | undefined;
 export function getTextmateHighlighter() {
   return highlighterPromise ??= createHighlighterCore({
@@ -70,10 +69,6 @@ export function getTextmateHighlighter() {
     engine: createOnigurumaEngine(import("@shikijs/engine-oniguruma/wasm-inlined")),
   });
 }
-type Highlighter = Awaited<ReturnType<typeof getTextmateHighlighter>>;
-type Grammar = ReturnType<Highlighter["getLanguage"]>;
-type Stack = ReturnType<Grammar["tokenizeLine"]>["ruleStack"];
-
 export function textmateTokenScope(scopes: string[]): string {
   // 字符串与注释优先，避免其中的词被误认为普通代码。
   if (scopes.some((s) => s.startsWith("comment"))) {
@@ -92,55 +87,4 @@ export function textmateTokenScope(scopes: string[]): string {
     if (/variable.other.property|variable.other.object.property|variable.other.field/.test(scope)) return "property";
   }
   return "";
-}
-
-class TextmateState implements Monaco.languages.IState {
-  constructor(readonly stack: Stack | null = null) {}
-  clone() { return new TextmateState(this.stack); }
-  equals(other: Monaco.languages.IState) {
-    return other instanceof TextmateState && (this.stack === other.stack || !!(this.stack && other.stack && this.stack.equals(other.stack)));
-  }
-}
-export function createTextmateProvider(grammar: Grammar): Monaco.languages.TokensProvider {
-  return {
-    getInitialState: () => new TextmateState(),
-    tokenize(line, state) {
-      const previous = state as TextmateState;
-      if (line.length > 20000) return { tokens: [{ startIndex: 0, scopes: "" }], endState: previous };
-      const result = grammar.tokenizeLine(line, previous.stack, 100);
-      return {
-        tokens: result.tokens.map((token) => ({ startIndex: token.startIndex, scopes: textmateTokenScope(token.scopes) })),
-        endState: new TextmateState(result.ruleStack),
-      };
-    },
-  };
-}
-export async function installTextmate(monaco: Pick<typeof Monaco, "editor" | "languages">) {
-  const highlighter = await getTextmateHighlighter();
-  const installers = new Map<string, () => void>();
-  const pending = new Map<string, Promise<void>>();
-  for (const [id, grammar] of Object.entries(TEXTMATE_LANGUAGES)) {
-    const entry = monaco.languages.getLanguages().find((language) => language.id === id);
-    if (!entry) monaco.languages.register({ id });
-    // 等内置 provider 完成注册后再替换，防止首次打开文件时被覆盖。
-    const lazyEntry = entry as (Monaco.languages.ILanguageExtensionPoint & { loader?: () => Promise<unknown> }) | undefined;
-    const install = () => {
-      if (pending.has(id)) return;
-      const task = Promise.resolve().then(() => lazyEntry?.loader?.()).then(() => {
-        monaco.languages.setTokensProvider(id, createTextmateProvider(highlighter.getLanguage(grammar[0].name)));
-      }).catch((error: unknown) => {
-        pending.delete(id);
-        console.error(`TextMate language initialization failed: ${id}`, error);
-      });
-      pending.set(id, task);
-    };
-    installers.set(id, install);
-    monaco.languages.onLanguage(id, install);
-  }
-  // onLanguage 只触发一次，不会补发异步加载高亮前已经激活的语言。
-  // 同时覆盖现有模型、重新打开的模型以及语言切换，并按语言去重安装。
-  const installForModel = (model: Monaco.editor.ITextModel) => installers.get(model.getLanguageId())?.();
-  monaco.editor.onDidCreateModel(installForModel);
-  monaco.editor.onDidChangeModelLanguage(({ model }) => installForModel(model));
-  monaco.editor.getModels().forEach(installForModel);
 }

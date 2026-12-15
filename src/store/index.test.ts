@@ -8,6 +8,25 @@ import type { TabEntity } from "./types";
 import { getAgentUserResponseBaseline } from "@/lib/agentUserResponse";
 import { getSessionFeedback } from "@/lib/sessionFeedback";
 
+it("reuses the Git log for a repository without replacing the source file", () => {
+  const store = createAppStore();
+  const root = "D:/workspace/demo";
+  store.setState({
+    currentProject: { name: "demo", path: root },
+    projectWorkspaces: { [root]: createDefaultWorkspace() },
+  });
+  const file = store.getState().openFileTab(root + "/src/a.ts", { preview: false })!;
+  expect(store.getState().openGitLogTab("a.ts", "bad", root)).toBeNull();
+  const id = store.getState().openGitLogTab("src/a.ts", "1".repeat(40), root)!;
+  expect(store.getState().focusedTabId).toBe(id);
+  store.getState().openTab(file);
+  expect(store.getState().openGitLogTab("src/b.ts", "2".repeat(40), root)).toBe(id);
+  const state = store.getState();
+  expect(state.tabsById[id]?.gitLogTarget).toMatchObject({ hash: "2".repeat(40), root });
+  expect(state.tabsById[file]?.kind).toBe("file");
+  expect(state.panesById[state.activePaneId!].tabIds).toEqual([file, id]);
+});
+
 function createSession(
   id: string,
   name: string,
@@ -1509,9 +1528,10 @@ describe("git diff tab previews", () => {
 
 describe("editor typography persistence", () => {
   const originalEditorFontSize = useAppStore.getState().editorFontSize;
+  const nativeEditorLigatures = useAppStore.getState().nativeEditorLigatures;
 
   afterEach(() => {
-    useAppStore.setState({ editorFontSize: originalEditorFontSize });
+    useAppStore.setState({ editorFontSize: originalEditorFontSize, nativeEditorLigatures });
   });
 
   it("persists editor font size independently from terminal font size", () => {
@@ -1519,11 +1539,13 @@ describe("editor typography persistence", () => {
     applyPersistentSettingsToStore({
       ...baseSettings,
       editorFontSize: 16,
+      nativeEditorLigatures: true,
       terminalFontSize: 12,
     });
 
     const state = useAppStore.getState();
     expect(state.editorFontSize).toBe(16);
+    expect(getPersistentSettingsSnapshot().nativeEditorLigatures).toBe(true);
     expect(state.terminalFontSize).toBe(12);
   });
 });

@@ -178,15 +178,6 @@
   }
 }
 
-.monaco-editor .monaco-scrollable-element > .scrollbar {
-  border: 0 !important;
-  box-shadow: none !important;
-}
-
-.monaco-editor .scrollbar > .slider {
-  border-radius: 999px;
-}
-
 [data-theme="light-glass"] .app-main-content {
   background: transparent;
 }
@@ -256,7 +247,6 @@ html, body, #root {
 .app-shell textarea,
 .app-shell select,
 .app-shell [contenteditable="true"],
-.app-shell .monaco-editor,
 .app-shell .xterm,
 .app-shell .xterm * {
   user-select: text;
@@ -3039,7 +3029,7 @@ html, body, #root {
   justify-content: center;
 }
 
-/* 先均匀压缩标签，再滚动；固定操作区始终留在标签视口之外。 */
+/* 文件名按内容定宽，会话标签允许收缩，溢出时只滚动标签区域。 */
 .app-tabbar {
   min-width: 0;
   overflow: hidden;
@@ -3053,6 +3043,7 @@ html, body, #root {
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
+  overscroll-behavior: contain;
 }
 
 .app-tabbar-tab {
@@ -3061,24 +3052,94 @@ html, body, #root {
   min-width: 96px;
 }
 
+.app-tabbar-tab[data-file-tab] {
+  flex: 0 0 auto;
+  width: max-content;
+  min-width: 112px;
+  max-width: min(352px, 100%);
+}
+
 .app-tabbar-tab .app-tab-chrome {
   min-width: 0;
   width: 100%;
   padding-inline: 8px;
 }
 
-.app-tabbar-tab .app-tab-chrome > :first-child {
+.app-tabbar-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+}
+
+.app-tabbar-select > :first-child {
   flex-shrink: 0;
+}
+
+.app-tabbar-select:focus-visible {
+  outline: none;
+}
+
+.app-tabbar-tab .app-tab-chrome:has(.app-tabbar-select:focus-visible) {
+  outline: 2px solid var(--cs-focus-ring);
+  outline-offset: -2px;
 }
 
 .app-tabbar-title {
   font-size: 13px;
-  line-height: 20px;
+  line-height: 1.5;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.app-tabbar-tab[data-file-tab] .app-tab-chrome {
+  padding-inline: 10px 6px;
+  box-shadow: none;
+}
+
+.app-tabbar-tab[data-file-tab] .app-tabbar-title {
+  display: flex;
+  align-items: baseline;
+  font-weight: 500;
+}
+
+.app-tabbar-file-stem,
+.app-tabbar-extension {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-tabbar-file-stem {
+  min-width: 0;
+}
+
+.app-tabbar-extension {
+  flex: none;
+  max-width: 55%;
+  color: var(--cs-text-secondary);
+}
+
+.app-tabbar-unsaved {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--cs-primary);
+}
+
+.app-tabbar-tab[data-file-tab] .app-tab-chrome:is(:hover, :focus-within, [data-active="true"])
+  .app-tabbar-action:not(:has(.app-tabbar-unsaved)) > .tab-close-btn {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .app-tabbar-overflow-control {
@@ -5049,4 +5110,136 @@ html, body, #root {
 }
 .app-git-conflict-gutter {
   border-left: 2px solid var(--cs-warning);
+}
+
+/* Winc 风格文件预览与编辑器套件（遵循 --cs-* 扁平与浮层规则）。 */
+.app-picture-checkerboard {
+  background-color: var(--cs-bg-card-solid);
+  background-image:
+    linear-gradient(45deg, var(--cs-bg-hover) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--cs-bg-hover) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--cs-bg-hover) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--cs-bg-hover) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.app-preview-floating-pill,
+.app-table-inspector-card {
+  box-shadow: var(--cs-shadow-floating);
+}
+
+.app-preview-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--cs-radius-control);
+  background: transparent;
+  color: var(--cs-text-secondary);
+  font-size: 12px;
+  transition: background-color 140ms ease, color 140ms ease, transform 90ms ease;
+}
+
+.app-preview-pill-btn:hover:not(:disabled) {
+  background: var(--cs-bg-hover);
+  color: var(--cs-text-primary);
+}
+
+.app-preview-pill-btn[data-active="true"] {
+  background: var(--cs-bg-active);
+  color: var(--cs-primary);
+}
+
+.app-preview-pill-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.app-preview-pill-btn:disabled {
+  opacity: 0.38;
+}
+
+.app-preview-pill-btn:focus-visible {
+  outline: 2px solid var(--cs-primary);
+  outline-offset: 1px;
+}
+
+.app-preview-pill-percent {
+  min-width: 46px;
+  font-size: 12px;
+  color: var(--cs-text-primary);
+}
+
+.app-table-col-header,
+.app-table-row-header {
+  background: var(--cs-bg-header);
+  color: var(--cs-text-secondary);
+  cursor: pointer;
+}
+
+.app-table-col-header[data-active="true"],
+.app-table-row-header[data-active="true"] {
+  background: var(--cs-bg-active);
+  color: var(--cs-text-primary);
+}
+
+.app-table-cell {
+  background: var(--cs-bg-card-solid);
+  color: var(--cs-text-primary);
+  cursor: cell;
+}
+
+.app-table-cell[data-selected="true"] {
+  background: var(--cs-bg-active);
+  box-shadow: inset 0 0 0 1px var(--cs-primary);
+}
+
+.app-table-sheet-tab {
+  border: 0;
+  background: transparent;
+  color: var(--cs-text-secondary);
+}
+
+.app-table-sheet-tab:hover {
+  background: var(--cs-bg-hover);
+  color: var(--cs-text-primary);
+}
+
+.app-table-sheet-tab[data-active="true"] {
+  background: var(--cs-bg-active);
+  color: var(--cs-text-primary);
+  font-weight: 500;
+}
+
+.app-pdf-thumb-item:hover {
+  background: var(--cs-bg-hover);
+}
+
+.app-hex-byte,
+.app-hex-ascii {
+  border: 0;
+  border-radius: var(--cs-radius-control);
+  padding: 0 2px;
+  background: transparent;
+  line-height: 20px;
+}
+
+.app-hex-byte:hover,
+.app-hex-ascii:hover {
+  background: var(--cs-bg-hover);
+}
+
+.app-hex-byte[data-selected="true"],
+.app-hex-ascii[data-selected="true"] {
+  background: var(--cs-bg-active);
+  color: var(--cs-text-primary);
+}
+
+.app-hex-byte[data-focused="true"],
+.app-hex-ascii[data-focused="true"] {
+  outline: 1px solid var(--cs-primary);
+  outline-offset: -1px;
 }

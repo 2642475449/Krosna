@@ -89,6 +89,8 @@ export interface PersistentSettings {
   explorerContextMenuEnabled: boolean;
   lastProjectPath: string | null;
   editorFontSize: number;
+  nativeEditorRecovery?: boolean;
+  nativeEditorLigatures?: boolean;
   terminalFontSize: number;
   terminalCursorBlink: boolean;
   /** Legacy persistence field; current clients always write 1 and ignore incoming values. */
@@ -748,6 +750,8 @@ export interface ProjectFileContent {
 }
 
 export interface ProjectFileStatus {
+  nativeEditorActive?: boolean;
+  nativeEditorRequired?: boolean;
   path: string;
   name: string;
   kind: "text" | "image" | "pdf" | "binary";
@@ -1299,4 +1303,44 @@ export interface McpServerCatalog {
 export interface McpServerTestResult {
   success: boolean;
   message: string;
+}
+
+export interface TableMergeArea {
+  top: number;
+  left: number;
+  bottom: number;
+  right: number;
+}
+
+export interface TableSheetPayload {
+  name: string;
+  columns: number;
+  rowCount: number;
+  rows: string[][];
+  merges: TableMergeArea[];
+  truncated: boolean;
+  delimiter: string | null;
+}
+
+export interface TableDocumentPayload {
+  path: string;
+  name: string;
+  sheets: TableSheetPayload[];
+}
+
+export interface DocxPreviewPayload {
+  path: string;
+  name: string;
+  markdown: string;
+  media: Record<string, string>;
+}
+
+export interface HexChunkPayload {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  modifiedAtMs: number | null;
+  offset: number;
+  length: number;
+  dataBase64: string;
 }

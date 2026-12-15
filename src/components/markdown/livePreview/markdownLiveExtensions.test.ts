@@ -1,4 +1,5 @@
 import { EditorState } from "@codemirror/state";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
 import { history, isolateHistory, undo } from "@codemirror/commands";
 import { expect, it, vi } from "vitest";
@@ -12,6 +13,10 @@ it("replaces tables and diagrams only while their source is outside the active s
     projectPath: "/docs", filePath: "/docs/a.md", t: key => key, dark: false, save: vi.fn(),
     openExternal: vi.fn(), openProject: vi.fn(), previewImage: vi.fn(),
   }), livePreviewExtensions] });
+  // A headless state has no background parser. Finish this tiny fixture and
+  // publish its tree, even when the initial 20 ms parse slice was interrupted.
+  expect(ensureSyntaxTree(state, doc.length, Infinity)).not.toBeNull();
+  state = state.update({}).state;
   expect(state.field(livePreviewBlockField).size).toBe(2);
   state = state.update({ effects: focusLivePreview.of(true), selection: { anchor: doc.indexOf("**x**") } }).state;
   expect(state.field(livePreviewBlockField).size).toBe(1);

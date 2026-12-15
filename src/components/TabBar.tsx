@@ -28,7 +28,8 @@ import { useAppStore, type SplitDirection, type TabDropPosition } from "@/store"
 import { openInAssociatedApplication, openInFileManager } from "@/lib/api";
 import { revealExplorerPath } from "@/lib/explorer";
 import { inspectAgentClis } from "@/lib/api";
-import { getFileIconByName, isMarkdownFile } from "@/lib/fileIcon";
+import { getFileIconByName } from "@/lib/fileIcon";
+import { supportsPreviewModeToggle } from "@/lib/filePreviewMode";
 import { normalizeRepoRelativePath } from "@/lib/gitFileHistory";
 import { useTranslation } from "react-i18next";
 import { ShortcutHint } from "@/components/ui/ShortcutHint";
@@ -130,6 +131,18 @@ interface TabBarProps {
   activeTabId: string | null;
 }
 
+function FileTabLabel({ title }: { title: string }) {
+  // Truncate the basename only. Dotfiles and names without a suffix stay intact.
+  const dot = title.lastIndexOf(".");
+  const split = dot > 0 && dot < title.length - 1 && title.length - dot <= 12;
+  return (
+    <>
+      <bdi className="app-tabbar-file-stem">{split ? title.slice(0, dot) : title}</bdi>
+      {split && <span className="app-tabbar-extension">{title.slice(dot)}</span>}
+    </>
+  );
+}
+
 function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
   const resumeSession = useResumeSession();
   const closeKeys = useShortcutStore((s) => getAppShortcut(s.overrides, "closeTab"));
@@ -185,7 +198,7 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
   const ownsActiveDrag = dragState?.sourcePaneId === paneId;
   const activeTab = activeSessionId ? tabsById[activeSessionId] : undefined;
   const isActiveMarkdownTab = Boolean(
-    activeTab && activeTab.kind === "file" && isMarkdownFile(activeTab.resourceId)
+    activeTab && activeTab.kind === "file" && supportsPreviewModeToggle(activeTab.resourceId)
   );
   const activePdfToolbar = usePdfViewerToolbarStore((s) =>
     activeTab && activeTab.kind === "file" ? s.viewers[activeTab.id] : undefined
@@ -287,12 +300,15 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
     if (!list || !tab) return;
     const viewport = list.getBoundingClientRect();
     const bounds = tab.getBoundingClientRect();
-    if (bounds.left < viewport.left) list.scrollLeft += bounds.left - viewport.left;
+    if (bounds.left < viewport.left || bounds.width > viewport.width) list.scrollLeft += bounds.left - viewport.left;
     else if (bounds.right > viewport.right) list.scrollLeft += bounds.right - viewport.right;
   }, []);
 
   const tabLayoutKey = useMemo(
-    () => tabIds.map((id) => `${id}:${tabsById[id]?.pinned ? 1 : 0}`).join("\0"),
+    () => tabIds.map((id) => {
+      const tab = tabsById[id];
+      return `${id}:${tab?.kind}:${tab?.kind === "file" ? tab.title : ""}`;
+    }).join("\0"),
     [tabIds, tabsById],
   );
   const hasOverflowRef = useRef(hasOverflow);
@@ -302,30 +318,27 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
     const list = tabListRef.current;
     const bar = tabBarRef.current;
     if (!list || !bar) return;
-    let cachedMinimumWidth: number | null = null;
-    const measureMinimumWidth = () => {
-      const tabs = list.querySelectorAll<HTMLElement>("[data-tab-id]");
+    const tabs = list.querySelectorAll<HTMLElement>("[data-tab-id]");
+    const update = () => {
       let minWidth = 0;
       for (const tab of tabs) {
-        minWidth += Number.parseFloat(getComputedStyle(tab).minWidth) || tab.offsetWidth;
-      }
-      return minWidth;
-    };
-    const update = () => {
-      if (cachedMinimumWidth === null || (tabIds.length > 0 && cachedMinimumWidth === 0 && list.clientWidth > 0)) {
-        cachedMinimumWidth = measureMinimumWidth();
+        // File tabs keep their intrinsic widths. Session tabs can still shrink.
+        minWidth += tab.hasAttribute("data-file-tab")
+          ? tab.getBoundingClientRect().width || tab.offsetWidth
+          : Number.parseFloat(getComputedStyle(tab).minWidth) || tab.offsetWidth;
       }
       // 计算不含下拉按钮的可用宽度并增加 1px 滞回，避免临界宽度反复显隐。
       const availableWidth = list.clientWidth + (overflowControlRef.current?.offsetWidth ?? 0);
       const next = hasOverflowRef.current
-        ? cachedMinimumWidth > availableWidth - 1
-        : cachedMinimumWidth > availableWidth + 1;
+        ? minWidth > availableWidth - 1
+        : minWidth > availableWidth + 1;
       setHasOverflow((prev) => (prev === next ? prev : next));
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(bar);
     observer.observe(list);
+    for (const tab of tabs) if (tab.hasAttribute("data-file-tab")) observer.observe(tab);
     return () => observer.disconnect();
   }, [tabLayoutKey]);
 
@@ -339,7 +352,7 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
     setOpenTabMenuId(null);
   }, [currentProject?.path, paneId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const list = tabListRef.current;
     if (!list) return;
     // 仅滚动标签区域，避免把新建按钮或外层分栏一起滚走。
@@ -347,8 +360,9 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
     revealActiveTab();
     const observer = new ResizeObserver(revealActiveTab);
     observer.observe(list);
+    for (const tab of list.querySelectorAll<HTMLElement>("[data-file-tab]")) observer.observe(tab);
     return () => observer.disconnect();
-  }, [activeTabId, tabIds, revealTab]);
+  }, [activeTabId, tabLayoutKey, revealTab]);
 
   const loadAvailableAgents = useCallback(async (
     options?: { forceRefresh?: boolean; showLoading?: boolean },
@@ -837,13 +851,15 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
     const isSkillMarket = tab?.kind === "skill-market";
     const isFile = tab?.kind === "file" || tab?.kind === "diff" || tab?.kind === "file-version";
     const isFileHistory = tab?.kind === "file-history";
-    if (!isSettings && !isScheduledTasks && !isSkillMarket && !isFile && !isFileHistory && !session) return [];
+    const isGitLog = tab?.kind === "git-log";
+    if (!isSettings && !isScheduledTasks && !isSkillMarket && !isFile && !isFileHistory && !isGitLog && !session) return [];
     const fileHistoryTitle = isFileHistory
       ? t("gitFileHistory.tabTitle", { name: (tab?.resourceId ?? "").split(/[\\/]/).pop() ?? tab?.title ?? "" })
       : "";
     const title = isSettings ? t("common.settings")
       : isScheduledTasks ? t("scheduledTasks.title")
       : isSkillMarket ? t("settings.skillMarket.title")
+      : isGitLog ? t("gitFileHistory.logTitle")
       : isFileHistory ? fileHistoryTitle
       : tab?.title ?? session?.name ?? "";
     const fileVisual = isFile ? getFileIconByName(tab?.title ?? "") : null;
@@ -851,7 +867,7 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
       key: tabId,
       icon: isSettings ? <SettingOutlined /> : isScheduledTasks ? <ClockCircleOutlined />
         : isSkillMarket ? <ShopOutlined />
-        : isFileHistory ? <HistoryOutlined />
+        : isFileHistory || isGitLog ? <HistoryOutlined />
         : fileVisual
           ? <span style={{ color: fileVisual.color }}>{fileVisual.icon}</span>
           : <AgentIcon agentId={session?.agentId ?? "claude"} size={15} />,
@@ -880,10 +896,13 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
       <div
         ref={tabListRef}
         className="app-tabbar-tabs"
+        role="tablist"
+        aria-label={t("tabBar.allTabs")}
         onWheel={(event) => {
           const list = event.currentTarget;
-          if (list.scrollWidth <= list.clientWidth || event.deltaX !== 0) return;
-          list.scrollLeft += event.deltaY;
+          if (event.ctrlKey || list.scrollWidth <= list.clientWidth || event.deltaX !== 0) return;
+          const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1;
+          list.scrollLeft += event.deltaY * unit;
         }}
       >
       {openTabs.map((tabId) => {
@@ -901,10 +920,13 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
         const session = isSettings || isScheduledTasks || isSkillMarket || isFile || isDiff || isFileHistory || isFileVersion ? null : sessionById.get(tabId);
         const isDragging = draggingTabId === tabId;
         const fileVisual = (isFile || isDiff || isFileVersion) && tab?.title ? getFileIconByName(tab.title) : null;
-        const fileHistoryDisplayTitle = isFileHistory
+        const isGitLog = tab?.kind === "git-log";
+        const fileHistoryDisplayTitle = isGitLog ? t("gitFileHistory.logTitle") : isFileHistory
           ? t("gitFileHistory.tabTitle", { name: (tab?.resourceId ?? "").split(/[\\/]/).pop() ?? tab?.title ?? "" })
           : null;
-        if (!isSettings && !isScheduledTasks && !isSkillMarket && !isFile && !isDiff && !isFileHistory && !isFileVersion && !session) return null;
+        const title = isSettings ? t("common.settings") : isScheduledTasks ? t("scheduledTasks.title")
+          : isSkillMarket ? t("settings.skillMarket.title") : fileHistoryDisplayTitle ?? tab?.title ?? session?.name ?? "";
+        if (!isSettings && !isScheduledTasks && !isSkillMarket && !isFile && !isDiff && !isFileHistory && !isFileVersion && !isGitLog && !session) return null;
 
         return (
           <Dropdown
@@ -929,6 +951,7 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
           >
             <div
               data-tab-id={tabId}
+              data-file-tab={isFile ? "" : undefined}
               ref={(node) => {
                 tabRefs.current[tabId] = node;
               }}
@@ -1015,53 +1038,85 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
                 }}
                 onDoubleClick={() => promoteTab(tabId)}
               >
-                {isSettings ? (
-                  <SettingOutlined className="text-xs" />
-                ) : isScheduledTasks ? (
-                  <ClockCircleOutlined className="text-xs" />
-                ) : isSkillMarket ? (
-                  <ShopOutlined className="text-xs" />
-                ) : isFileHistory ? (
-                  <HistoryOutlined className="text-xs text-[var(--cs-primary)]" />
-                ) : isFile || isDiff || isFileVersion ? (
-                  <span className="text-xs inline-flex" style={{ color: fileVisual?.color }}>{fileVisual?.icon}</span>
-                ) : (
-                  <AgentActivityIcon
-                    agentId={session?.agentId ?? "claude"}
-                    active={session?.active}
-                    status={session?.status}
-                    size={15}
-                  />
-                )}
-                {isSettings ? (
-                  <span className="app-tabbar-title text-xs" title={t("common.settings")}>{t("common.settings")}</span>
-                ) : isScheduledTasks ? (
-                  <span className="app-tabbar-title text-xs" title={t("scheduledTasks.title")}>{t("scheduledTasks.title")}</span>
-                ) : isSkillMarket ? (
-                  <span className="app-tabbar-title text-xs" title={t("settings.skillMarket.title")}>{t("settings.skillMarket.title")}</span>
-                ) : isFile || isDiff || isFileHistory || isFileVersion ? (
-                  <Tooltip
-                    title={<><div>{fileHistoryDisplayTitle ?? tab?.title}</div><div>{filePath ?? diffPath}</div></>}
-                    mouseEnterDelay={0.5}
-                    open={suppressTabTooltips ? false : undefined}
-                  >
-                    <span className={`app-tabbar-title text-xs ${tab?.preview ? 'italic opacity-70' : ''}`}>
-                      {fileHistoryDisplayTitle ?? tab?.title}
-                      {tab?.dirty ? " *" : ""}
-                    </span>
-                  </Tooltip>
-                ) : (
-                  <Tooltip
-                    title={tab?.title ?? session!.name}
-                    mouseEnterDelay={0.5}
-                    open={suppressTabTooltips ? false : undefined}
-                  >
-                    <span className={`app-tabbar-title text-xs ${tab?.preview ? 'italic opacity-70' : ''}`}>
-                      {(tab?.title ?? session!.name) + (tab?.dirty ? " *" : "")}
-                    </span>
-                  </Tooltip>
-                )}
+                <button
+                  type="button"
+                  role="tab"
+                  className="app-tabbar-select"
+                  aria-label={tab?.dirty ? title + ", " + t("statusBar.file.unsaved") : title}
+                  aria-description={filePath ?? diffPath ?? undefined}
+                  aria-selected={isActive}
+                  tabIndex={isActive || (!activeTabId && tabId === openTabs[0]) ? 0 : -1}
+                  onKeyDown={(event) => {
+                    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+                    if (event.key === "Delete") {
+                      event.preventDefault();
+                      if (!event.repeat) void requestCloseTabs([tabId]);
+                      return;
+                    }
+                    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                    event.preventDefault();
+                    const tabs = Array.from(tabListRef.current!.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+                    const i = tabs.indexOf(event.currentTarget);
+                    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+                      : (i + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+                    const target = tabs[next];
+                    const id = target.closest<HTMLElement>("[data-tab-id]")?.dataset.tabId;
+                    if (!id) return;
+                    target.focus({ preventScroll: true });
+                    revealTab(id);
+                    setActiveSession(id, paneId);
+                  }}
+                >
+                  {isSettings ? (
+                    <SettingOutlined className="text-xs" />
+                  ) : isScheduledTasks ? (
+                    <ClockCircleOutlined className="text-xs" />
+                  ) : isSkillMarket ? (
+                    <ShopOutlined className="text-xs" />
+                  ) : isFileHistory || isGitLog ? (
+                    <HistoryOutlined className="text-xs text-[var(--cs-primary)]" />
+                  ) : isFile || isDiff || isFileVersion ? (
+                    <span className="text-xs inline-flex" style={{ color: fileVisual?.color }}>{fileVisual?.icon}</span>
+                  ) : (
+                    <AgentActivityIcon
+                      agentId={session?.agentId ?? "claude"}
+                      active={session?.active}
+                      status={session?.status}
+                      size={15}
+                    />
+                  )}
+                  {isSettings ? (
+                    <span className="app-tabbar-title text-xs" title={t("common.settings")}>{t("common.settings")}</span>
+                  ) : isScheduledTasks ? (
+                    <span className="app-tabbar-title text-xs" title={t("scheduledTasks.title")}>{t("scheduledTasks.title")}</span>
+                  ) : isSkillMarket ? (
+                    <span className="app-tabbar-title text-xs" title={t("settings.skillMarket.title")}>{t("settings.skillMarket.title")}</span>
+                  ) : isFile || isDiff || isFileHistory || isFileVersion || isGitLog ? (
+                    <Tooltip
+                      title={<><div>{fileHistoryDisplayTitle ?? tab?.title}</div><div>{filePath ?? diffPath}</div></>}
+                      mouseEnterDelay={0.5}
+                      open={suppressTabTooltips ? false : undefined}
+                    >
+                      <span className={`app-tabbar-title text-xs ${tab?.preview ? "italic" : ""}`}>
+                        {isFile ? <FileTabLabel title={title} /> : title + (tab?.dirty ? " *" : "")}
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <Tooltip
+                      title={tab?.title ?? session!.name}
+                      mouseEnterDelay={0.5}
+                      open={suppressTabTooltips ? false : undefined}
+                    >
+                      <span className={`app-tabbar-title text-xs ${tab?.preview ? 'italic opacity-70' : ''}`}>
+                        {(tab?.title ?? session!.name) + (tab?.dirty ? " *" : "")}
+                      </span>
+                    </Tooltip>
+                  )}
+                </button>
                 <span className="app-tabbar-action">
+                  {isFile && tab?.dirty && (
+                    <span className="app-tabbar-action-status app-tabbar-unsaved" aria-hidden="true" />
+                  )}
                   {session && (
                     <span className="app-tabbar-action-status">
                       <AgentSessionStatus session={session} visible={activeSessionId === tabId} />
@@ -1071,6 +1126,8 @@ function TabBar({ paneId, tabIds, activeTabId }: TabBarProps) {
                     type="text"
                     size="small"
                     aria-label={t("tabBar.closeTab")}
+                    aria-description={title}
+                    tabIndex={-1}
                     icon={<CloseOutlined style={{ fontSize: 10 }} />}
                     className="tab-close-btn !p-0 !w-5 !h-5 !min-w-0 flex items-center justify-center"
                     style={{ color: "var(--cs-text-tertiary)" }}

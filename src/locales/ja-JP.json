@@ -1,4 +1,12 @@
 {
+  "codeNavigation": {
+    "definition": "定義へ移動",
+    "references": "参照を検索",
+    "empty": "一致するシンボルがありません",
+    "partial": "検索上限に達したため、一部の結果のみ表示しています。",
+    "tooLarge": "シンボル移動は 2 MiB 以下のソースファイルに対応しています。",
+    "failed": "シンボルを検索できません。ファイルがプロジェクト内にあるか確認してください。"
+  },
   "sessionFeedback": {
     "starting": "起動中",
     "running": "実行中",
@@ -440,6 +448,7 @@
       "copyFailed": "パスをコピーできませんでした",
       "file": "ファイル",
       "position": "行 {{line}}、列 {{column}}",
+      "cursors": "{{count}} 個のカーソル",
       "saved": "保存済み",
       "unsaved": "未保存",
       "spaces": "スペース: {{count}}",
@@ -1421,6 +1430,14 @@
     "defaultValue": "現在の既定値: {{value}}"
   },
   "fileTabs": {
+    "nativeLigatures": "ネイティブエディターでプログラミング合字を使用",
+    "nativeRecovery": "クラッシュから復元できるよう、ネイティブエディターの未保存の変更をこの端末に記録する",
+    "previousChange": "前の変更",
+    "nextChange": "次の変更",
+    "nativeOpening": "エディターを起動中…",
+    "nativeShowHere": "ここにエディターを表示",
+    "nativeActive": "別の場所で編集中のため、ここでは読み取り専用です。",
+    "nativeExcerpt": "全文を開けません。{{size}} のうち先頭 64 KiB のみ読み取り専用で表示しています。",
     "externalChange": "ファイルが外部で変更されました。再読み込みするか、編集内容で上書きしてください。",
     "reloadFromDisk": "再読み込み",
     "overwriteFile": "上書き保存",
@@ -1507,7 +1524,27 @@
     "pdfFitPage": "ページに合わせる",
     "pdfReadingProgress": "PDF の閲覧進捗",
     "pdfPageCount": "{{current}} / {{total}} ページ",
-    "pdfPageAria": "PDF {{page}} ページ"
+    "pdfPageAria": "PDF {{page}} ページ",
+    "pdfToggleThumbnails": "サムネイルの表示切替",
+    "previewModeGroup": "ファイル表示モード",
+    "previewModeSource": "ソース",
+    "previewModeSplit": "分割",
+    "previewModePreview": "プレビュー",
+    "zoomFit": "ウィンドウに合わせる",
+    "zoomReset": "拡大率をリセット",
+    "svgParseFailed": "SVG マークアップが不完全なため、直前のプレビューを表示しています",
+    "svgEmpty": "SVG の内容が空です",
+    "svgMissingRoot": "ルート要素は <svg> である必要があります",
+    "tableSheetDefault": "シート {{index}}",
+    "tableTruncated": "一部省略",
+    "tableEmptyCell": "(空)",
+    "docxEmpty": "文書に読み取れる本文がありません",
+    "openHexView": "16 進数で表示",
+    "hexSelectedBytes": "{{count}} バイト選択中",
+    "hexCopyHex": "16 進数をコピー",
+    "hexCopyAscii": "ASCII をコピー",
+    "hexEmptyFile": "空のファイル (0 バイト)",
+    "mermaidPreviewEmpty": "描画できる Mermaid 図がまだありません"
   },
   "terminal": {
     "inputClosed": "このターミナルは閉じられたため、入力できません。",
@@ -2984,13 +3021,12 @@
       "managePrivacy": "データとプライバシー設定へ",
       "localFirstBadge": "ローカル保存",
       "thirdPartyNotices": "サードパーティライセンス",
-      "thirdPartyNoticesDesc": "Tauri、React、Monaco、xterm.js など",
+      "thirdPartyNoticesDesc": "Tauri、React、xterm.js など",
       "viewThirdParty": "オープンソース謝辞",
       "thirdPartyModalTitle": "サードパーティソフトウェア謝辞とライセンス",
       "thirdPartyNoticeIntro": "Krosna はオープンソースコミュニティの理念を尊重し、以下の優れたライブラリに深く感謝いたします：",
       "thirdPartyTauri": "Rust ベースの安全で軽量なデスクトップアプリ構築フレームワーク",
       "thirdPartyReact": "モダンなユーザーインターフェースを構築するフロントエンドライブラリ",
-      "thirdPartyMonaco": "VS Code を駆動する高機能コードエディタ",
       "thirdPartyXterm": "高速で多機能なフロントエンドターミナルコンポーネント",
       "thirdPartyAntd": "エンタープライズ向け React UI コンポーネントライブラリ",
       "thirdPartyPty": "クロスプラットフォーム擬似端末 (PTY) ランタイム",
@@ -3745,6 +3781,8 @@
     }
   },
   "gitFileHistory": {
+    "parents": "親コミット",
+    "logTitle": "Git ログ",
     "tabTitle": "{{name}} · 履歴",
     "toggleBranchTree": "ブランチツリーを表示/非表示",
     "searchPlaceholder": "メッセージまたはハッシュで絞り込み (Ctrl+F)",
