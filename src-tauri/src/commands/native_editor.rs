@@ -219,7 +219,8 @@ pub(crate) mod platform {
                 if side == 0 {
                     (0, half)
                 } else {
-                    (half + 1, self.width.max(0) - half - 1)
+                    // The right child draws the connector from its first pixel.
+                    (half, self.width.max(0) - half)
                 }
             };
             let visible = self.shown() && (!split || self.width >= 3);

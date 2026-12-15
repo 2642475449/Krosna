@@ -59,13 +59,25 @@ async fn exercise(window: WebviewWindow) -> Result<(), String> {
         if hwnds.len() != if split { 2 } else { 1 } {
             return Err("Missing native children".into());
         }
-        for visible in [true, false, true] {
+        for (visible, width) in [(true, 800), (false, 800), (true, 801)] {
             let bounds = serde_json::from_value(
-                json!({"x":0,"y":0,"width":800,"height":360,"visible":visible}),
+                json!({"x":0,"y":0,"width":width,"height":360,"visible":visible}),
             )
             .unwrap();
             update_native_diff(window.clone(), id.clone(), Some(bounds), None, None, None).await?;
             wait_for(|| {
+                if split && visible {
+                    let mut panes = [RECT::default(); 2];
+                    for (&hwnd, rect) in hwnds.iter().zip(&mut panes) {
+                        if unsafe { GetWindowRect(HWND(hwnd as _), rect) }.is_err() {
+                            return false;
+                        }
+                    }
+                    panes.sort_by_key(|r| r.left);
+                    if panes[0].right != panes[1].left || panes[1].right - panes[0].left != width {
+                        return false;
+                    }
+                }
                 hwnds
                     .iter()
                     .all(|h| unsafe { IsWindowVisible(HWND(*h as _)).as_bool() == visible })

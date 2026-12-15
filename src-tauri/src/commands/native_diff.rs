@@ -466,7 +466,7 @@ mod platform {
         use serde_json::json;
 
         #[test]
-        fn split_leaves_one_pixel_and_clips_overlays_per_child() {
+        fn split_clips_overlays_at_the_shared_edge() {
             let b: Bounds = serde_json::from_value(json!({
                 "x":50, "y":80, "width":301, "height":200, "visible":true,
                 "occlusions":[
@@ -499,12 +499,12 @@ mod platform {
             else {
                 unreachable!()
             };
-            assert_eq!((x, width, visible), (201, 150, true));
+            assert_eq!((x, width, visible), (200, 151, true));
             assert_eq!(occlusions.len(), 2);
             let first = occlusions[0];
             let last = occlusions[1];
-            assert_eq!((first.x, first.width), (0, 12));
-            assert_eq!((last.x, last.width, last.height), (138, 12, 9));
+            assert_eq!((first.x, first.width), (0, 13));
+            assert_eq!((last.x, last.width, last.height), (139, 12, 9));
             assert!(matches!(
                 b.child_command(false, 0),
                 Action::Bounds {
@@ -514,6 +514,29 @@ mod platform {
                     ..
                 }
             ));
+        }
+
+        #[test]
+        fn split_covers_every_physical_pixel_once() {
+            for width in [3, 4, 800, 801, 1920, 2561] {
+                let bounds: Bounds = serde_json::from_value(json!({
+                    "x":37,"y":0,"width":width,"height":120,"visible":true
+                }))
+                .unwrap();
+                let edges = |side| match bounds.child_command(true, side) {
+                    Action::Bounds {
+                        x,
+                        width,
+                        visible: true,
+                        ..
+                    } => (x, x + width),
+                    _ => unreachable!(),
+                };
+                let (start, left_end) = edges(0);
+                let (right_start, end) = edges(1);
+                assert_eq!(left_end, right_start);
+                assert_eq!((start, end), (37, 37 + width));
+            }
         }
 
         #[test]
