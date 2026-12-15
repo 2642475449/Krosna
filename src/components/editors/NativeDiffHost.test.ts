@@ -169,6 +169,16 @@ it.each(["open", "event", "update"])("falls back to CodeMirror after %s failure 
   expect(parent.querySelector("[data-native-diff-host]")).toBeNull();
 });
 
+it("keeps More last without separate Git and file list buttons", async () => {
+  await render();
+  const layout = parent.querySelector('button[aria-label="diffTools.unified"]')!;
+  const buttons = layout.parentElement!.querySelectorAll("button");
+  const labels = Array.from(buttons, button => button.getAttribute("aria-label"));
+  expect(labels.at(-1)).toBe("diffTools.more");
+  expect(labels).not.toContain("Git");
+  expect(labels).not.toContain("diffTools.files");
+});
+
 it("routes toolbar commands to the live diff and restores native rendering after folding and wrapping", async () => {
   const refresh = vi.fn(async () => {});
   const same = Array.from({ length: 24 }, (_, i) => "same " + i).join("\n");

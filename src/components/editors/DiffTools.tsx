@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { App, Dropdown, type MenuProps } from "antd";
-import { DownOutlined, EllipsisOutlined, FileSearchOutlined, FolderOpenOutlined, ReloadOutlined } from "@ant-design/icons";
+import { EllipsisOutlined, FileSearchOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/store";
 
@@ -25,7 +25,7 @@ export function DiffTools(props: Props) {
   const { t } = useTranslation();
   const { message } = App.useApp();
   const [busy, setBusy] = useState(false);
-  const [menu, setMenu] = useState<"more" | "git" | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const shown = useAppStore(s => s.activeSidebarSection === "git" && !s.sidebarCollapsed && s.sidebarGitGraphCollapsed);
   const { path, split, wrap, collapse, onRefresh, onOpenFile } = props;
 
@@ -80,25 +80,11 @@ export function DiffTools(props: Props) {
       catch { void message.error(t("common.copyFailed")); }
     } }] : []),
   ];
-  function dropdown(key: "more" | "git", items: MenuProps["items"]) {
-    const label = key === "git" ? "Git" : t("diffTools.more");
-    return (
-      <Dropdown trigger={["click"]} placement="bottomRight" open={menu === key}
-        onOpenChange={open => setMenu(open ? key : null)}
-        menu={{ items, selectedKeys: [props.ignoreTrim ? "trim" : "", wrap ? "wrap" : "", collapse ? "collapse" : "", shown ? "files" : ""],
-          onClick: () => setMenu(null) }}>
-        <button type="button" title={label} aria-label={label} aria-haspopup="menu" aria-expanded={menu === key}
-          className={button + (key === "git" ? " hidden !w-auto gap-1 border border-[var(--cs-border-sidebar)] px-2 !text-xs @[1020px]:inline-flex" : " inline-flex")}>
-          {key === "git" ? <>Git <DownOutlined style={{ fontSize: 9 }} /></> : <EllipsisOutlined />}
-        </button>
-      </Dropdown>
-    );
-  }
+  const moreLabel = t("diffTools.more");
 
   return (
     <>
       <span aria-hidden className="mx-1 h-4 w-px bg-[var(--cs-border-sidebar)]" />
-      {dropdown("more", more)}
       {tools.map(tool => (
         <button key={tool.key} type="button" aria-label={tool.label} title={tool.label}
           aria-pressed={"active" in tool ? tool.active : undefined} disabled={tool.key === "refresh" && busy}
@@ -106,11 +92,14 @@ export function DiffTools(props: Props) {
           {tool.icon}
         </button>
       ))}
-      {dropdown("git", git)}
-      <button type="button" title={t("diffTools.files")} aria-label={t("diffTools.files")} aria-pressed={shown}
-        className={button + " hidden @[1020px]:inline-flex"} onClick={toggleFiles}>
-        <FolderOpenOutlined />
-      </button>
+      <Dropdown trigger={["click"]} placement="bottomRight" open={menuOpen} onOpenChange={setMenuOpen}
+        menu={{ items: more, selectedKeys: [props.ignoreTrim ? "trim" : "", wrap ? "wrap" : "", collapse ? "collapse" : "", shown ? "files" : ""],
+          onClick: () => setMenuOpen(false) }}>
+        <button type="button" title={moreLabel} aria-label={moreLabel} aria-haspopup="menu" aria-expanded={menuOpen}
+          className={button + " inline-flex"}>
+          <EllipsisOutlined />
+        </button>
+      </Dropdown>
     </>
   );
 }
