@@ -1429,6 +1429,18 @@
     "readOnly": "読み取り専用",
     "defaultValue": "現在の既定値: {{value}}"
   },
+  "diffTools": {
+    "more": "その他の操作",
+    "find": "検索",
+    "refresh": "差分を更新",
+    "wrap": "行を折り返す",
+    "collapse": "変更のない行を折りたたむ",
+    "unified": "インライン表示に切り替え",
+    "split": "左右に並べて表示",
+    "files": "Git ファイル一覧の表示切り替え",
+    "copy": "相対パスをコピー",
+    "failed": "差分を更新できませんでした"
+  },
   "fileTabs": {
     "nativeLigatures": "ネイティブエディターでプログラミング合字を使用",
     "nativeRecovery": "クラッシュから復元できるよう、ネイティブエディターの未保存の変更をこの端末に記録する",
@@ -1480,6 +1492,7 @@
     "markdownViewImage": "画像を表示",
     "markdownFollowLink": "Ctrl または ⌘ を押しながらクリックして開く",
     "markdownSearch": {
+      "$ unchanged lines": "変更のない $ 行",
       "Find": "検索",
       "Replace": "置換後の文字列",
       "next": "次へ",

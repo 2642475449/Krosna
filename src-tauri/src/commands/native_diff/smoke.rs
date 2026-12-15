@@ -64,7 +64,7 @@ async fn exercise(window: WebviewWindow) -> Result<(), String> {
                 json!({"x":0,"y":0,"width":800,"height":360,"visible":visible}),
             )
             .unwrap();
-            update_native_diff(window.clone(), id.clone(), Some(bounds), None, None).await?;
+            update_native_diff(window.clone(), id.clone(), Some(bounds), None, None, None).await?;
             wait_for(|| {
                 hwnds
                     .iter()
@@ -77,6 +77,7 @@ async fn exercise(window: WebviewWindow) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
         wait_for(|| platform::current_index(window.label(), &id) == Some(1)).await?;
+        update_native_diff(window.clone(), id.clone(), None, None, None, Some(true)).await?;
         close_native_diff(window.clone(), id).await;
         wait_for(|| children(parent).is_empty()).await?;
     }

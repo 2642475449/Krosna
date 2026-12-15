@@ -8,6 +8,8 @@ import { canUseNativeEditor } from "@/lib/nativeEditor";
 import { useAppStore } from "@/store";
 import { accessMode, codeExtensions, loadSyntax, matchLanguage, syntax, useSearchPhrases } from "./editorCore";
 import { EditorContextMenu } from "./EditorContextMenu";
+import { openSearchPanel } from "@codemirror/search";
+import { DiffTools } from "./DiffTools";
 import NativeDiffHost from "./NativeDiffHost";
 
 export interface DiffViewerProps {
@@ -19,13 +21,15 @@ export interface DiffViewerProps {
   originalLabel: string;
   modifiedLabel: string;
   sideBySide?: boolean;
+  onRefresh?: () => Promise<void>;
+  onOpenFile?: () => void;
 }
 
 const phrases = new Compartment();
 const diffConfig = { scanLimit: 1000, timeout: 60 };
 
 const diffTheme = EditorView.theme({
-  ".cm-mergeView & .cm-scroller": { overflow: "visible", overscrollBehavior: "auto" },
+  ".cm-mergeView & .cm-scroller": { overflowX: "auto", overscrollBehavior: "auto" },
   ".cm-mergeView & .cm-panels": { position: "sticky", top: "0", zIndex: "5" },
   ".cm-mergeView &.cm-merge-a": { borderRight: "1px solid var(--cs-border-sidebar)" },
   ".cm-content": { paddingBottom: "12vh" },
@@ -100,7 +104,7 @@ function reveal(comparison: Comparison, index: number) {
 }
 
 export function DiffViewer({
-  tabId, isActive = true, original, modified, originalLabel, modifiedLabel, filePath, sideBySide = true,
+  tabId, isActive = true, original, modified, originalLabel, modifiedLabel, filePath, sideBySide: initialSplit = true, onRefresh, onOpenFile,
 }: DiffViewerProps) {
   const { t } = useTranslation();
   const fontSize = useAppStore((s) => s.editorFontSize ?? 13);
@@ -110,7 +114,19 @@ export function DiffViewer({
   const comparison = useRef<Comparison | null>(null);
   const [navigation, setNavigation] = useState({ count: 0, index: -1, added: 0, removed: 0 });
   const [fallback, setFallback] = useState(false);
-  const native = !fallback && canUseNativeEditor();
+  const resume = useRef(0);
+  useLayoutEffect(() => { resume.current = 0; }, [filePath, original, modified]);
+  function changeDisplay(action: () => void) {
+    resume.current = Math.max(0, navigation.index);
+    action();
+  }
+  const [layout, setLayout] = useState<boolean>();
+  const sideBySide = layout ?? initialSplit;
+  const [wrap, setWrap] = useState(() => !canUseNativeEditor());
+  const [collapse, setCollapse] = useState(false);
+  // Use visual line wrapping and fold decorations without altering the source text.
+  const native = !fallback && !wrap && !collapse && canUseNativeEditor();
+  const nativeFind = useRef<(() => void) | null>(null);
   const nativeMove = useRef<((direction: DiffNavigationDirection) => void) | null>(null);
 
   useLayoutEffect(() => { initialLabels.current = labels; }, [labels]);
@@ -119,8 +135,9 @@ export function DiffViewer({
     const parent = host.current;
     if (native || !parent) return;
     const language = matchLanguage(filePath ?? modifiedLabel);
+    const collapseUnchanged = collapse ? { margin: 3, minSize: 4 } : undefined;
     const extensions = (label: string) => [
-      diffTheme, codeExtensions, accessMode(true), EditorView.lineWrapping, highlightActiveLine(),
+      diffTheme, codeExtensions, accessMode(true), wrap ? EditorView.lineWrapping : [], highlightActiveLine(),
       syntax.of(language?.support ?? []), phrases.of(initialLabels.current),
       EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false" }),
     ];
@@ -129,7 +146,7 @@ export function DiffViewer({
       parent,
       a: { doc: original, extensions: extensions(originalLabel) },
       b: { doc: modified, extensions: extensions(modifiedLabel) },
-      diffConfig,
+      diffConfig, collapseUnchanged,
     }) : null;
     if (merge) merge.dom.style.height = "100%";
     const b = merge?.b ?? new EditorView({
@@ -140,12 +157,12 @@ export function DiffViewer({
         unifiedMergeView({
           original: Text.of(original.split(/\r\n?|\n/)),
           mergeControls: false,
-          diffConfig,
+          diffConfig, collapseUnchanged,
         }),
       ],
     });
     const chunks = getChunks(b.state)?.chunks ?? [];
-    const index = chunks.length ? 0 : -1;
+    const index = Math.min(resume.current, chunks.length - 1);
     comparison.current = { a: merge?.a, b, chunks, index, revealed: false };
     const before = merge?.a.state.doc ?? getOriginalDoc(b.state);
     let added = 0, removed = 0;
@@ -161,7 +178,7 @@ export function DiffViewer({
       if (merge) merge.destroy();
       else b.destroy();
     };
-  }, [native, filePath, originalLabel, modifiedLabel, original, modified, sideBySide]);
+  }, [native, filePath, originalLabel, modifiedLabel, original, modified, sideBySide, wrap, collapse]);
 
   useLayoutEffect(() => {
     const current = comparison.current;
@@ -172,7 +189,7 @@ export function DiffViewer({
       if (isActive) view.requestMeasure();
     }
     if (isActive && !current.revealed) reveal(current, current.index);
-  }, [native, isActive, fontSize, labels, filePath, originalLabel, modifiedLabel, original, modified, sideBySide]);
+  }, [native, isActive, fontSize, labels, filePath, originalLabel, modifiedLabel, original, modified, sideBySide, wrap, collapse]);
 
   function move(direction: DiffNavigationDirection) {
     if (native) return nativeMove.current?.(direction);
@@ -195,7 +212,7 @@ export function DiffViewer({
     >
       <div className="@container shrink-0 border-b border-[var(--cs-border-sidebar)]">
         <div role="group" aria-label={originalLabel + " → " + modifiedLabel}
-          className="grid h-[31px] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center overflow-hidden whitespace-nowrap text-xs text-[var(--cs-text-secondary)] @[420px]:grid-cols-[45%_minmax(0,1fr)_auto] @[620px]:grid-cols-[50%_minmax(0,1fr)_auto]">
+          className="grid h-[31px] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center overflow-hidden whitespace-nowrap text-xs text-[var(--cs-text-secondary)] @[420px]:grid-cols-[36%_minmax(0,1fr)_auto] @[620px]:grid-cols-[50%_minmax(0,1fr)_auto]">
           <div className="flex min-w-0 items-center gap-2 pl-2 pr-1 @[420px]:px-3" title={filePath}>
             <span title={t("fileTabs.readOnly")} className="hidden shrink-0 text-[var(--cs-text-tertiary)] @[420px]:inline-flex">
               <svg aria-hidden width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35">
@@ -215,7 +232,7 @@ export function DiffViewer({
             <span aria-live="polite" className="px-1.5 font-mono text-[11px] tabular-nums">
               {navigation.index + 1} / {navigation.count}
             </span>
-            <span className="mx-1 hidden items-center gap-2 border-r border-[var(--cs-border-sidebar)] pr-2 font-mono text-[11px] tabular-nums @[380px]:flex">
+            <span className="mx-1 hidden items-center gap-2 border-r border-[var(--cs-border-sidebar)] pr-2 font-mono text-[11px] tabular-nums @[460px]:flex">
               <span className="text-[var(--cs-success)]" title={t("sidebar.gitGraphTooltipInsertions", { count: navigation.added })}>+{navigation.added}</span>
               <span className="text-[var(--cs-danger)]" title={t("sidebar.gitGraphTooltipDeletions", { count: navigation.removed })}>−{navigation.removed}</span>
             </span>
@@ -240,6 +257,17 @@ export function DiffViewer({
                 </button>
               );
             })}
+            <DiffTools path={filePath} split={sideBySide} wrap={wrap} collapse={collapse}
+              onRefresh={onRefresh} onOpenFile={onOpenFile}
+              onSplit={() => changeDisplay(() => setLayout(!sideBySide))}
+              onWrap={() => changeDisplay(() => setWrap(!wrap))}
+              onCollapse={() => changeDisplay(() => setCollapse(!collapse))}
+              onFind={() => {
+                if (native) return nativeFind.current?.();
+                const views = comparison.current;
+                if (views) openSearchPanel(!modified && views.a ? views.a : views.b);
+              }}
+            />
           </div>
         </div>
       </div>
@@ -252,6 +280,8 @@ export function DiffViewer({
           sideBySide={sideBySide}
           fontSize={fontSize}
           isActive={isActive}
+          resume={resume}
+          find={nativeFind}
           move={nativeMove}
           onNavigation={setNavigation}
           onError={error => {

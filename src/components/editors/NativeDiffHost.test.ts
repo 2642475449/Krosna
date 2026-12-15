@@ -168,3 +168,34 @@ it.each(["open", "event", "update"])("falls back to CodeMirror after %s failure 
   expect(parent.textContent).toContain("+1");
   expect(parent.querySelector("[data-native-diff-host]")).toBeNull();
 });
+
+it("routes toolbar commands to the live diff and restores native rendering after folding and wrapping", async () => {
+  const refresh = vi.fn(async () => {});
+  const same = Array.from({ length: 24 }, (_, i) => "same " + i).join("\n");
+  await render({ original: same + "\nbefore", modified: same + "\nafter", onRefresh: refresh });
+  const click = (tool: string) => act(async () => {
+    parent.querySelector<HTMLButtonElement>('[aria-label="diffTools.' + tool + '"]')!.click();
+  });
+  await click("refresh");
+  expect(refresh).toHaveBeenCalledOnce();
+  await click("find");
+  expect(calls("update_native_diff").at(-1)).toMatchObject({ findRight: true });
+  await act(async () => { parent.querySelector<HTMLButtonElement>('[aria-keyshortcuts="F7"]')!.click(); });
+  await click("unified");
+  expect(calls("update_native_diff").at(-1)).toMatchObject({ index: 1 });
+  expect(calls("open_native_diff").at(-1)).toMatchObject({ sideBySide: false });
+  await click("wrap");
+  expect(parent.querySelector(".cm-lineWrapping")).toBeTruthy();
+  await click("collapse");
+  expect(parent.querySelector(".cm-collapsedLines")).toBeTruthy();
+  await click("split");
+  expect(parent.querySelectorAll(".cm-editor")).toHaveLength(2);
+  expect(parent.querySelectorAll(".cm-collapsedLines")).toHaveLength(2);
+  await click("wrap");
+  expect(parent.querySelector(".cm-lineWrapping")).toBeNull();
+  await click("find");
+  expect(parent.querySelector(".cm-search")).toBeTruthy();
+  await click("collapse");
+  expect(parent.querySelector(".cm-editor")).toBeNull();
+  expect(calls("open_native_diff").at(-1)).toMatchObject({ sideBySide: true });
+});

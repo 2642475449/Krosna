@@ -10,6 +10,8 @@ interface NativeDiffHostProps extends NativeDiffInput {
   isActive: boolean;
   tabId?: string;
   fontSize: number;
+  resume: RefObject<number>;
+  find: RefObject<(() => void) | null>;
   move: RefObject<((direction: DiffNavigationDirection) => void) | null>;
   onNavigation: (navigation: DiffNavigation) => void;
   onError: (error: unknown) => void;
@@ -33,7 +35,7 @@ function handleShortcut(tabId: string | undefined, action: "close" | "nextTab" |
 }
 
 export default function NativeDiffHost({
-  path, original, modified, sideBySide, isActive, fontSize, tabId, move, onNavigation, onError,
+  path, original, modified, sideBySide, isActive, fontSize, tabId, resume, find, move, onNavigation, onError,
 }: NativeDiffHostProps) {
   const { t } = useTranslation();
   const locale = useAppStore(s => s.language ?? "en");
@@ -51,15 +53,17 @@ export default function NativeDiffHost({
     const current = createNativeDiffSession({ path, original, modified, sideBySide },
       navigation => { setLoading(false); callbacks.current.onNavigation(navigation); },
       key => handleShortcut(callbacks.current.tabId, key),
-      error => callbacks.current.onError(error));
+      error => callbacks.current.onError(error), resume.current);
     session.current = current;
+    find.current = current.find;
     move.current = current.move;
     return () => {
+      find.current = null;
       move.current = null;
       session.current = null;
       current.dispose();
     };
-  }, [path, original, modified, sideBySide, move]);
+  }, [path, original, modified, sideBySide, resume, find, move]);
 
   useLayoutEffect(() => {
     if (!element.current || !session.current) return;

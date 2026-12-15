@@ -35,6 +35,7 @@ export function createNativeDiffSession(
   publish: (navigation: DiffNavigation) => void,
   shortcut: (key: NonNullable<DiffStatus["shortcut"]>) => void,
   fallback: (error: unknown) => void,
+  initialIndex = 0,
 ) {
   const viewId = crypto.randomUUID();
   let frame: SurfaceFrame;
@@ -46,6 +47,7 @@ export function createNativeDiffSession(
   let sentConfig = "";
   let summary: Summary | undefined;
   let index = -1;
+  let findPending = false;
   let pending: number | undefined;
 
   function schedule() {
@@ -88,7 +90,8 @@ export function createNativeDiffSession(
         summary = await invoke<Summary>("open_native_diff", { viewId, ...input, config });
         if (disposed) return;
         sentConfig = JSON.stringify(config);
-        index = summary.count ? Math.min(summary.count - 1, Math.max(index, 0)) : -1;
+        index = summary.count ? Math.min(summary.count - 1, Math.max(index, initialIndex)) : -1;
+        if (index > 0) pending = index;
         publish({ ...summary, index });
       }
       while (!disposed && summary) {
@@ -96,12 +99,15 @@ export function createNativeDiffSession(
         const boundsKey = JSON.stringify(bounds);
         const configKey = JSON.stringify(config);
         const jump = bounds.visible ? pending : undefined;
-        if (boundsKey === sentBounds && configKey === sentConfig && jump == null) break;
+        const find = bounds.visible && findPending;
+        if (!find && boundsKey === sentBounds && configKey === sentConfig && jump == null) break;
+        if (find) findPending = false;
         if (jump != null) pending = undefined;
         await invoke<void>("update_native_diff", {
           viewId,
           ...(boundsKey !== sentBounds && { bounds }),
           ...(configKey !== sentConfig && { config }),
+          ...(find && { findRight: !!input.modified }),
           ...(jump != null && { index: jump }),
         });
         sentBounds = boundsKey;
@@ -125,6 +131,11 @@ export function createNativeDiffSession(
     update(next: SurfaceFrame) {
       if (disposed) return;
       frame = next;
+      schedule();
+    },
+    find() {
+      if (disposed || !frame.active) return;
+      findPending = true;
       schedule();
     },
     move(direction: DiffNavigationDirection) {

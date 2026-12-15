@@ -4,6 +4,7 @@ import {
   ExportOutlined,
 } from "@ant-design/icons";
 import {
+  gitDiffContent,
   openInAssociatedApplication,
 } from "@/lib/api";
 import { shouldRenderGitDiffSideBySide } from "@/lib/gitDiffLayout";
@@ -128,6 +129,16 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
       modified={document.modifiedContent}
       originalLabel={document.originalLabel}
       modifiedLabel={document.modifiedLabel}
+      onOpenFile={currentProject && document.changeKind !== "deleted" ? () => {
+        useAppStore.getState().openFileTab(resolveProjectFilePath(currentProject.path, document.path), { preview: false });
+      } : undefined}
+      onRefresh={currentProject && !document.revision ? async () => {
+        const diff = await gitDiffContent(currentProject.path, document.path, document.staged, document.oldPath);
+        useAppStore.setState(state => {
+          if (state.currentProject?.path !== currentProject.path || state.gitDiffDocuments[tabId] !== document) return state;
+          return { gitDiffDocuments: { ...state.gitDiffDocuments, [tabId]: { ...document, ...diff } } };
+        });
+      } : undefined}
       sideBySide={shouldRenderGitDiffSideBySide(document.changeKind)}
     />
   );

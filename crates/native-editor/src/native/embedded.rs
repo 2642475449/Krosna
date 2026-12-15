@@ -78,6 +78,7 @@ pub struct BlameInfo {
 pub enum EmbeddedAction {
     DiffScroll(f64),
     DiffJump(usize),
+    DiffFind,
     BlamePatch {
         line: u64,
         hash: String,
@@ -302,6 +303,14 @@ impl Window {
                 if self.session.diff.is_some() && rows.is_finite() {
                     self.view.sync_diff(&self.session, true, rows);
                     self.repaint(hwnd);
+                }
+            }
+            EmbeddedAction::DiffFind => {
+                if self.session.diff.is_some() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                    self.focused = unsafe { SetFocus(hwnd).is_ok() || GetFocus() == hwnd };
+                    self.session
+                        .key(hwnd, VK_F, true, false, self.view.rows())?;
+                    self.changed(hwnd)?;
                 }
             }
             EmbeddedAction::DiffJump(index) => {

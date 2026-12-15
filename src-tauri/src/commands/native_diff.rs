@@ -57,14 +57,15 @@ pub async fn update_native_diff(
     bounds: Option<Bounds>,
     config: Option<serde_json::Value>,
     index: Option<usize>,
+    find_right: Option<bool>,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        platform::update(window.label(), view_id, bounds, config, index)
+        platform::update(window.label(), view_id, bounds, config, index, find_right)
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, view_id, bounds, config, index);
+        let _ = (window, view_id, bounds, config, index, find_right);
         Err("Native diff requires Windows".into())
     }
 }
@@ -421,6 +422,7 @@ mod platform {
         bounds: Option<Bounds>,
         config: Option<serde_json::Value>,
         index: Option<usize>,
+        find_right: Option<bool>,
     ) -> Outcome {
         let host = HOSTS
             .lock()
@@ -428,7 +430,18 @@ mod platform {
             .cloned()
             .ok_or("Native diff is closed")?;
         let config = config.map(settings).transpose()?;
-        let result = host.state.lock().update(bounds, config, index);
+        let result = {
+            let mut state = host.state.lock();
+            state.update(bounds, config, index).and_then(|()| {
+                if let Some(right) = find_right.filter(|_| state.position.visible) {
+                    let side = usize::from(right && state.windows.len() == 2);
+                    if let Some(hwnd) = state.windows[side] {
+                        native::control(hwnd, Action::DiffFind)?;
+                    }
+                }
+                Ok(())
+            })
+        };
         if result.is_err() {
             host.stop(None);
         }

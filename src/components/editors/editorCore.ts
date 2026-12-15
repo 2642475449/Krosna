@@ -163,7 +163,7 @@ const codeTheme = EditorView.theme({
 const searchPhrases = [
   "Find", "Replace", "next", "previous", "all", "match case", "regexp", "by word", "replace",
   "replace all", "close", "current match", "on line", "replaced match on line $", "replaced $ matches",
-  "Go to line", "go",
+  "Go to line", "go", "$ unchanged lines",
 ];
 
 export function useSearchPhrases() {

@@ -1429,6 +1429,18 @@
     "readOnly": "Read only",
     "defaultValue": "Current default: {{value}}"
   },
+  "diffTools": {
+    "more": "More actions",
+    "find": "Find",
+    "refresh": "Refresh diff",
+    "wrap": "Wrap lines",
+    "collapse": "Collapse unchanged lines",
+    "unified": "Switch to unified view",
+    "split": "Switch to side by side",
+    "files": "Toggle Git file list",
+    "copy": "Copy relative path",
+    "failed": "Could not refresh diff"
+  },
   "fileTabs": {
     "nativeLigatures": "Programming ligatures in the native editor",
     "nativeRecovery": "Keep unsaved native editor changes on this device for crash recovery",
@@ -1480,6 +1492,7 @@
     "markdownViewImage": "View image",
     "markdownFollowLink": "Ctrl-click or ⌘-click to open",
     "markdownSearch": {
+      "$ unchanged lines": "$ unchanged lines",
       "Find": "Find",
       "Replace": "Replace with",
       "next": "Next",

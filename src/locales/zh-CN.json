@@ -1429,6 +1429,18 @@
     "readOnly": "只读",
     "defaultValue": "当前默认: {{value}}"
   },
+  "diffTools": {
+    "more": "更多操作",
+    "find": "查找",
+    "refresh": "刷新差异",
+    "wrap": "自动换行",
+    "collapse": "折叠未改动行",
+    "unified": "切换为单栏",
+    "split": "切换为并排",
+    "files": "显示或隐藏 Git 文件列表",
+    "copy": "复制相对路径",
+    "failed": "刷新差异失败"
+  },
   "fileTabs": {
     "nativeLigatures": "原生编辑器使用编程连字",
     "nativeRecovery": "在本机记录原生编辑器的未保存修改，以便崩溃后恢复",
@@ -1480,6 +1492,7 @@
     "markdownViewImage": "查看图片",
     "markdownFollowLink": "按住 Ctrl 或 ⌘ 点击打开链接",
     "markdownSearch": {
+      "$ unchanged lines": "$ 行未改动",
       "Find": "查找",
       "Replace": "替换为",
       "next": "下一个",
