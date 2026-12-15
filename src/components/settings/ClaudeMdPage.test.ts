@@ -22,7 +22,7 @@ vi.mock("@/store/slices/agentInstructions", async (importOriginal) => {
     actual.useAgentInstructionsStore,
   ) };
 });
-vi.mock("@/components/editors/MonacoTextEditor", () => ({
+vi.mock("@/components/editors/TextEditor", () => ({
   default: ({ value }: { value: string }) => createElement("pre", { "data-editor": true }, value),
 }));
 vi.mock("@/components/markdown/MarkdownPreview", () => ({ default: () => null }));

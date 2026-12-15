@@ -493,6 +493,10 @@ function TerminalPage() {
   const { t } = useTranslation();
   const editorFontSize = useAppStore((s) => s.editorFontSize);
   const setEditorFontSize = useAppStore((s) => s.setEditorFontSize);
+  const nativeEditorRecovery = useAppStore((s) => s.nativeEditorRecovery);
+  const nativeEditorLigatures = useAppStore((s) => s.nativeEditorLigatures);
+  const setNativeEditorRecovery = useAppStore((s) => s.setNativeEditorRecovery);
+  const setNativeEditorLigatures = useAppStore((s) => s.setNativeEditorLigatures);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize);
   const setTerminalFontSize = useAppStore((s) => s.setTerminalFontSize);
   const cursorBlink = useAppStore((s) => s.terminalCursorBlink);
@@ -539,6 +543,11 @@ function TerminalPage() {
             onChange={(v) => setEditorFontSize(v as number)}
           />
         </SettingRow>
+        {typeof navigator !== "undefined" && /Win/i.test(navigator.platform) && (
+          <SettingRow label={t("fileTabs.nativeLigatures")}>
+            <Switch aria-label={t("fileTabs.nativeLigatures")} checked={nativeEditorLigatures} onChange={setNativeEditorLigatures} />
+          </SettingRow>
+        )}
         <SettingRow label={t("settings.terminal.fontSize")}>
           <Segmented
             size="small"
@@ -550,6 +559,11 @@ function TerminalPage() {
       </SettingSection>
 
       <SettingSection title={t("settings.terminal.behavior")}>
+        {typeof navigator !== "undefined" && /Win/i.test(navigator.platform) && (
+          <SettingRow label={t("fileTabs.nativeRecovery")}>
+            <Switch aria-label={t("fileTabs.nativeRecovery")} checked={nativeEditorRecovery} onChange={setNativeEditorRecovery} />
+          </SettingRow>
+        )}
         <SettingRow label={t("settings.terminal.cursorBlink")}>
           <Segmented
             size="small"

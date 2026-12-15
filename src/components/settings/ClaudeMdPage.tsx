@@ -15,7 +15,7 @@ import {
 import { getAgentDisplayName } from "@/lib/agents";
 import { mergeSavedInstructionDraft } from "@/lib/instructionDraft";
 import { AgentIcon } from "@/components/AgentIcon";
-import MonacoTextEditor from "@/components/editors/MonacoTextEditor";
+import TextEditor from "@/components/editors/TextEditor";
 import MarkdownPreview from "@/components/markdown/MarkdownPreview";
 import { SettingsPageHeader } from "@/components/settings/SettingsPageHeader";
 import { useAppStore } from "@/store";
@@ -532,7 +532,7 @@ export function ClaudeMdPage() {
             </div>
           </div>
 
-          {/* Monaco 编辑/预览主体 */}
+          {/* 文本编辑/预览主体 */}
           <div
             className="min-h-0 flex"
             style={{ height: "clamp(460px, calc(100vh - 430px), 720px)" }}
@@ -552,8 +552,8 @@ export function ClaudeMdPage() {
               </div>
             ) : (
               <div className="h-full w-full flex flex-col min-h-0">
-                <MonacoTextEditor
-                  key={`${standard}-${claudeScope}-${activeFilePath}-monaco`}
+                <TextEditor
+                  key={`${standard}-${claudeScope}-${activeFilePath}-editor`}
                   filePath={activeFilePath}
                   value={activeDraft}
                   readOnly={false}

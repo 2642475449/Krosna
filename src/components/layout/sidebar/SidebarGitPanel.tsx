@@ -119,12 +119,17 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
   const [fileHistoryPath, setFileHistoryPath] = useState<string | null>(null);
 
   useEffect(() => {
+    if (gitGraphCollapsed) setFileHistoryPath(null);
+  }, [gitGraphCollapsed]);
+
+  useEffect(() => {
     setFileHistoryPath(null);
     const projectPath = currentProject?.path;
     if (!projectPath) return;
 
     const applyRequest = (detail: GitFileHistoryOpenDetail | undefined) => {
       if (!detail || detail.projectPath !== projectPath) return;
+      if (useAppStore.getState().sidebarGitGraphCollapsed) toggleGitGraphCollapsed();
       setFileHistoryPath(detail.filePath);
     };
     const handleRequest = (event: Event) => {
@@ -140,7 +145,7 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
     return () => {
       window.removeEventListener(GIT_FILE_HISTORY_OPEN_EVENT, handleRequest as EventListener);
     };
-  }, [currentProject?.path]);
+  }, [currentProject?.path, toggleGitGraphCollapsed]);
 
   // 使用 useGitStatus hook 管理 Git 状态
   const {
@@ -242,9 +247,7 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
     defaultAgentId,
   );
   const [openingDiffPath, setOpeningDiffPath] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<"changes" | "graph">(() =>
-    gitGraphCollapsed ? "changes" : "graph",
-  );
+  const activeView = gitGraphCollapsed ? "changes" : "graph";
   const [showBranchPanel, setShowBranchPanel] = useState(false);
   const [stagedCollapsed, setStagedCollapsed] = useState(false);
   const [changesCollapsed, setChangesCollapsed] = useState(false);
@@ -255,15 +258,9 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
   const [discardSubmitting, setDiscardSubmitting] = useState(false);
   const [initializingRepository, setInitializingRepository] = useState(false);
 
-  useEffect(() => {
-    if (fileHistoryPath) {
-      setActiveView("graph");
-    }
-  }, [fileHistoryPath]);
-
   const handleSelectView = useCallback(
     (nextView: "changes" | "graph") => {
-      setActiveView(nextView);
+      if (nextView === "changes") setFileHistoryPath(null);
       const shouldCollapseGraph = nextView !== "graph";
       if (gitGraphCollapsed !== shouldCollapseGraph) {
         toggleGitGraphCollapsed();

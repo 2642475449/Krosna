@@ -31,13 +31,13 @@ export function useFileDocument(projectPath: string, path: string, active: boole
     return () => window.clearTimeout(timer);
   }, [active, document, state]);
   useEffect(() => {
-    if (!active) return;
+    if (!active || state.native) return;
     const save = () => { void document.save(); };
     window.addEventListener("blur", save);
     return () => {
       window.removeEventListener("blur", save);
       void document.save();
     };
-  }, [active, document]);
-  return { ...state, document, isDirty: state.content !== state.savedContent };
+  }, [active, document, state.native]);
+  return { ...state, document, isDirty: state.nativeDirty || state.content !== state.savedContent };
 }

@@ -1,5 +1,5 @@
-import { FilePdfOutlined, FolderOpenOutlined } from "@ant-design/icons";
-import { Alert, Button, Empty, Spin } from "antd";
+import { FilePdfOutlined, FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MinusOutlined, PlusOutlined } from "@ant-design/icons";
+import { Alert, Button, Empty, Spin, Tooltip } from "antd";
 import { PdfToolbarControls } from "@/components/pdf/PdfToolbarControls";
 import { usePdfViewerToolbarStore, type PdfZoomMode } from "@/store/slices/pdfViewerToolbar";
 import {
@@ -26,6 +26,8 @@ const MIN_SCALE = 0.25;
 const MAX_SCALE = 4;
 const SCALE_STEP = 0.25;
 const PAGE_PADDING = 24;
+const THUMB_WIDTH = 96;
+const THUMB_RAIL_MIN_AREA = 560;
 const DEFAULT_PAGE_SIZE = { width: 612, height: 792 };
 
 type ZoomMode = PdfZoomMode;
@@ -186,7 +188,7 @@ function PdfPageCanvas({
     <div
       ref={wrapperRef}
       data-pdf-page={pageNumber}
-      className="relative shrink-0 overflow-hidden bg-white shadow-lg"
+      className="relative shrink-0 overflow-hidden border border-[var(--cs-border-card)] bg-white"
       style={{
         width: Math.max(1, pageSize.width * scale),
         height: Math.max(1, pageSize.height * scale),
@@ -207,6 +209,108 @@ function PdfPageCanvas({
   );
 }
 
+function PdfThumbnailItem({
+  pdfDocument,
+  pageNumber,
+  active,
+  fallbackSize,
+  railRef,
+  onSelect,
+}: {
+  pdfDocument: PDFDocumentProxy;
+  pageNumber: number;
+  active: boolean;
+  fallbackSize: PageSize;
+  railRef: RefObject<HTMLDivElement | null>;
+  onSelect: (page: number) => void;
+}) {
+  const { t } = useTranslation();
+  const itemRef = useRef<HTMLButtonElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [shouldRender, setShouldRender] = useState(false);
+
+  const aspect = fallbackSize.height / Math.max(1, fallbackSize.width);
+  const thumbHeight = Math.max(40, Math.round(THUMB_WIDTH * aspect));
+
+  useEffect(() => {
+    const el = itemRef.current;
+    const root = railRef.current;
+    if (!el || !root) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setShouldRender(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setShouldRender(true);
+      },
+      { root, rootMargin: "200px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [railRef]);
+
+  useEffect(() => {
+    if (!shouldRender || !canvasRef.current) return;
+    let disposed = false;
+    let task: RenderTask | null = null;
+    void (async () => {
+      const page = await pdfDocument.getPage(pageNumber);
+      if (disposed || !canvasRef.current) return;
+      const base = page.getViewport({ scale: 1 });
+      const thumbScale = THUMB_WIDTH / Math.max(1, base.width);
+      const viewport = page.getViewport({ scale: thumbScale });
+      const dpr = window.devicePixelRatio || 1;
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+      task = page.render({
+        canvasContext: ctx,
+        viewport,
+        transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0],
+      });
+      await task.promise;
+    })().catch(() => {});
+    return () => {
+      disposed = true;
+      task?.cancel();
+    };
+  }, [pageNumber, pdfDocument, shouldRender]);
+
+  return (
+    <button
+      ref={itemRef}
+      type="button"
+      data-pdf-thumb={pageNumber}
+      data-active={active ? "true" : "false"}
+      aria-current={active ? "page" : undefined}
+      aria-label={t("fileTabs.pdfPageAria", { page: pageNumber })}
+      onClick={() => onSelect(pageNumber)}
+      className="app-pdf-thumb-item flex w-full shrink-0 flex-col items-center gap-1 rounded-[6px] bg-transparent p-1.5 text-center transition-colors"
+    >
+      <div
+        className={`overflow-hidden bg-white ${
+          active
+            ? "ring-2 ring-[var(--cs-primary)]"
+            : "border border-[var(--cs-border-card)]"
+        }`}
+        style={{ width: THUMB_WIDTH, height: thumbHeight }}
+      >
+        <canvas ref={canvasRef} className="block h-full w-full" />
+      </div>
+      <span
+        className={`font-mono text-[12px] tabular-nums leading-[20px] ${
+          active ? "font-medium text-[var(--cs-text-primary)]" : "text-[var(--cs-text-secondary)]"
+        }`}
+      >
+        {pageNumber}
+      </span>
+    </button>
+  );
+}
+
 export default function PdfPreview({
   tabId,
   data,
@@ -214,6 +318,8 @@ export default function PdfPreview({
   onOpenExternal,
 }: PdfPreviewProps) {
   const { t } = useTranslation();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const thumbRailRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pendingZoomAnchorRef = useRef<ZoomAnchor | null>(null);
   const lastWheelZoomRef = useRef(0);
@@ -224,6 +330,8 @@ export default function PdfPreview({
   const [scale, setScale] = useState(1);
   const [zoomMode, setZoomMode] = useState<ZoomMode>("page");
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+  const [rootWidth, setRootWidth] = useState(0);
+  const [thumbnailsVisible, setThumbnailsVisible] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(loadError);
 
@@ -278,6 +386,7 @@ export default function PdfPreview({
 
   useEffect(() => {
     const container = scrollContainerRef.current;
+    const rootEl = rootRef.current;
     if (!container) {
       return;
     }
@@ -287,11 +396,15 @@ export default function PdfPreview({
         width: container.clientWidth,
         height: container.clientHeight,
       });
+      if (rootEl) {
+        setRootWidth(rootEl.clientWidth);
+      }
     };
     updateSize();
 
     const observer = new ResizeObserver(updateSize);
     observer.observe(container);
+    if (rootEl) observer.observe(rootEl);
     return () => observer.disconnect();
   }, [pdfDocument]);
 
@@ -555,9 +668,37 @@ export default function PdfPreview({
 
   const pageCount = pdfDocument.numPages;
   const zoomPercent = Math.round(scale * 100);
+  const stripFits = pageCount > 1 && rootWidth >= THUMB_RAIL_MIN_AREA;
+  const showThumbnails = stripFits && thumbnailsVisible;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      ref={rootRef}
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.ctrlKey || event.metaKey) {
+          if (event.key === "=" || event.key === "+") {
+            event.preventDefault();
+            changeScale(scale + SCALE_STEP);
+          } else if (event.key === "-") {
+            event.preventDefault();
+            changeScale(scale - SCALE_STEP);
+          } else if (event.key === "0") {
+            event.preventDefault();
+            setZoomMode("page");
+          }
+          return;
+        }
+        if (event.key === "PageDown" || event.key === "ArrowRight") {
+          event.preventDefault();
+          goToPage(pageNumber + 1);
+        } else if (event.key === "PageUp" || event.key === "ArrowLeft") {
+          event.preventDefault();
+          goToPage(pageNumber - 1);
+        }
+      }}
+      className="group relative flex h-full min-h-0 flex-col bg-[var(--cs-bg-card-solid)] outline-none"
+    >
       {!tabId ? (
         <div className="flex min-h-10 shrink-0 items-center justify-end border-b border-[var(--cs-border-sidebar)] px-3 py-1.5">
           <PdfToolbarControls
@@ -593,27 +734,117 @@ export default function PdfPreview({
           onClose={() => setError(null)}
         />
       ) : null}
-      <div
-        ref={scrollContainerRef}
-        className="app-thin-scrollbar min-h-0 flex-1 overflow-auto bg-[var(--cs-bg-card-solid)]"
-        style={{ overflowAnchor: "none" }}
-      >
-        <div className="flex w-max min-w-full flex-col items-center gap-4 p-6">
-          {Array.from({ length: pageCount }, (_, index) => {
-            const currentPage = index + 1;
-            return (
-              <PdfPageCanvas
-                key={currentPage}
-                pdfDocument={pdfDocument}
-                pageNumber={currentPage}
-                scale={scale}
-                fallbackSize={fallbackPageSize}
-                scrollContainerRef={scrollContainerRef}
-                onRenderError={setError}
-              />
-            );
-          })}
+      <div className="relative flex min-h-0 flex-1">
+        {showThumbnails ? (
+          <aside
+            ref={thumbRailRef}
+            data-pdf-thumbnail-rail
+            className="app-thin-scrollbar flex w-[136px] shrink-0 flex-col gap-2 overflow-y-auto border-r border-[var(--cs-border-sidebar)] bg-[var(--cs-bg-header)] px-2 py-3"
+          >
+            {Array.from({ length: pageCount }, (_, index) => {
+              const currentPage = index + 1;
+              return (
+                <PdfThumbnailItem
+                  key={currentPage}
+                  pdfDocument={pdfDocument}
+                  pageNumber={currentPage}
+                  active={currentPage === pageNumber}
+                  fallbackSize={fallbackPageSize}
+                  railRef={thumbRailRef}
+                  onSelect={(targetPage) => goToPage(targetPage)}
+                />
+              );
+            })}
+          </aside>
+        ) : null}
+        <div
+          ref={scrollContainerRef}
+          onDoubleClick={() => {
+            if (zoomMode === "page") changeScale(1, "manual");
+            else setZoomMode("page");
+          }}
+          className="app-thin-scrollbar min-h-0 flex-1 overflow-auto bg-[var(--cs-bg-card-solid)]"
+          style={{ overflowAnchor: "none" }}
+        >
+          <div className="flex w-max min-w-full flex-col items-center gap-4 p-6">
+            {Array.from({ length: pageCount }, (_, index) => {
+              const currentPage = index + 1;
+              return (
+                <PdfPageCanvas
+                  key={currentPage}
+                  pdfDocument={pdfDocument}
+                  pageNumber={currentPage}
+                  scale={scale}
+                  fallbackSize={fallbackPageSize}
+                  scrollContainerRef={scrollContainerRef}
+                  onRenderError={setError}
+                />
+              );
+            })}
+          </div>
         </div>
+      </div>
+      <div
+        data-pdf-floating-pill
+        className="app-preview-floating-pill pointer-events-auto absolute bottom-4 right-4 z-10 flex items-center gap-0.5 rounded-[8px] border border-[var(--cs-border-card)] bg-[var(--cs-bg-elevated)] px-1.5 py-1 opacity-80 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+      >
+        {stripFits ? (
+          <>
+            <Tooltip title={t("fileTabs.pdfToggleThumbnails")} mouseEnterDelay={0.4}>
+              <button
+                type="button"
+                className="app-preview-pill-btn"
+                data-active={showThumbnails ? "true" : "false"}
+                aria-label={t("fileTabs.pdfToggleThumbnails")}
+                aria-pressed={showThumbnails}
+                onClick={() => setThumbnailsVisible((visible) => !visible)}
+              >
+                {showThumbnails ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+              </button>
+            </Tooltip>
+            <span className="mx-0.5 h-3.5 w-px bg-[var(--cs-border-sidebar)]" aria-hidden="true" />
+          </>
+        ) : null}
+        <Tooltip title={t("fileTabs.pdfZoomOut")} mouseEnterDelay={0.4}>
+          <button
+            type="button"
+            className="app-preview-pill-btn"
+            aria-label={t("fileTabs.pdfZoomOut")}
+            disabled={scale <= MIN_SCALE}
+            onClick={() => changeScale(scale - SCALE_STEP)}
+          >
+            <MinusOutlined />
+          </button>
+        </Tooltip>
+        <Tooltip title={t("fileTabs.zoomReset")} mouseEnterDelay={0.4}>
+          <button
+            type="button"
+            className="app-preview-pill-btn app-preview-pill-percent font-mono tabular-nums"
+            aria-label={t("fileTabs.zoomReset")}
+            onClick={() => setZoomMode("page")}
+          >
+            {zoomPercent}%
+          </button>
+        </Tooltip>
+        <Tooltip title={t("fileTabs.pdfZoomIn")} mouseEnterDelay={0.4}>
+          <button
+            type="button"
+            className="app-preview-pill-btn"
+            aria-label={t("fileTabs.pdfZoomIn")}
+            disabled={scale >= MAX_SCALE}
+            onClick={() => changeScale(scale + SCALE_STEP)}
+          >
+            <PlusOutlined />
+          </button>
+        </Tooltip>
+        {pageCount > 1 ? (
+          <>
+            <span className="mx-0.5 h-3.5 w-px bg-[var(--cs-border-sidebar)]" aria-hidden="true" />
+            <span className="px-1.5 font-mono text-[12px] tabular-nums text-[var(--cs-text-secondary)]">
+              {pageNumber} / {pageCount}
+            </span>
+          </>
+        ) : null}
       </div>
     </div>
   );

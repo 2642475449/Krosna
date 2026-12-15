@@ -82,7 +82,7 @@ function overflowFixture() {
 it("lists full titles for overflowed tabs and activates the selected tab in its own pane", async () => {
   const tabIds = overflowFixture();
   await act(async () => root.render(React.createElement(TabBar, { paneId: "main", tabIds, activeTabId: "last" })));
-  const button = host.querySelector<HTMLButtonElement>('[aria-label="tabBar.allTabs"]')!;
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="tabBar.allTabs"]')!;
   expect(button).not.toBeNull();
   await act(async () => button.click());
   const entries = Array.from(document.body.querySelectorAll<HTMLElement>(".app-tabbar-overflow-menu .ant-dropdown-menu-item"));
@@ -99,22 +99,22 @@ it("lists full titles for overflowed tabs and activates the selected tab in its 
 it("removes overflow controls when tabs fit without the control and restores them on narrowing", async () => {
   const tabIds = overflowFixture();
   await act(async () => root.render(React.createElement(TabBar, { paneId: "main", tabIds, activeTabId: "last" })));
-  expect(host.querySelector('[aria-label="tabBar.allTabs"]')).not.toBeNull();
+  expect(host.querySelector('button[aria-label="tabBar.allTabs"]')).not.toBeNull();
   // 300px fits three 96px tabs once the 32px control is removed.
   availableWidth = 300;
   await act(async () => [...resizeCallbacks].forEach(callback => callback()));
-  expect(host.querySelector('[aria-label="tabBar.allTabs"]')).toBeNull();
+  expect(host.querySelector('button[aria-label="tabBar.allTabs"]')).toBeNull();
   availableWidth = 240;
   await act(async () => [...resizeCallbacks].forEach(callback => callback()));
-  expect(host.querySelector('[aria-label="tabBar.allTabs"]')).not.toBeNull();
+  expect(host.querySelector('button[aria-label="tabBar.allTabs"]')).not.toBeNull();
   await act(async () => root.render(React.createElement(TabBar, { paneId: "main", tabIds: ["first"], activeTabId: "first" })));
-  expect(host.querySelector('[aria-label="tabBar.allTabs"]')).toBeNull();
+  expect(host.querySelector('button[aria-label="tabBar.allTabs"]')).toBeNull();
 });
 
 it("ignores a menu selection after its tab has left the pane", async () => {
   const tabIds = overflowFixture();
   await act(async () => root.render(React.createElement(TabBar, { paneId: "main", tabIds, activeTabId: "last" })));
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="tabBar.allTabs"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="tabBar.allTabs"]')!.click());
   const first = document.body.querySelector<HTMLElement>(".app-tabbar-overflow-menu .ant-dropdown-menu-item")!;
   mocks.state.panesById = { main: { tabIds: ["middle", "last"] } };
   await act(async () => first.click());
@@ -317,3 +317,58 @@ it("hides unavailable split actions without duplicate dividers in a single-tab p
 
 
 
+it("keeps long file names, extensions and unsaved state distinct in the tab strip", async () => {
+  const title = "ExternalProjectApplicationConfigurationServiceImpl.java";
+  mocks.state.tabsById = {
+    file: { ...tab, title, resourceId: "D:/project/" + title },
+    env: { ...tab, id: "env", title: ".env", dirty: false },
+  };
+  await act(async () => root.render(React.createElement(TabBar, {
+    paneId: "main", tabIds: ["file", "env"], activeTabId: "file",
+  })));
+  const [active, other] = host.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  expect(active.getAttribute("aria-selected")).toBe("true");
+  expect(active.getAttribute("aria-label")).toBe(title + ", statusBar.file.unsaved");
+  expect(active.getAttribute("aria-description")).toBe("D:/project/" + title);
+  expect(active.querySelector(".app-tabbar-title")?.textContent).toBe(title);
+  expect(active.querySelector(".app-tabbar-extension")?.textContent).toBe(".java");
+  expect(host.querySelectorAll(".app-tabbar-unsaved")).toHaveLength(1);
+  expect(other.querySelector(".app-tabbar-file-stem")?.textContent).toBe(".env");
+  expect(other.querySelector(".app-tabbar-extension")).toBeNull();
+  expect([active.tabIndex, other.tabIndex]).toEqual([0, -1]);
+});
+
+it("moves keyboard focus within the pane and uses the confirmation flow for Delete", async () => {
+  const tabIds = overflowFixture();
+  await act(async () => root.render(React.createElement(TabBar, { paneId: "main", tabIds, activeTabId: "last" })));
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const press = (index: number, key: string) => act(async () => {
+    tabs[index].dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  await press(2, "ArrowRight");
+  expect(document.activeElement).toBe(tabs[0]);
+  expect(mocks.activate).toHaveBeenLastCalledWith("first", "main");
+  await press(0, "End");
+  expect(document.activeElement).toBe(tabs[2]);
+  await press(2, "Home");
+  expect(document.activeElement).toBe(tabs[0]);
+  mocks.confirm.mockResolvedValue(false);
+  await press(0, "Delete");
+  expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "first" }), expect.any(Function));
+  expect(mocks.close).not.toHaveBeenCalled();
+});
+
+it("recalculates overflow from intrinsic file widths and reveals the selected tab on resizing", async () => {
+  const tabIds = overflowFixture();
+  availableWidth = 470;
+  await act(async () => root.render(React.createElement(TabBar, { paneId: "main", tabIds, activeTabId: "last" })));
+  const list = host.querySelector<HTMLElement>(".app-tabbar-tabs")!;
+  list.getBoundingClientRect = () => new DOMRect(0, 0, 438, 36);
+  const tabs = [...list.querySelectorAll<HTMLElement>("[data-tab-id]")];
+  tabs.forEach((item, index) => {
+    item.getBoundingClientRect = () => new DOMRect(index * 200 - list.scrollLeft, 0, 200, 36);
+  });
+  await act(async () => [...resizeCallbacks].forEach(callback => callback()));
+  expect(host.querySelector('button[aria-label="tabBar.allTabs"]')).not.toBeNull();
+  expect(list.scrollLeft).toBe(162);
+});

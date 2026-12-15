@@ -9,9 +9,9 @@ beforeEach(() => {
   useGitDiffViewStore.getState().resetPreferences();
 });
 
-it("defaults to folding unchanged regions in side-by-side mode", () => {
+it("defaults to the native side-by-side view without folding", () => {
   const state = useGitDiffViewStore.getState();
-  expect(state.hideUnchangedRegions).toBe(true);
+  expect(state.hideUnchangedRegions).toBe(false);
   expect(state.viewMode).toBe("side-by-side");
   expect(state.wordWrap).toBe(false);
   expect(state.ignoreTrimWhitespace).toBe(false);
@@ -25,7 +25,7 @@ it("toggles all diff review preferences cleanly", () => {
   store.toggleIgnoreTrimWhitespace();
 
   const updated = useGitDiffViewStore.getState();
-  expect(updated.hideUnchangedRegions).toBe(false);
+  expect(updated.hideUnchangedRegions).toBe(true);
   expect(updated.viewMode).toBe("inline");
   expect(updated.wordWrap).toBe(true);
   expect(updated.ignoreTrimWhitespace).toBe(true);

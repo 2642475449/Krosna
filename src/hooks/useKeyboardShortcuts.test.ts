@@ -48,6 +48,25 @@ it("uses a replacement binding, disables the old key, and ignores key repeat", (
   expect(onNewSession).toHaveBeenCalledTimes(1);
 });
 
+it("leaves Ctrl+A to read-only editor panes while preserving global tab shortcuts", () => {
+  class ReadOnlyCode {
+    tagName = "SPAN";
+    isContentEditable = false;
+    closest(selector: string) { return selector.includes(".cm-content") ? this : null; }
+  }
+  vi.stubGlobal("HTMLElement", ReadOnlyCode);
+  const onRequestCloseTab = vi.fn();
+  useKeyboardShortcuts({ onRequestCloseTab });
+  for (const key of ["a", "w"]) {
+    const event = new Event("keydown", { cancelable: true });
+    Object.assign(event, { key, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false });
+    Object.defineProperty(event, "target", { value: new ReadOnlyCode() });
+    document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(key === "w");
+  }
+  expect(onRequestCloseTab).toHaveBeenCalledWith("a");
+});
+
 it("does not dispatch disabled bindings or execute actions during recording and composition", () => {
   mocks.shortcuts.overrides = { closeTab: "" };
   const onRequestCloseTab = vi.fn();
@@ -130,13 +149,13 @@ it("holds mouse voice input until the matching button or modifier is released", 
   expect(onVoiceShortcutRelease).toHaveBeenCalledTimes(3);
 });
 
-it.each(["input", "textarea", "select", "monaco", "contenteditable"])(
+it.each(["input", "textarea", "select", "contenteditable"])(
   "starts mouse voice input over %s without filtering it as keyboard text input",
   (area) => {
     class EditableTarget {
-      tagName = ["monaco", "contenteditable"].includes(area) ? "DIV" : area.toUpperCase();
+      tagName = ["contenteditable"].includes(area) ? "DIV" : area.toUpperCase();
       isContentEditable = area === "contenteditable";
-      closest(selector: string) { return area === "monaco" && selector === ".monaco-editor" ? this : null; }
+      closest() { return null; }
     }
     vi.stubGlobal("HTMLElement", EditableTarget);
     const onVoiceShortcutPress = vi.fn();

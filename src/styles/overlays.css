@@ -102,8 +102,7 @@
 body:has(
   .ant-dropdown:not(.ant-dropdown-hidden),
   .ant-select-dropdown:not(.ant-select-dropdown-hidden),
-  .ant-picker-dropdown:not(.ant-picker-dropdown-hidden),
-  .monaco-menu-container
+  .ant-picker-dropdown:not(.ant-picker-dropdown-hidden)
 ) .ant-tooltip {
   display: none !important;
   pointer-events: none !important;

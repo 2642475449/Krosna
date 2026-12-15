@@ -1,3 +1,4 @@
+import { DiffViewer } from "@/components/editors/DiffViewer";
 import {
   Alert,
   Button,
@@ -38,7 +39,6 @@ import {
   type PointerEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { MonacoDiffEditor } from "@/components/editors/MonacoDiffEditor";
 import { GitGraphCommitMarkdown } from "@/components/layout/sidebar/GitGraphCommitMarkdown";
 import {
   gitCompareFileCommits,
@@ -65,15 +65,6 @@ import {
   resolveFileHistoryHeaderHeight,
   type FileHistoryDateFilter,
 } from "@/lib/gitFileHistory";
-import * as monaco from "@/lib/monacoRuntime";
-import {
-  disableMonacoCommandPalette,
-  getMonacoLanguage,
-  getMonacoThemeName,
-  getMonacoTypography,
-  observeMonacoTheme,
-  registerRichCodeTokens,
-} from "@/lib/monaco";
 import { useAppStore } from "@/store";
 import { useGitFileHistoryStore } from "@/store/slices/gitFileHistory";
 import type {
@@ -110,6 +101,7 @@ function formatFullTimestamp(timestampMs: number): string {
 }
 
 export default function GitFileHistoryTabView({
+  tabId,
   projectPath,
   filePath,
   isActive = true,
@@ -117,11 +109,6 @@ export default function GitFileHistoryTabView({
   const { t } = useTranslation();
   const openGitDiffTab = useAppStore((s) => s.openGitDiffTab);
   const openGitFileVersionTab = useAppStore((s) => s.openGitFileVersionTab);
-  const themeCategory = useAppStore((s) => s.themeCategory);
-  const lightTheme = useAppStore((s) => s.lightTheme);
-  const darkTheme = useAppStore((s) => s.darkTheme);
-  const systemPrefersDark = useAppStore((s) => s.systemPrefersDark);
-  const editorFontSize = useAppStore((s) => s.editorFontSize);
 
   const commitPaneWidth = useGitFileHistoryStore((s) => s.commitPaneWidth);
   const setCommitPaneWidth = useGitFileHistoryStore((s) => s.setCommitPaneWidth);
@@ -144,11 +131,6 @@ export default function GitFileHistoryTabView({
   const [inspectorHeight, setInspectorHeight] = useState(640);
   const [diffContainerWidth, setDiffContainerWidth] = useState(640);
   const [commitHeaderHeight, setCommitHeaderHeight] = useState<number | null>(null);
-  const isDark = useMemo(() => {
-    if (themeCategory === "system") return systemPrefersDark;
-    return themeCategory === "dark";
-  }, [themeCategory, lightTheme, darkTheme, systemPrefersDark]);
-  const monacoTheme = useMemo(() => getMonacoThemeName(isDark), [isDark]);
 
   // 筛选与分支状态
   const [branches, setBranches] = useState<GitBranchListItem[]>([]);
@@ -181,11 +163,6 @@ export default function GitFileHistoryTabView({
   const diffRequestSeqRef = useRef(0);
   const detailRequestSeqRef = useRef(0);
 
-  useEffect(() => {
-    registerRichCodeTokens();
-    const observer = observeMonacoTheme(isDark);
-    return () => observer.dispose();
-  }, [isDark]);
 
   useEffect(() => {
     const element = rootRef.current;
@@ -854,14 +831,6 @@ export default function GitFileHistoryTabView({
       }) as CSSProperties,
     [headerLayout.autoMaxHeight, headerLayout.height],
   );
-  const monacoTypography = useMemo(
-    () => getMonacoTypography(Math.max(13, editorFontSize)),
-    [editorFontSize],
-  );
-  const diffLanguage = useMemo(
-    () => getMonacoLanguage(diffContent?.filePath ?? relativePath),
-    [diffContent?.filePath, relativePath],
-  );
   const renderSideBySide = useMemo(
     () =>
       diffContainerWidth >= 700
@@ -1404,30 +1373,15 @@ export default function GitFileHistoryTabView({
                       />
                     </div>
                   ) : (
-                    <MonacoDiffEditor
+                    <DiffViewer
+                      tabId={tabId}
+                      filePath={comparePair?.target.filePath ?? selectedCommit?.filePath ?? filePath}
                       isActive={isActive}
-                      height="100%"
-                      width="100%"
                       original={diffContent.originalContent}
                       modified={diffContent.modifiedContent}
-                      language={diffLanguage}
-                      theme={monacoTheme}
-                      onMount={(editor) => {
-                        disableMonacoCommandPalette(editor.getOriginalEditor(), monaco);
-                        disableMonacoCommandPalette(editor.getModifiedEditor(), monaco);
-                      }}
-                      options={{
-                        readOnly: true,
-                        renderSideBySide,
-                        fontFamily: monacoTypography.fontFamily,
-                        fontSize: monacoTypography.fontSize,
-                        lineHeight: monacoTypography.lineHeight,
-                        minimap: { enabled: false },
-                        scrollBeyondLastLine: false,
-                        automaticLayout: true,
-                        renderOverviewRuler: true,
-                        diffWordWrap: "off",
-                      }}
+                      originalLabel={diffContent.originalLabel}
+                      modifiedLabel={diffContent.modifiedLabel}
+                      sideBySide={renderSideBySide}
                     />
                   )}
                 </div>

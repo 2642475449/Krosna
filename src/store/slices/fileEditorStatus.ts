@@ -7,6 +7,8 @@ export interface FileEditorStatus {
   eol: "LF" | "CRLF";
   tabSize: number;
   insertSpaces: boolean;
+  cursorCount?: number;
+  readOnly?: boolean;
 }
 
 interface FileEditorStatusState {

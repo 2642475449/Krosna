@@ -21,6 +21,7 @@ import { TerminalHistoryView } from "@/components/TerminalHistoryView";
 import { initializeRecoverableWindowContext } from "@/store/slices/workspaceRecovery";
 import { useWorkspaceSessionRestore } from "@/hooks/useWorkspaceSessionRestore";
 import { NewSessionDialog } from "@/components/NewSessionDialog";
+import CodeNavigation from "@/components/editors/CodeNavigation";
 import GlobalTextSearchDialog from "@/components/GlobalTextSearchDialog";
 import { VoiceTrigger } from "@/components/VoiceButton";
 import { useAppStore, type LayoutNode } from "@/store";
@@ -78,6 +79,8 @@ import {
 } from "@tauri-apps/plugin-notification";
 import { playNotificationSound } from "@/lib/sounds";
 import { closeTabRuntime, confirmCloseTab } from "@/lib/tabClose";
+import type { NativeDocumentEvent } from "@/lib/nativeDocument";
+import { fileDocumentKey } from "@/lib/fileDocument";
 import { toTauriShortcut } from "@/lib/shortcut";
 import type { AsrPhase } from "@/hooks/useVoiceRecognition";
 import { useProjectLauncher } from "@/hooks/useProjectLauncher";
@@ -113,6 +116,7 @@ const ScheduledTasksPanel = lazy(() => import("@/components/ScheduledTasksPanel"
 const SkillMarketplacePage = lazy(() => import("@/components/settings/SkillMarketplacePage"));
 const FileTabView = lazy(() => import("@/components/FileTabView"));
 const GitDiffTabView = lazy(() => import("@/components/GitDiffTabView"));
+const GitLogTabView = lazy(() => import("@/components/GitLogTabView"));
 const GitFileHistoryTabView = lazy(() => import("@/components/GitFileHistoryTabView"));
 const GitFileVersionTabView = lazy(() => import("@/components/GitFileVersionTabView"));
 const Terminal = lazy(() => import("@/components/Terminal"));
@@ -227,12 +231,13 @@ function WorkspacePane({ paneId }: { paneId: string }) {
               const isSkillMarket = tab?.kind === "skill-market";
               const isFile = tab?.kind === "file";
               const isDiff = tab?.kind === "diff";
+              const isGitLog = tab?.kind === "git-log";
               const isFileHistory = tab?.kind === "file-history";
               const isFileVersion = tab?.kind === "file-version";
-              const session = isSettings || isScheduledTasks || isSkillMarket || isFile || isDiff || isFileHistory || isFileVersion
+              const session = isSettings || isScheduledTasks || isSkillMarket || isFile || isDiff || isGitLog || isFileHistory || isFileVersion
                 ? null
                 : sessions.find((item) => item.id === tabId);
-              if (!isSettings && !isScheduledTasks && !isSkillMarket && !isFile && !isDiff && !isFileHistory && !isFileVersion && !session) return null;
+              if (!isSettings && !isScheduledTasks && !isSkillMarket && !isFile && !isDiff && !isGitLog && !isFileHistory && !isFileVersion && !session) return null;
 
               return (
                 <div
@@ -258,6 +263,13 @@ function WorkspacePane({ paneId }: { paneId: string }) {
                       </RecentFileEditorContext.Provider>
                     ) : isDiff ? (
                       <GitDiffTabView tabId={tabId} isActive={!settingsVisible && tabId === pane.activeTabId} />
+                    ) : isGitLog && tab.gitLogTarget ? (
+                      <GitLogTabView
+                        key={tab.gitLogTarget.request}
+                        projectPath={tab.gitLogTarget.root}
+                        commitHash={tab.gitLogTarget.hash}
+                        path={tab.resourceId}
+                      />
                     ) : isFileHistory && currentProject ? (
                       <GitFileHistoryTabView
                         tabId={tabId}
@@ -643,6 +655,37 @@ function AppLayout() {
     },
     [closeTab]
   );
+
+  useEffect(() => {
+    const onNativeShortcut = (event: Event) => {
+      const detail = (event as CustomEvent<NativeDocumentEvent>).detail;
+      if (detail.kind !== "shortcut" && detail.kind !== "focused" && detail.kind !== "openCommit") return;
+      const state = useAppStore.getState();
+      const project = state.currentProject;
+      if (!project) return;
+      const key = fileDocumentKey(detail.projectPath, detail.path);
+      const pane = Object.values(state.panesById).find(candidate => {
+        const tab = candidate.activeTabId && state.tabsById[candidate.activeTabId];
+        return tab && tab.kind === "file" && fileDocumentKey(project.path, tab.resourceId) === key;
+      });
+      if (!pane?.activeTabId) return;
+      if (pane.id !== state.activePaneId) state.setActiveSession(pane.activeTabId, pane.id);
+      if (detail.kind === "openCommit") {
+        if (detail.message && detail.repoRoot && detail.repoPath) {
+          state.openGitLogTab(detail.repoPath, detail.message, detail.repoRoot);
+        }
+        return;
+      }
+      if (detail.message === "close") void handleRequestCloseTab(pane.activeTabId);
+      if (detail.message === "nextTab" || detail.message === "previousTab") {
+        const i = pane.tabIds.indexOf(pane.activeTabId);
+        const step = detail.message === "nextTab" ? 1 : -1;
+        state.openTab(pane.tabIds[(i + step + pane.tabIds.length) % pane.tabIds.length]);
+      }
+    };
+    window.addEventListener("krosna:native-document", onNativeShortcut);
+    return () => window.removeEventListener("krosna:native-document", onNativeShortcut);
+  }, [handleRequestCloseTab]);
 
   const handleNewSession = useCallback(() => {
     if (currentProject) {
@@ -1947,6 +1990,7 @@ function AppLayout() {
           )
         }
       />
+      <CodeNavigation />
       <GlobalTextSearchDialog
         open={globalTextSearchState.open}
         initialScopePath={globalTextSearchState.scopePath}

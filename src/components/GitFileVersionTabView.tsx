@@ -2,7 +2,7 @@ import { Alert, Button, Empty, Image, Spin, message } from "antd";
 import { CopyOutlined, HistoryOutlined, LockOutlined } from "@ant-design/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import MonacoTextEditor from "@/components/editors/MonacoTextEditor";
+import TextEditor from "@/components/editors/TextEditor";
 import { gitFileAtCommit } from "@/lib/api";
 import { useAppStore } from "@/store";
 import {
@@ -152,7 +152,7 @@ export default function GitFileVersionTabView({
             />
           </div>
         ) : (
-          <MonacoTextEditor
+          <TextEditor
             isActive={isActive}
             statusTabId={tabId}
             filePath={snapshot.filePath}

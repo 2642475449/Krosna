@@ -11,7 +11,7 @@ export interface AuxiliaryTab {
   projectPath: string;
   resourceId: string;
   preview: boolean;
-  markdownViewMode?: "edit" | "preview";
+  markdownViewMode?: "source" | "split" | "preview" | "edit";
   createdAt: number;
 }
 
@@ -42,7 +42,7 @@ interface AuxiliaryDockState {
   }) => void;
   openTaskMonitor: (input: { title: string; projectPath?: string }) => void;
   pinTab: (tabId: string) => void;
-  setTabMarkdownViewMode: (tabId: string, mode: "edit" | "preview") => void;
+  setTabMarkdownViewMode: (tabId: string, mode: "source" | "split" | "preview" | "edit") => void;
   closeTab: (tabId: string, preferredTabId?: string) => void;
   reset: () => void;
 }

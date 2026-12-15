@@ -23,7 +23,7 @@ export interface GitDiffViewStore extends GitDiffViewPreferences {
 }
 
 export const DEFAULT_GIT_DIFF_VIEW_PREFERENCES: GitDiffViewPreferences = {
-  hideUnchangedRegions: true,
+  hideUnchangedRegions: false,
   viewMode: "side-by-side",
   wordWrap: false,
   ignoreTrimWhitespace: false,

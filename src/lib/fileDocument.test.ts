@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFileDocument, findFileDocument, getFileDocument, retainFileDocument, getUnsavedFileDocuments } from "./fileDocument";
-import { inspectProjectFile, readProjectFile, writeProjectFile } from "@/lib/api";
+import { inspectProjectFile, readProjectFile, readProjectHexChunk, writeProjectFile } from "@/lib/api";
 
 vi.mock("@/lib/api", () => ({
   inspectProjectFile: vi.fn(), readProjectFile: vi.fn(), writeProjectFile: vi.fn(),
-  readProjectImage: vi.fn(), readProjectPdf: vi.fn(),
+  readProjectImage: vi.fn(), readProjectPdf: vi.fn(), readProjectHexChunk: vi.fn(),
 }));
 
 const project = "D:/repo";
@@ -27,8 +27,36 @@ beforeEach(() => {
 });
 
 describe("shared file documents", () => {
-  it("preserves editable Markdown source bytes and sends the original disk baseline", async () => {
+  it("never transfers or saves the full text of a native-only document", async () => {
+    const metadata = { ...status(), largeFile: true, nativeEditorRequired: true, sizeBytes: 300 * 1024 ** 2 };
+    vi.mocked(inspectProjectFile).mockResolvedValue(metadata);
+    vi.mocked(readProjectHexChunk).mockResolvedValue({
+      ...metadata, offset: 0, length: 5, dataBase64: btoa("abc\xe4\xb8"),
+    });
+    const document = createFileDocument(project, path);
+    await document.load();
+    expect(readProjectFile).not.toHaveBeenCalled();
+    expect(readProjectHexChunk).toHaveBeenCalledWith(project, path, 0, 65536);
+    expect(document.store.getState().content).toBe("abc");
+    document.setContent("changed excerpt");
+    expect(await document.save(true)).toBe(false);
+    expect(writeProjectFile).not.toHaveBeenCalled();
+  });
+
+  it("tracks native window ownership without re-reading unchanged text", async () => {
+    const document = createFileDocument(project, path);
+    await document.load();
+    for (const nativeEditorActive of [true, false]) {
+      vi.mocked(inspectProjectFile).mockResolvedValueOnce({ ...status(), nativeEditorActive });
+      await document.refresh();
+      expect(document.store.getState().status?.nativeEditorActive).toBe(nativeEditorActive);
+    }
+    expect(readProjectFile).toHaveBeenCalledTimes(1);
+  });
+  it.each(["report.md", "sample.ts"])("preserves editable %s source bytes and sends the original disk baseline", async name => {
+    const path = project + "/" + name;
     disk = "\u001b[31moriginal\u001b[0m";
+    vi.mocked(readProjectFile).mockImplementation(async () => ({ ...status(), name, path, content: disk, encoding: "utf-8" }));
     const document = createFileDocument(project, path);
     await document.load();
     expect(document.store.getState().content).toBe(disk);

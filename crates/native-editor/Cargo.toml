@@ -1,0 +1,40 @@
+[package]
+name = "krosna-native-editor"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+tempfile = "3"
+memchr = "2"
+blake3 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+tree-sitter-highlight = "0.25"
+tree-sitter = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-yaml = "0.7"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-json = "0.24"
+tree-sitter-go = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+windows = { version = "0.58", features = [
+  "Foundation_Numerics", "Win32_Foundation", "Win32_Graphics_Gdi",
+  "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common",
+  "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Input_Ime", "Win32_System_LibraryLoader", "Win32_System_DataExchange",
+  "Win32_System_Memory", "Win32_Graphics_Dwm"
+] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"

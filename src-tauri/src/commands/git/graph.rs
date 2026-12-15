@@ -81,24 +81,11 @@ fn git_graph_history_sync(
                 continue;
             }
         }
-        let oid_string = oid.to_string();
-        let short_oid: String = oid_string.chars().take(SHORT_OID_LENGTH).collect();
-        let parent_oids = commit
-            .parents()
-            .map(|parent| parent.id().to_string())
-            .collect();
-        let refs = refs_by_oid.get(&oid_string).cloned().unwrap_or_default();
-
-        commits.push(GitGraphCommit {
-            oid: oid_string,
-            short_oid,
-            summary: commit.summary().unwrap_or("无提交信息").to_string(),
-            author_name: commit.author().name().unwrap_or("Unknown").to_string(),
-            author_email: commit.author().email().unwrap_or("").to_string(),
-            timestamp_ms: commit.time().seconds().saturating_mul(1000),
-            parent_oids,
-            refs,
-        });
+        let refs = refs_by_oid
+            .get(&oid.to_string())
+            .cloned()
+            .unwrap_or_default();
+        commits.push(graph_commit(&commit, refs));
 
         if commits.len() >= page_size {
             break;
@@ -106,6 +93,34 @@ fn git_graph_history_sync(
     }
 
     Ok(commits)
+}
+
+fn graph_commit(commit: &Commit<'_>, refs: Vec<super::types::GitGraphRef>) -> GitGraphCommit {
+    let oid = commit.id().to_string();
+    GitGraphCommit {
+        short_oid: oid[..SHORT_OID_LENGTH].to_string(),
+        oid,
+        summary: commit.summary().unwrap_or("无提交信息").to_string(),
+        author_name: commit.author().name().unwrap_or("Unknown").to_string(),
+        author_email: commit.author().email().unwrap_or("").to_string(),
+        timestamp_ms: commit.time().seconds().saturating_mul(1000),
+        parent_oids: commit.parent_ids().map(|id| id.to_string()).collect(),
+        refs,
+    }
+}
+
+#[tauri::command]
+pub async fn git_graph_commit(project_path: String, oid: String) -> Result<GitGraphCommit, String> {
+    run_git_read(project_path.clone(), "定位 Git 提交", move || {
+        let repo = open_repo(&project_path)?;
+        let id = Oid::from_str(&oid).map_err(|e| e.to_string())?;
+        let commit = repo.find_commit(id).map_err(|e| e.to_string())?;
+        let refs = collect_commit_refs(&repo)?
+            .remove(&id.to_string())
+            .unwrap_or_default();
+        Ok(graph_commit(&commit, refs))
+    })
+    .await
 }
 
 fn commit_touches_path(
@@ -158,11 +173,49 @@ pub async fn git_graph_commit_detail(
     .await
 }
 
-fn git_graph_commit_detail_sync(
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitGraphCommitFiles {
+    body: String,
+    files: Vec<GitGraphChangedFile>,
+}
+
+// A tree comparison can list paths without decompressing every added blob.
+// Keep line statistics off the first-paint path, especially for root commits.
+#[tauri::command]
+pub async fn git_graph_commit_files(
     project_path: String,
     oid: String,
-) -> Result<GitGraphCommitDetail, String> {
-    let repo = open_repo(&project_path)?;
+) -> Result<GitGraphCommitFiles, String> {
+    run_git_read(project_path.clone(), "读取提交文件", move || {
+        let repo = open_repo(&project_path)?;
+        let (commit, diff) = commit_diff(&repo, &oid)?;
+        Ok(GitGraphCommitFiles {
+            body: commit.body().unwrap_or("").trim().to_owned(),
+            files: changed_files(&diff),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_graph_commit_stats(
+    project_path: String,
+    oid: String,
+) -> Result<[usize; 2], String> {
+    run_git_read(project_path.clone(), "读取提交行数", move || {
+        let repo = open_repo(&project_path)?;
+        let (_, diff) = commit_diff(&repo, &oid)?;
+        let stats = diff.stats().map_err(|e| e.to_string())?;
+        Ok([stats.insertions(), stats.deletions()])
+    })
+    .await
+}
+
+fn commit_diff<'a>(
+    repo: &'a Repository,
+    oid: &str,
+) -> Result<(Commit<'a>, git2::Diff<'a>), String> {
     let commit_oid = Oid::from_str(&oid).map_err(|e| format!("解析提交 OID 失败: {}", e))?;
     let commit = repo
         .find_commit(commit_oid)
@@ -186,14 +239,15 @@ fn git_graph_commit_detail_sync(
     let mut diff = repo
         .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
         .map_err(|e| format!("计算提交 {} 的差异失败: {}", oid, e))?;
-    diff.find_similar(None)
-        .map_err(|e| format!("Detecting renamed files for commit {} failed: {}", oid, e))?;
-    let stats = diff
-        .stats()
-        .map_err(|e| format!("读取提交 {} 的统计信息失败: {}", oid, e))?;
+    if parent_tree.is_some() {
+        diff.find_similar(None)
+            .map_err(|e| format!("Detecting renamed files for commit {} failed: {}", oid, e))?;
+    }
+    Ok((commit, diff))
+}
 
-    let files = diff
-        .deltas()
+fn changed_files(diff: &git2::Diff<'_>) -> Vec<GitGraphChangedFile> {
+    diff.deltas()
         .filter_map(|delta| {
             let status = graph_file_status(delta.status())?;
             let old_path = delta
@@ -213,7 +267,20 @@ fn git_graph_commit_detail_sync(
                 status: status.to_string(),
             })
         })
-        .collect();
+        .collect()
+}
+
+fn git_graph_commit_detail_sync(
+    project_path: String,
+    oid: String,
+) -> Result<GitGraphCommitDetail, String> {
+    let repo = open_repo(&project_path)?;
+    let (commit, diff) = commit_diff(&repo, &oid)?;
+    let stats = diff
+        .stats()
+        .map_err(|e| format!("读取提交 {} 的统计信息失败: {}", oid, e))?;
+
+    let files = changed_files(&diff);
     Ok(GitGraphCommitDetail {
         oid,
         body: commit.body().unwrap_or("").trim().to_string(),
@@ -792,7 +859,12 @@ mod tests {
         let first = commit_file(&repo, &signature, "large.txt", &large, "large");
         let second = commit_file(&repo, &signature, "large.txt", "small", "small");
         for oid in [first, second] {
-            let result = git_graph_file_diff_sync(root.path().to_string_lossy().into_owned(), oid.to_string(), "large.txt".into(), None);
+            let result = git_graph_file_diff_sync(
+                root.path().to_string_lossy().into_owned(),
+                oid.to_string(),
+                "large.txt".into(),
+                None,
+            );
             assert_eq!(result.unwrap_err(), "FILE_PREVIEW_TOO_LARGE:git:8");
         }
     }
@@ -892,6 +964,59 @@ mod tests {
     }
 
     #[test]
+    fn initial_import_lists_paths_before_counting_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        let signature = Signature::now("Test", "test@example.invalid").unwrap();
+        let mut builder = repo.treebuilder(None).unwrap();
+        // Many distinct paths with identical blobs keep the fixture small.
+        let blob = repo.blob("class Demo {}\n".repeat(80).as_bytes()).unwrap();
+        for index in 0..3000 {
+            builder
+                .insert(format!("Demo{index}.java"), blob, 0o100644)
+                .unwrap();
+        }
+        let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+        let oid = repo
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Import\n\nFrom SVN",
+                &tree,
+                &[],
+            )
+            .unwrap()
+            .to_string();
+        let path = dir.path().to_string_lossy().into_owned();
+        let start = std::time::Instant::now();
+        let manifest = tauri::async_runtime::block_on(super::git_graph_commit_files(
+            path.clone(),
+            oid.clone(),
+        ))
+        .unwrap();
+        let listing = start.elapsed();
+        assert_eq!(manifest.files.len(), 3000);
+        assert_eq!(manifest.body, "From SVN");
+        let start = std::time::Instant::now();
+        let stats = tauri::async_runtime::block_on(super::git_graph_commit_stats(
+            path.clone(),
+            oid.clone(),
+        ))
+        .unwrap();
+        let counting = start.elapsed();
+        let start = std::time::Instant::now();
+        let full = super::git_graph_commit_detail_sync(path, oid).unwrap();
+        eprintln!(
+            "3000 paths: listing={listing:?}, counting={counting:?}, combined={:?}",
+            start.elapsed()
+        );
+        assert_eq!(stats, [240000, 0]);
+        assert_eq!(stats, [full.insertions, full.deletions]);
+        assert_eq!(manifest.files, full.files);
+    }
+
+    #[test]
     fn graph_history_can_be_filtered_to_one_file() {
         let repo_path = test_repo_path("krosna-graph-file-history");
         let repo = Repository::init(&repo_path).unwrap();
@@ -901,6 +1026,13 @@ mod tests {
         let target_updated = commit_file(&repo, &signature, "target.txt", "two", "update target");
         drop(repo);
 
+        let selected = tauri::async_runtime::block_on(super::git_graph_commit(
+            repo_path.to_string_lossy().into_owned(),
+            target_created.to_string(),
+        ))
+        .unwrap();
+        assert_eq!(selected.oid, target_created.to_string());
+        assert_eq!(selected.summary, "create target");
         let commits = git_graph_history_sync(
             repo_path.to_string_lossy().into_owned(),
             Some(100),

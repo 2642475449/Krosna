@@ -220,7 +220,7 @@ function TitleBarQuickSearch() {
     function handleKey(event: KeyboardEvent) {
       if (event.isComposing || useShortcutStore.getState().recordingAction) return;
       const target = event.target;
-      const isEditorOrTerminal = target instanceof HTMLElement && !!target.closest(".monaco-editor, .xterm");
+      const isEditorOrTerminal = target instanceof HTMLElement && !!target.closest("textarea, .xterm");
       const isEditableTarget = !isEditorOrTerminal && shouldIgnoreShortcut(event);
       const matches = searchShortcut === "Double Shift"
         ? doubleShift(event, Date.now())

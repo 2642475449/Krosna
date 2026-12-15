@@ -77,6 +77,9 @@ import type {
   ProjectImagePayload,
   ProjectLinkTarget,
   ProjectFileStatus,
+  TableDocumentPayload,
+  DocxPreviewPayload,
+  HexChunkPayload,
   ContentSearchRequest,
   ContentSearchSummary,
   ProjectSearchIndexStatus,
@@ -831,6 +834,34 @@ export async function readProjectOfficePreview(
 ): Promise<Uint8Array> {
   const response = await invoke<ArrayBuffer>("read_project_office_preview", { projectPath, path });
   return new Uint8Array(response);
+}
+
+export async function parseProjectTable(
+  projectPath: string,
+  path: string
+): Promise<TableDocumentPayload> {
+  return await invoke("parse_project_table", { projectPath, path });
+}
+
+export async function parseProjectDocx(
+  projectPath: string,
+  path: string
+): Promise<DocxPreviewPayload> {
+  return await invoke("parse_project_docx", { projectPath, path });
+}
+
+export async function readProjectHexChunk(
+  projectPath: string,
+  path: string,
+  offset: number,
+  length?: number
+): Promise<HexChunkPayload> {
+  return await invoke("read_project_hex_chunk", {
+    projectPath,
+    path,
+    offset,
+    length: length ?? null,
+  });
 }
 
 export async function listProjectDirectory(
@@ -1787,6 +1818,46 @@ export async function gitGraphHistory(
     filePath: filePath ?? null,
   });
 }
+
+export async function gitGraphCommit(projectPath: string, oid: string): Promise<GitGraphCommit> {
+  return invoke("git_graph_commit", { projectPath, oid });
+}
+
+// Commits are immutable. Share pending requests as well as completed results
+// when the inspector remounts. Evict failures so retry works immediately.
+function commitCache<T>(
+  limit: number,
+  load: (project: string, oid: string) => Promise<T>,
+  retain: (value: T) => boolean = () => true,
+) {
+  const entries = new Map<string, Promise<T>>();
+  return (project: string, oid: string) => {
+    const key = JSON.stringify([project, oid]);
+    const hit = entries.get(key);
+    if (hit) {
+      entries.delete(key);
+      entries.set(key, hit);
+      return hit;
+    }
+    const pending = load(project, oid);
+    entries.set(key, pending);
+    if (entries.size > limit) entries.delete(entries.keys().next().value!);
+    const drop = () => { if (entries.get(key) === pending) entries.delete(key); };
+    void pending.then(value => { if (!retain(value)) drop(); }, drop);
+    return pending;
+  };
+}
+
+export const gitGraphCommitFiles = commitCache<Pick<GitGraphCommitDetail, "body" | "files">>(
+  6,
+  (projectPath, oid) => invoke("git_graph_commit_files", { projectPath, oid }),
+  result => result.files.length <= 25_000,
+);
+
+export const gitGraphCommitStats = commitCache<[number, number]>(
+  64,
+  (projectPath, oid) => invoke("git_graph_commit_stats", { projectPath, oid }),
+);
 
 export async function gitGraphCommitDetail(
   projectPath: string,

@@ -99,6 +99,8 @@ function App() {
   const systemPrefersDark = useAppStore((s) => s.systemPrefersDark);
   const setSystemPrefersDark = useAppStore((s) => s.setSystemPrefersDark);
   const editorFontSize = useAppStore((s) => s.editorFontSize);
+  const nativeEditorRecovery = useAppStore((s) => s.nativeEditorRecovery);
+  const nativeEditorLigatures = useAppStore((s) => s.nativeEditorLigatures);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize);
   const terminalCursorBlink = useAppStore((s) => s.terminalCursorBlink);
   const terminalScrollback = useAppStore((s) => s.terminalScrollback);
@@ -182,6 +184,8 @@ function App() {
       networkNoProxy,
       lastProjectPath: lastProject?.path ?? null,
       editorFontSize,
+      nativeEditorRecovery,
+      nativeEditorLigatures,
       terminalFontSize,
       terminalCursorBlink,
       terminalLineHeight: TERMINAL_LINE_HEIGHT,
@@ -238,6 +242,8 @@ function App() {
       voicePolishInstructions,
       darkTheme,
       editorFontSize,
+      nativeEditorRecovery,
+      nativeEditorLigatures,
       language,
       lastProject?.path,
       lightTheme,

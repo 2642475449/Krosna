@@ -190,7 +190,7 @@ export function normalizeWorkspace(workspace: ProjectWorkspace, sessions: Sessio
         return true;
       }
       const existingTab = nextWorkspace.tabsById[tabId];
-      if (existingTab?.kind === "skill-market") return true;
+      if (existingTab?.kind === "skill-market" || existingTab?.kind === "git-log") return true;
       if (
         existingTab?.kind === "file"
         || existingTab?.kind === "diff"

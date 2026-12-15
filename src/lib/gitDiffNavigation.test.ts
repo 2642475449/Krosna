@@ -33,7 +33,7 @@ describe("git diff navigation", () => {
     })).toBe(20);
   });
 
-  it("maps a Monaco change to the closest Git hunk", () => {
+  it("maps a line change to the closest Git hunk", () => {
     expect(findClosestGitHunkIndex(
       {
         originalStartLineNumber: 42,

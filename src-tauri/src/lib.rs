@@ -138,6 +138,7 @@ pub fn run() {
                 }
             }
             if matches!(event, WindowEvent::Destroyed) {
+                commands::native_diff::close_all(window.label());
                 let registry = window.state::<Arc<WindowRegistry>>();
                 let manager = window.state::<Arc<PtyManager>>();
                 manager.output.unsubscribe_output(window.label(), None);
@@ -289,6 +290,7 @@ pub fn run() {
             commands::session::is_session_active,
             commands::session::open_in_explorer,
             commands::session::open_in_associated_application,
+            commands::code_navigation::code_navigation,
             commands::file_tree::list_project_directory,
             commands::file_tree::resolve_project_link,
             commands::terminal_links::resolve_terminal_link,
@@ -307,8 +309,18 @@ pub fn run() {
             commands::project_icon::import_project_icon,
             commands::file_tree::read_project_pdf,
             commands::file_tree::read_project_office_preview,
+            commands::file_preview::parse_project_table,
+            commands::file_preview::parse_project_docx,
+            commands::file_preview::read_project_hex_chunk,
             commands::file_tree::write_project_file,
             commands::file_tree::inspect_project_file,
+            commands::native_editor::attach_native_editor,
+            commands::native_editor::update_native_editor,
+            commands::native_editor::detach_native_editor,
+            commands::native_editor::native_editor_action,
+            commands::native_diff::open_native_diff,
+            commands::native_diff::update_native_diff,
+            commands::native_diff::close_native_diff,
             commands::content_search::search_project_text,
             commands::content_search::cancel_content_search,
             commands::search_index::get_search_index_status,
@@ -429,7 +441,10 @@ pub fn run() {
             commands::git::git_add_to_gitignore,
             commands::git::git_branch_info,
             commands::git::git_graph_history,
+            commands::git::git_graph_commit,
             commands::git::git_graph_commit_detail,
+            commands::git::git_graph_commit_files,
+            commands::git::git_graph_commit_stats,
             commands::git::git_graph_file_diff,
             commands::git::git_file_history,
             commands::git::git_compare_file_commits,
@@ -437,6 +452,7 @@ pub fn run() {
             commands::git::git_diff,
             commands::git::git_diff_content,
             commands::git::git_diff_hunks,
+            commands::git::git_apply_diff_range,
             commands::git::git_stage_hunk,
             commands::git::git_unstage_hunk,
             commands::git::git_discard_hunk,
