@@ -1,9 +1,13 @@
 //! Embedded workbench editor. One child HWND and message loop per document.
 mod clipboard;
 mod completion;
+mod diff;
+pub use diff::{DiffPlan, DiffSide};
 mod embedded;
 mod input;
-pub use embedded::{control, run_embedded, BlameInfo, EmbeddedAction, EmbeddedEvent, Occlusion};
+pub use embedded::{
+    control, run_diff, run_embedded, BlameInfo, EmbeddedAction, EmbeddedEvent, Occlusion,
+};
 mod locale;
 mod menu;
 mod navigation;
@@ -208,7 +212,10 @@ impl Window {
         let id = if self.drag == Drag::None
             && (self.view.sticky_hit(x, y).is_some()
                 || self.view.blame.hit(x, y).is_some()
-                || (pressed(VK_CONTROL) && x >= self.view.gutter && y < self.view.content_height()))
+                || (self.session.diff.is_none()
+                    && pressed(VK_CONTROL)
+                    && x >= self.view.gutter
+                    && y < self.view.content_height()))
         {
             IDC_HAND
         } else {
@@ -230,6 +237,40 @@ impl Window {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<Option<LRESULT>> {
+        if self.session.diff.is_some() && self.session.prompt.is_none() {
+            if matches!(msg, WM_CHAR | WM_IME_COMPOSITION | WM_IME_STARTCOMPOSITION) {
+                return Ok(Some(LRESULT(0)));
+            }
+            if msg == WM_KEYDOWN {
+                let key = VIRTUAL_KEY(wparam.0 as u16);
+                let ctrl = pressed(VK_CONTROL);
+                if key == VK_F7 {
+                    self.emit(EmbeddedEvent::DiffStep(!pressed(VK_SHIFT)));
+                    return Ok(Some(LRESULT(0)));
+                }
+                if matches!(key, VK_F12 | VK_DELETE | VK_BACK | VK_RETURN)
+                    || (key == VK_TAB && !ctrl)
+                    || (ctrl
+                        && matches!(
+                            key,
+                            VK_S | VK_H
+                                | VK_V
+                                | VK_X
+                                | VK_J
+                                | VK_SPACE
+                                | VK_OEM_4
+                                | VK_OEM_6
+                                | VK_ADD
+                                | VK_SUBTRACT
+                                | VK_OEM_PLUS
+                                | VK_OEM_MINUS
+                                | VK_0
+                        ))
+                {
+                    return Ok(Some(LRESULT(0)));
+                }
+            }
+        }
         if self.loading
             && matches!(
                 msg,
@@ -450,7 +491,7 @@ impl Window {
                 }
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-                let axis = if pressed(VK_CONTROL) {
+                let axis = if pressed(VK_CONTROL) && self.session.diff.is_none() {
                     2
                 } else if msg == WM_MOUSEHWHEEL || pressed(VK_SHIFT) {
                     1
@@ -521,7 +562,7 @@ impl Window {
                 if self.focused && msg == WM_LBUTTONDOWN {
                     self.emit(EmbeddedEvent::Focused);
                 }
-                if x >= self.view.width - 12. && self.view.max_top(&self.session) > 0 {
+                if x >= self.view.width - 12. && self.view.max_top(&self.session) > 0 && !self.session.diff.as_ref().is_some_and(|d|d.left) {
                     let (top, height) = self.view.thumb(&self.session);
                     let offset = if (top..=top + height).contains(&y) {
                         top + height / 2. - y
@@ -530,12 +571,12 @@ impl Window {
                         0.
                     };
                     self.drag = Drag::Scroll(offset);
-                } else if (self.view.gutter - 22. ..self.view.gutter).contains(&x) {
+                } else if self.session.diff.is_none() && (self.view.gutter - 22. ..self.view.gutter).contains(&x) {
                     // CS_DBLCLKS replaces the second button-down with WM_LBUTTONDBLCLK.
                     self.session.clear_extra_ranges();
                     self.view.fold_at(&mut self.session, y)?;
                     self.status()?;
-                } else if x < self.view.gutter - 22. {
+                } else if x < self.view.gutter {
                     let row = self.view.row_at_y(y);
                     let anchor = if pressed(VK_SHIFT) {
                         let s = &mut self.session;
@@ -550,7 +591,7 @@ impl Window {
                     };
                     self.drag = Drag::Lines(anchor);
                     navigation::select_lines(&mut self.session, anchor, row)?;
-                } else if pressed(VK_CONTROL) && !pressed(VK_MENU) {
+                } else if self.session.diff.is_none() && pressed(VK_CONTROL) && !pressed(VK_MENU) {
                     if msg == WM_LBUTTONDOWN {
                         let at = self.view.hit(&mut self.session, x, y)?;
                         self.navigate_symbol(at, pressed(VK_SHIFT))?;
@@ -690,17 +731,30 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             return None;
         };
         let window = slot.as_mut()?;
+        let before = window
+            .session
+            .diff
+            .as_ref()
+            .filter(|_| msg != embedded::COMMAND)
+            .map(|_| window.view.scroll_rows());
         let result = match window.event(hwnd, msg, wp, lp) {
             Ok(result) => result,
             Err(e) => {
                 window.session.message = e.to_string();
-                window.emit(EmbeddedEvent::Error(e.to_string()));
+                if window.session.diff.is_some() && matches!(msg, WM_PAINT | embedded::COMMAND) {
+                    window.emit(EmbeddedEvent::DiffFailed(e.to_string()));
+                } else {
+                    window.emit(EmbeddedEvent::Error(e.to_string()));
+                }
                 if msg != WM_PAINT {
                     window.repaint(hwnd);
                 }
                 Some(LRESULT(0))
             }
         };
+        if before.is_some_and(|position| position != window.view.scroll_rows()) {
+            window.emit(EmbeddedEvent::DiffScroll(window.view.scroll_rows()));
+        }
         drop(slot);
         for _ in 0..DEFERRED.with(|count| count.replace(0)) {
             let _ = PostMessageW(hwnd, embedded::COMMAND, WPARAM(0), LPARAM(0));
@@ -780,6 +834,7 @@ fn run_window(
     config: NativeConfig,
     owner: HWND,
     listener: embedded::Listener,
+    diff: Option<DiffSide>,
 ) -> Result<()> {
     if !config.font_size.is_finite() {
         return Err("Invalid font size".into());
@@ -788,7 +843,14 @@ fn run_window(
     // use. Overlap them before showing the first, already painted window.
     let source = std::thread::Builder::new()
         .name("editor-source".into())
-        .spawn(move || opening::start(&path))?;
+        .spawn(move || -> std::io::Result<_> {
+            let source = if let Some(side) = &diff {
+                (Document::comparison(path, &side.text)?, None)
+            } else {
+                opening::start(&path)?
+            };
+            Ok((source, diff))
+        })?;
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         clip_webview_sibling(owner)?;
@@ -819,12 +881,14 @@ fn run_window(
             None,
         )?;
         let _guard = WindowGuard(hwnd);
-        let (mut doc, mut opening) = source.join().map_err(|_| "Cannot read document")??;
+        let ((mut doc, mut opening), diff) =
+            source.join().map_err(|_| "Cannot read document")??;
         let locale = locale::Locale::from_tag(&config.locale);
         if config.recovery && !doc.read_only {
             recover(&mut doc, locale)?;
         }
         let mut session = Session::new(doc, if opening.is_some() { 1 } else { config.line })?;
+        session.diff = diff;
         session.locale = locale;
         if opening.is_some() {
             session.message = locale.text("Preview · Preparing full document…").into();

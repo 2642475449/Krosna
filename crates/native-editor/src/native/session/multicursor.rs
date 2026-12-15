@@ -116,7 +116,11 @@ impl Session {
                     .text("Selection exceeds 16 MiB clipboard limit")
                     .into());
             }
-            out.push_str(&self.doc.read_text(r.start, n)?);
+            if let Some(diff) = &self.diff {
+                out.push_str(&diff.copy(r.clone()));
+            } else {
+                out.push_str(&self.doc.read_text(r.start, n)?);
+            }
         }
         Ok(Some(out))
     }

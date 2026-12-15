@@ -22,6 +22,7 @@ pub mod image;
 pub mod mcp_servers;
 pub mod network_proxy;
 pub mod native_editor;
+pub mod native_diff;
 pub mod notification;
 pub mod project_launchers;
 pub mod project_icon;

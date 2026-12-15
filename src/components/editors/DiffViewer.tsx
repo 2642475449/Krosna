@@ -2,13 +2,16 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Compartment, Text } from "@codemirror/state";
 import { EditorView, highlightActiveLine } from "@codemirror/view";
-import { getChunks, MergeView, unifiedMergeView, type Chunk } from "@codemirror/merge";
+import { getChunks, getOriginalDoc, MergeView, unifiedMergeView, type Chunk } from "@codemirror/merge";
 import { getAdjacentDiffIndex, type DiffNavigationDirection } from "@/lib/gitDiffNavigation";
+import { canUseNativeEditor } from "@/lib/nativeEditor";
 import { useAppStore } from "@/store";
 import { accessMode, codeExtensions, loadSyntax, matchLanguage, syntax, useSearchPhrases } from "./editorCore";
 import { EditorContextMenu } from "./EditorContextMenu";
+import NativeDiffHost from "./NativeDiffHost";
 
 export interface DiffViewerProps {
+  tabId?: string;
   isActive?: boolean;
   filePath?: string;
   original: string;
@@ -70,6 +73,13 @@ interface Comparison {
   revealed: boolean;
 }
 
+function changedLines(doc: Text, from: number, to: number) {
+  // A chunk can end one past EOF. Don't count the empty trailing line
+  // introduced by a final newline as an added or removed line.
+  if (from >= to || from >= doc.length) return 0;
+  return doc.lineAt(Math.min(to - 1, doc.length - 1)).number - doc.lineAt(from).number + 1;
+}
+
 function reveal(comparison: Comparison, index: number) {
   const { a, b, chunks } = comparison;
   const chunk = chunks[index];
@@ -90,7 +100,7 @@ function reveal(comparison: Comparison, index: number) {
 }
 
 export function DiffViewer({
-  isActive = true, original, modified, originalLabel, modifiedLabel, filePath, sideBySide = true,
+  tabId, isActive = true, original, modified, originalLabel, modifiedLabel, filePath, sideBySide = true,
 }: DiffViewerProps) {
   const { t } = useTranslation();
   const fontSize = useAppStore((s) => s.editorFontSize ?? 13);
@@ -98,13 +108,16 @@ export function DiffViewer({
   const initialLabels = useRef(labels);
   const host = useRef<HTMLDivElement>(null);
   const comparison = useRef<Comparison | null>(null);
-  const [navigation, setNavigation] = useState({ count: 0, index: -1 });
+  const [navigation, setNavigation] = useState({ count: 0, index: -1, added: 0, removed: 0 });
+  const [fallback, setFallback] = useState(false);
+  const native = !fallback && canUseNativeEditor();
+  const nativeMove = useRef<((direction: DiffNavigationDirection) => void) | null>(null);
 
   useLayoutEffect(() => { initialLabels.current = labels; }, [labels]);
 
   useLayoutEffect(() => {
     const parent = host.current;
-    if (!parent) return;
+    if (native || !parent) return;
     const language = matchLanguage(filePath ?? modifiedLabel);
     const extensions = (label: string) => [
       diffTheme, codeExtensions, accessMode(true), EditorView.lineWrapping, highlightActiveLine(),
@@ -134,7 +147,13 @@ export function DiffViewer({
     const chunks = getChunks(b.state)?.chunks ?? [];
     const index = chunks.length ? 0 : -1;
     comparison.current = { a: merge?.a, b, chunks, index, revealed: false };
-    setNavigation({ count: chunks.length, index });
+    const before = merge?.a.state.doc ?? getOriginalDoc(b.state);
+    let added = 0, removed = 0;
+    for (const chunk of chunks) {
+      removed += changedLines(before, chunk.fromA, chunk.toA);
+      added += changedLines(b.state.doc, chunk.fromB, chunk.toB);
+    }
+    setNavigation({ count: chunks.length, index, added, removed });
     const unload = loadSyntax(language, merge ? [merge.a, merge.b] : [b]);
     return () => {
       comparison.current = null;
@@ -142,7 +161,7 @@ export function DiffViewer({
       if (merge) merge.destroy();
       else b.destroy();
     };
-  }, [filePath, originalLabel, modifiedLabel, original, modified, sideBySide]);
+  }, [native, filePath, originalLabel, modifiedLabel, original, modified, sideBySide]);
 
   useLayoutEffect(() => {
     const current = comparison.current;
@@ -153,14 +172,15 @@ export function DiffViewer({
       if (isActive) view.requestMeasure();
     }
     if (isActive && !current.revealed) reveal(current, current.index);
-  }, [isActive, fontSize, labels, filePath, originalLabel, modifiedLabel, original, modified, sideBySide]);
+  }, [native, isActive, fontSize, labels, filePath, originalLabel, modifiedLabel, original, modified, sideBySide]);
 
   function move(direction: DiffNavigationDirection) {
+    if (native) return nativeMove.current?.(direction);
     const current = comparison.current;
     if (!current || !isActive) return;
     const index = getAdjacentDiffIndex(current.index, current.chunks.length, direction);
     reveal(current, index);
-    setNavigation({ count: current.chunks.length, index });
+    setNavigation(previous => ({ ...previous, index }));
   }
 
   return (
@@ -175,11 +195,11 @@ export function DiffViewer({
     >
       <div className="grid shrink-0 grid-cols-2 border-b border-[var(--cs-border-sidebar)] text-xs text-[var(--cs-text-secondary)]">
         <span title={originalLabel} className="flex min-w-0 items-center gap-2 border-r border-[var(--cs-border-sidebar)] px-3 py-1">
-          <span aria-hidden className="font-mono text-[var(--cs-danger)]">−</span>
+          <span className="shrink-0 font-mono text-[var(--cs-danger)]" title={t("sidebar.gitGraphTooltipDeletions", { count: navigation.removed })}>−{navigation.removed}</span>
           <span className="truncate">{originalLabel}</span>
         </span>
         <div className="flex min-w-0 items-center gap-1 py-1 pr-1 pl-3">
-          <span aria-hidden className="mr-1 font-mono text-[var(--cs-success)]">+</span>
+          <span className="mr-1 shrink-0 font-mono text-[var(--cs-success)]" title={t("sidebar.gitGraphTooltipInsertions", { count: navigation.added })}>+{navigation.added}</span>
           <span title={modifiedLabel} className="min-w-0 flex-1 truncate">{modifiedLabel}</span>
           <span aria-live="polite" className="shrink-0 px-1 font-mono text-[11px] tabular-nums">
             {navigation.index + 1} / {navigation.count}
@@ -207,9 +227,27 @@ export function DiffViewer({
           })}
         </div>
       </div>
-      <EditorContextMenu filePath={filePath}>
-        <div ref={host} style={{ fontSize }} className="app-text-editor app-thin-scrollbar min-h-0 min-w-0 flex-1 overflow-hidden" />
-      </EditorContextMenu>
+      {native ? (
+        <NativeDiffHost
+          tabId={tabId}
+          path={filePath ?? modifiedLabel}
+          original={original}
+          modified={modified}
+          sideBySide={sideBySide}
+          fontSize={fontSize}
+          isActive={isActive}
+          move={nativeMove}
+          onNavigation={setNavigation}
+          onError={error => {
+            console.warn("Native diff unavailable, switching to CodeMirror", error);
+            setFallback(true);
+          }}
+        />
+      ) : (
+        <EditorContextMenu filePath={filePath}>
+          <div ref={host} style={{ fontSize }} className="app-text-editor app-thin-scrollbar min-h-0 min-w-0 flex-1 overflow-hidden" />
+        </EditorContextMenu>
+      )}
     </div>
   );
 }

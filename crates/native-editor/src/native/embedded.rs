@@ -76,6 +76,8 @@ pub struct BlameInfo {
 
 #[derive(Debug, Clone)]
 pub enum EmbeddedAction {
+    DiffScroll(f64),
+    DiffJump(usize),
     BlamePatch {
         line: u64,
         hash: String,
@@ -104,8 +106,11 @@ pub enum EmbeddedAction {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EmbeddedEvent {
+    DiffScroll(f64),
+    DiffStep(bool),
+    DiffFailed(String),
     BlamePatch {
         line: u64,
         hash: String,
@@ -148,7 +153,23 @@ pub fn run_embedded(
     if parent == 0 || !unsafe { IsWindow(owner) }.as_bool() {
         return Err("Invalid editor parent".into());
     }
-    run_window(path, config, owner, Box::new(events)).map_err(|e| e.to_string())
+    run_window(path, config, owner, Box::new(events), None).map_err(|e| e.to_string())
+}
+
+pub fn run_diff(
+    path: PathBuf,
+    mut config: NativeConfig,
+    parent: isize,
+    events: impl Fn(EmbeddedEvent) + 'static,
+    side: DiffSide,
+) -> std::result::Result<(), String> {
+    let owner = HWND(parent as *mut _);
+    if parent == 0 || !unsafe { IsWindow(owner) }.as_bool() {
+        return Err("Invalid diff parent".into());
+    }
+    config.recovery = false;
+    config.line = 1;
+    run_window(path, config, owner, Box::new(events), Some(side)).map_err(|e| e.to_string())
 }
 
 type Registry = HashMap<isize, VecDeque<EmbeddedAction>>;
@@ -161,6 +182,13 @@ fn registry() -> &'static Mutex<Registry> {
 pub fn control(hwnd: isize, action: EmbeddedAction) -> std::result::Result<(), String> {
     let mut queues = registry().lock().unwrap_or_else(|e| e.into_inner());
     let queue = queues.get_mut(&hwnd).ok_or("Editor is already closed")?;
+    if matches!(action, EmbeddedAction::DiffScroll(_))
+        && matches!(queue.back(), Some(EmbeddedAction::DiffScroll(_)))
+    {
+        // The existing wakeup will read the latest absolute position.
+        *queue.back_mut().unwrap() = action;
+        return Ok(());
+    }
     queue.push_back(action);
     if let Err(e) = unsafe { PostMessageW(HWND(hwnd as *mut _), COMMAND, WPARAM(0), LPARAM(0)) } {
         queue.pop_back();
@@ -270,6 +298,23 @@ impl Window {
             self.view.blame.dismiss();
         }
         match action {
+            EmbeddedAction::DiffScroll(rows) => {
+                if self.session.diff.is_some() && rows.is_finite() {
+                    self.view.seek_rows(&self.session, rows);
+                    self.repaint(hwnd);
+                }
+            }
+            EmbeddedAction::DiffJump(index) => {
+                if let Some(&row) = self.session.diff.as_ref().and_then(|d| d.jumps.get(index)) {
+                    self.session.cancel_search();
+                    self.session.prompt = None;
+                    let at = self.session.doc.line_start(row)?;
+                    self.session.select(at, false);
+                    self.view.jump_diff(&self.session, row);
+                    self.repaint(hwnd);
+                }
+            }
+            EmbeddedAction::Save | EmbeddedAction::Reload if self.session.diff.is_some() => {}
             EmbeddedAction::BlamePatch { line, hash, rows } => {
                 if self.view.blame.patch_reply(line, &hash, rows) {
                     self.repaint(hwnd);

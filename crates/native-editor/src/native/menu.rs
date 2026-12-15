@@ -52,6 +52,9 @@ impl Menu {
                 AppendMenuW(menu.0, flags, key.0 as usize, &text)?;
             }
         }
+        if s.diff.is_some() {
+            return Ok(menu);
+        }
         unsafe {
             AppendMenuW(menu.0, MF_SEPARATOR, 0, None)?;
             for (id, label, key) in [

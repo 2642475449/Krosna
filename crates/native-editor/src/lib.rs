@@ -116,6 +116,36 @@ pub struct Document {
     pub crlf: bool,
 }
 impl Document {
+    // Git blobs and the index are immutable inputs. The path is only a syntax hint.
+    #[cfg(windows)]
+    fn comparison(path: PathBuf, text: &str) -> io::Result<Self> {
+        let mut original = Backing::new()?;
+        original.append(text.as_bytes())?;
+        let mut pieces = Vec::new();
+        add_pieces(&mut pieces, text, 0, false);
+        Ok(Self {
+            journal: None,
+            path,
+            original,
+            additions: Backing::new()?,
+            tree: Tree::build(&pieces),
+            line_cache: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            revision: 0,
+            next_revision: 1,
+            saved_revision: 0,
+            stamp: Stamp {
+                len: text.len() as u64,
+                modified: None,
+            },
+            digest: blake3::hash(text.as_bytes()),
+            bom: false,
+            read_only: true,
+            crlf: false,
+        })
+    }
+
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         Self::open_cancellable(path, || false)
     }

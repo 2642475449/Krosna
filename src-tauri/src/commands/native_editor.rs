@@ -194,7 +194,7 @@ pub(crate) mod platform {
         }
     }
 
-    pub(super) fn config(value: serde_json::Value) -> Result<NativeConfig, String> {
+    pub(crate) fn config(value: serde_json::Value) -> Result<NativeConfig, String> {
         let mut config: NativeConfig =
             serde_json::from_value(value).map_err(|e| format!("Invalid editor settings: {e}"))?;
         config.font_size = config.font_size.clamp(9., 48.);
@@ -207,12 +207,29 @@ pub(crate) mod platform {
             self.visible && self.width > 0 && self.height > 0 && self.occlusions.len() <= 128
         }
         fn command(&self) -> Command {
+            self.child_command(false, 0)
+        }
+        // Occlusions are relative to the entire host. Each native child
+        // needs its own clipped, local coordinates in physical pixels.
+        pub(crate) fn child_command(&self, split: bool, side: usize) -> Command {
+            let (offset, width) = if !split {
+                (0, self.width)
+            } else {
+                let half = self.width.max(0) / 2;
+                if side == 0 {
+                    (0, half)
+                } else {
+                    (half + 1, self.width.max(0) - half - 1)
+                }
+            };
+            let visible = self.shown() && (!split || self.width >= 3);
             let mut occlusions = Vec::new();
-            if self.shown() {
+            if visible {
                 for rect in &self.occlusions {
-                    let x = rect.x.max(0);
+                    let local = rect.x.saturating_sub(offset);
+                    let x = local.max(0);
                     let y = rect.y.max(0);
-                    let right = rect.x.saturating_add(rect.width).min(self.width);
+                    let right = local.saturating_add(rect.width).min(width);
                     let bottom = rect.y.saturating_add(rect.height).min(self.height);
                     if right > x && bottom > y {
                         occlusions.push(native::Occlusion {
@@ -225,11 +242,11 @@ pub(crate) mod platform {
                 }
             }
             Command::Bounds {
-                x: self.x,
+                x: self.x.saturating_add(offset),
                 y: self.y,
-                width: self.width.max(1),
+                width: width.max(1),
                 height: self.height.max(1),
-                visible: self.shown(),
+                visible,
                 occlusions,
             }
         }
@@ -703,6 +720,7 @@ pub(crate) mod platform {
                     });
                 }
                 Event::OpenCommit(hash) => self.notify("openCommit", Some(&hash)),
+                Event::DiffScroll(_) | Event::DiffStep(_) | Event::DiffFailed(_) => {}
                 Event::BlamePatch { line, hash } => self.request_patch(line, hash),
                 Event::Saved => {
                     self.refresh_blame(true);

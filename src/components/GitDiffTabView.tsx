@@ -143,6 +143,7 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
       </div>
 
       <DiffViewer
+        tabId={tabId}
         filePath={document.path}
         isActive={isActive}
         original={document.originalContent}

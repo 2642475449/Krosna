@@ -206,3 +206,163 @@ fn embedded_preview_to_full_edit_preserves_every_other_byte() -> Result<()> {
     eprintln!("WS_CHILD {mib} MiB, preview status {preview:?}, full status {full:?}, WM_CHAR to dirty status {edited:?}, save {saved:?}, full digest verified");
     Ok(())
 }
+
+#[test]
+fn paired_git_snapshots_scroll_and_jump_without_touching_workspace() -> Result<()> {
+    use krosna_native_editor::native::{run_diff, DiffPlan};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_F7;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("示例.java");
+    std::fs::write(&path, "unrelated unsaved work")?;
+    let source = (0..90)
+        .map(|i| format!("  int value{i} = {i}; // 中文🦀\n"))
+        .collect::<String>();
+    let target = source
+        .replace("value5 = 5", "value5 = 9")
+        .replace("  int value70", "  // 新增\n  int value70");
+    let plan = DiffPlan::new(source, target, true)?;
+    assert_eq!(plan.count, 2);
+    let parent = Parent(unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!("Git Diff"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            0,
+            0,
+            1100,
+            720,
+            None,
+            None,
+            None,
+            None,
+        )?
+    });
+    let owner = parent.0 .0 as isize;
+    let (tx, rx) = mpsc::channel();
+    let mut handles = vec![];
+    for (i, side) in plan.sides.into_iter().enumerate() {
+        let config = NativeConfig {
+            locale: "zh-CN".into(),
+            line: 1,
+            font_size: 14.,
+            dark: false,
+            ligatures: false,
+            recovery: true,
+            colors: [0xabcdef; 12],
+        };
+        let tx = tx.clone();
+        let hint = path.clone();
+        handles.push(thread::spawn(move || {
+            run_diff(
+                hint,
+                config,
+                owner,
+                move |event| {
+                    let _ = tx.send((i, event));
+                },
+                side,
+            )
+        }));
+    }
+    let start = Instant::now();
+    let next = || -> Result<(usize, Event)> {
+        loop {
+            match rx.try_recv() {
+                Ok((_, Event::DiffFailed(e) | Event::Error(e))) => return Err(e.into()),
+                Ok(event) => return Ok(event),
+                Err(mpsc::TryRecvError::Disconnected) => return Err("Diff closed early".into()),
+                _ => {}
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err("Diff timed out".into());
+            }
+            pump();
+        }
+    };
+    let mut windows = [0isize; 2];
+    let mut ready = 0;
+    while ready < 2 {
+        let (side, event) = next()?;
+        match event {
+            Event::Ready { hwnd } => {
+                windows[side] = hwnd;
+                assert_eq!(unsafe { GetParent(HWND(hwnd as *mut _))? }, parent.0);
+                control(
+                    hwnd,
+                    Action::Bounds {
+                        x: side as i32 * 500,
+                        y: 0,
+                        width: 500,
+                        height: 360,
+                        visible: true,
+                        occlusions: vec![],
+                    },
+                )?;
+            }
+            Event::Status {
+                dirty: false,
+                read_only: true,
+                ..
+            } => ready += 1,
+            _ => panic!("Unexpected diff event {event:?}"),
+        }
+    }
+    for hwnd in windows {
+        control(hwnd, Action::DiffJump(1))?;
+        control(hwnd, Action::Save)?;
+        control(hwnd, Action::Reload)?;
+        unsafe {
+            PostMessageW(
+                HWND(hwnd as *mut _),
+                WM_CHAR,
+                WPARAM('x' as usize),
+                LPARAM(0),
+            )?;
+        }
+    }
+    let wheel = |hwnd: isize| unsafe {
+        PostMessageW(
+            HWND(hwnd as *mut _),
+            WM_MOUSEWHEEL,
+            WPARAM((-120i16 as u16 as usize) << 16),
+            LPARAM(0),
+        )
+    };
+    wheel(windows[0])?;
+    let (0, Event::DiffScroll(first)) = next()? else {
+        panic!("missing scroll")
+    };
+    assert!(first > 50.);
+    control(windows[1], Action::DiffScroll(first))?;
+    wheel(windows[1])?;
+    let (1, Event::DiffScroll(second)) = next()? else {
+        panic!("missing peer scroll")
+    };
+    assert!((second - first - 3.).abs() < 0.01);
+    unsafe {
+        PostMessageW(
+            HWND(windows[1] as *mut _),
+            WM_KEYDOWN,
+            WPARAM(VK_F7.0 as usize),
+            LPARAM(0),
+        )?;
+    }
+    assert!(matches!(next()?, (1, Event::DiffStep(_))));
+    for hwnd in windows {
+        control(hwnd, Action::Discard)?;
+    }
+    while !handles.iter().all(|thread| thread.is_finished()) {
+        if start.elapsed() > Duration::from_secs(15) {
+            return Err("Diff shutdown timed out".into());
+        }
+        pump();
+    }
+    for handle in handles {
+        handle.join().unwrap()?;
+    }
+    assert_eq!(std::fs::read_to_string(path)?, "unrelated unsaved work");
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}

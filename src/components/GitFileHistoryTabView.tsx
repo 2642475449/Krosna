@@ -101,6 +101,7 @@ function formatFullTimestamp(timestampMs: number): string {
 }
 
 export default function GitFileHistoryTabView({
+  tabId,
   projectPath,
   filePath,
   isActive = true,
@@ -1373,6 +1374,7 @@ export default function GitFileHistoryTabView({
                     </div>
                   ) : (
                     <DiffViewer
+                      tabId={tabId}
                       filePath={comparePair?.target.filePath ?? selectedCommit?.filePath ?? filePath}
                       isActive={isActive}
                       original={diffContent.originalContent}

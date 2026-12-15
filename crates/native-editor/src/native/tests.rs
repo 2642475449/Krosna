@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 use std::io::Write;
 
-fn test_window(
+pub(super) fn test_window(
     mut session: Session,
     listener: embedded::Listener,
 ) -> Result<(WindowGuard, Window)> {

@@ -1,4 +1,5 @@
 mod blame;
+mod comparison;
 mod folding;
 mod font;
 mod highlighting;
@@ -95,6 +96,7 @@ fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
 }
 
 struct Line {
+    origin: u64,
     indent: Option<usize>,
     opener: bool,
     number: IDWriteTextLayout,
@@ -261,7 +263,11 @@ impl View {
             for (brush, rgb) in self.brushes.iter().zip(config.colors) {
                 brush.SetColor(&color(rgb));
             }
-            for (brush, tint) in self.brushes[ACTIVE..].iter().zip(tints(config)) {
+            for (brush, tint) in self.brushes[ACTIVE..].iter().zip(
+                tints(config)
+                    .into_iter()
+                    .chain(comparison::palette(config.dark)),
+            ) {
                 brush.SetColor(&tint);
             }
         }
@@ -328,7 +334,10 @@ impl View {
             for rgb in config.colors {
                 brushes.push(target.CreateSolidColorBrush(&color(rgb), None)?);
             }
-            for tint in tints(config) {
+            for tint in tints(config)
+                .into_iter()
+                .chain(comparison::palette(config.dark))
+            {
                 brushes.push(target.CreateSolidColorBrush(&tint, None)?);
             }
             let mut view = Self {
@@ -484,6 +493,11 @@ impl View {
         } else {
             s.doc.offset_utf16(row, self.left)?
         };
+        let origin = if self.left > 0 && s.diff.is_some() {
+            s.doc.line_start(row)?
+        } else {
+            start
+        };
         let mut text = s.doc.read_text(start, 512)?;
         if !text.contains('\n') && start + (text.len() as u64) < s.doc.len() {
             text = s.doc.read_text(start, MAX_LINE_BYTES)?;
@@ -502,6 +516,7 @@ impl View {
             start + i as u64 + 1
         });
         if let Some(line) = self.cache.get_mut(&row).filter(|line| line.text == text) {
+            line.origin = origin;
             line.start = start;
             line.next_start = next_start;
             line.revision = revision;
@@ -518,7 +533,15 @@ impl View {
             } else {
                 vec![]
             };
-            let digits = (row + 1).to_string();
+            let digits = match &s.diff {
+                Some(diff) => diff
+                    .rows
+                    .get(row as usize)
+                    .and_then(|r| r.number)
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+                None => (row + 1).to_string(),
+            };
             let number = self.dw.CreateTextLayout(
                 &digits.encode_utf16().collect::<Vec<_>>(),
                 &self.face.numbers,
@@ -529,6 +552,7 @@ impl View {
             self.cache.insert(
                 row,
                 Line {
+                    origin,
                     opener: folding::candidate(&text, self.xml),
                     indent: folding::indent(&text),
                     number,
@@ -627,7 +651,7 @@ impl View {
         self.scroll_pixels(s, 0.);
         let row = s.doc.line_of(s.head)?;
         let digits = s.doc.line_count().to_string().len().max(3);
-        self.gutter = self.snap(self.face.digit * digits as f32 + 52.);
+        self.gutter = self.snap(self.face.digit * digits as f32 + 52. + self.seam_width(s));
         if focused && s.range().is_empty() && s.prompt.is_none() {
             let key = (s.doc.revision(), s.head);
             if self.match_key != Some(key) {
@@ -692,6 +716,12 @@ impl View {
         let spans = self.selection_spans(&range, &extra)?;
         for (index, (&i, line)) in self.cache.iter().enumerate() {
             let y = index as f32 * h - self.snap(self.offset as f32);
+            if let Some(change) = s.diff.as_ref().and_then(|diff| diff.rows.get(i as usize)) {
+                self.draw_change(change, line, y, rail)?;
+                if change.number.is_none() {
+                    continue;
+                }
+            }
             let active = i == row && focused && s.prompt.is_none();
             if active && range.is_empty() {
                 self.fill(rect(0., y, self.width, y + h), ACTIVE);
@@ -764,7 +794,9 @@ impl View {
                     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 );
             }
-            self.draw_fold(i, line, y)?;
+            if s.diff.is_none() {
+                self.draw_fold(i, line, y)?;
+            }
             if focused && s.prompt.is_none() {
                 for range in &extra {
                     if (line.start..=end).contains(&range.end) {
@@ -796,7 +828,11 @@ impl View {
                 }
             }
         }
-        if self.max_top(s) > 0 {
+        self.draw_seam(s)?;
+        if self.max_top(s) > 0 && !s.diff.as_ref().is_some_and(|d| d.left) {
+            if let Some(diff) = &s.diff {
+                self.draw_overview(diff);
+            }
             let (y, height) = self.thumb(s);
             self.rounded(
                 rect(self.width - 8., y + 2., self.width - 3., y + height - 2.),
@@ -902,6 +938,35 @@ impl View {
 mod tests {
     use super::*;
     use crate::Document;
+    #[test]
+    fn comparison_uses_real_numbers_and_keeps_inline_offsets_after_horizontal_scroll() -> Result<()>
+    {
+        use crate::native::{tests::test_window, DiffPlan};
+        let prefix = "界🦀".repeat(100);
+        let before = format!("first\nremoved\nshared\n{prefix}旧值\n");
+        let after = format!("first\nshared\n{prefix}新值\n");
+        let side = DiffPlan::new(before, after, true)?.sides.pop().unwrap();
+        let doc = Document::comparison("example.java".into(), &side.text)?;
+        let mut session = Session::new(doc, 1)?;
+        session.diff = Some(side);
+        let (_guard, mut window) = test_window(session, Box::new(|_| {}))?;
+        let v = &mut window.view;
+        assert_eq!(v.cache[&1].number_width, 0.);
+        assert_eq!(v.cache[&2].number_width, v.face.digit);
+        let s = &mut window.session;
+        let origin = s.doc.line_start(3)?;
+        v.scroll_x(s, 294);
+        v.paint(s, false)?;
+        let line = &v.cache[&3];
+        assert_eq!(line.origin, origin);
+        assert!(line.start > origin);
+        assert_eq!(line.text, "界🦀界🦀新值");
+        v.jump_diff(s, 3);
+        v.paint(s, false)?;
+        assert_eq!(v.cache[&3].start, origin);
+        Ok(())
+    }
+
     #[test]
     fn maven_viewport_paints_without_the_root_and_pairs_tags() -> Result<()> {
         let dir = tempfile::tempdir()?;

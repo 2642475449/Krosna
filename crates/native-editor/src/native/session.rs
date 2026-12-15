@@ -25,6 +25,7 @@ struct Search {
 pub(super) struct Session {
     pub locale: super::locale::Locale,
     pub doc: Document,
+    pub diff: Option<super::DiffSide>,
     pub anchor: u64,
     pub head: u64,
     pub prompt: Option<Prompt>,
@@ -45,6 +46,7 @@ impl Session {
         let head = doc.line_start(line.saturating_sub(1).min(doc.line_count() - 1))?;
         let editing = editing::Editing::detect(&mut doc)?;
         Ok(Self {
+            diff: None,
             extra: Vec::new(),
             extra_revision: doc.revision(),
             editing,
@@ -242,7 +244,16 @@ impl Session {
                 if line == 0 || line > self.doc.line_count() {
                     return Err(self.locale.text("Line outside document").into());
                 }
-                let at = self.doc.line_start(line - 1)?;
+                let row = if let Some(diff) = &self.diff {
+                    diff.rows
+                        .iter()
+                        .position(|r| r.number == Some(line))
+                        .ok_or(self.locale.text("Line outside document"))?
+                        as u64
+                } else {
+                    line - 1
+                };
+                let at = self.doc.line_start(row)?;
                 self.select(at, false);
                 self.prompt = None;
             }
@@ -409,7 +420,12 @@ impl Session {
                         .text("Selection exceeds 16 MiB clipboard limit")
                         .into());
                 }
-                clipboard::put(hwnd, &self.doc.read_text(range.start, n)?)?;
+                let text = if let Some(diff) = &self.diff {
+                    diff.copy(range)
+                } else {
+                    self.doc.read_text(range.start, n)?
+                };
+                clipboard::put(hwnd, &text)?;
                 if key == VK_X {
                     self.replace("")?;
                 }

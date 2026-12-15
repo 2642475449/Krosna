@@ -141,6 +141,7 @@ pub fn run() {
                 }
             }
             if matches!(event, WindowEvent::Destroyed) {
+                commands::native_diff::close_all(window.label());
                 let registry = window.state::<Arc<WindowRegistry>>();
                 let manager = window.state::<Arc<PtyManager>>();
                 manager.output.unsubscribe_output(window.label(), None);
@@ -332,6 +333,9 @@ pub fn run() {
             commands::native_editor::update_native_editor,
             commands::native_editor::detach_native_editor,
             commands::native_editor::native_editor_action,
+            commands::native_diff::open_native_diff,
+            commands::native_diff::update_native_diff,
+            commands::native_diff::close_native_diff,
             commands::content_search::search_project_text,
             commands::content_search::cancel_content_search,
             commands::search_index::get_search_index_status,
