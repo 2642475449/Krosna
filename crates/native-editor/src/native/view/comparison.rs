@@ -28,14 +28,45 @@ impl View {
         self.scroll_position() / f64::from(self.face.height)
     }
 
-    pub fn seek_rows(&mut self, s: &Session, rows: f64) {
-        self.sticky.protect = false;
-        self.seek(s, rows * f64::from(self.face.height));
+    fn anchor_rows(&self) -> f64 {
+        self.rows().min(60) as f64 * 0.30
+    }
+
+    // Keep a real source row near the upper third of the viewport in sync.
+    // The seam needs both offsets, including independent EOF clamps.
+    pub fn sync_diff(&mut self, s: &Session, from_peer: bool, position: f64) {
+        let Some(d) = &s.diff else {
+            return;
+        };
+        let anchor = self.anchor_rows();
+        let target = d.map_row(position + anchor, from_peer) - anchor;
+        if from_peer {
+            self.peer_scroll = position;
+            self.sticky.protect = false;
+            self.seek(s, target * f64::from(self.face.height));
+        } else {
+            self.peer_scroll = self.clamp_peer(d, target);
+        }
+    }
+
+    fn clamp_peer(&self, d: &DiffSide, position: f64) -> f64 {
+        let limit = d.peer_lines as f64
+            + (2. * TOP - self.content_height()) as f64 / f64::from(self.face.height);
+        position.clamp(0., limit.max(0.))
     }
 
     pub fn jump_diff(&mut self, s: &Session, row: u64) {
         self.left = 0;
-        self.seek_rows(s, row as f64 - f64::from(self.rows().min(60) as u32) * 0.30);
+        let anchor = self.anchor_rows();
+        if let Some(d) = &s.diff {
+            if let Ok(i) = d.jumps.binary_search(&row) {
+                if let Some(b) = d.bands.get(i) {
+                    let other = if d.left { b.new.start } else { b.old.start };
+                    self.peer_scroll = self.clamp_peer(d, other as f64 - anchor);
+                }
+            }
+        }
+        self.seek(s, (row as f64 - anchor) * f64::from(self.face.height));
         self.sticky.protect = true;
     }
 
@@ -52,10 +83,6 @@ impl View {
             DiffKind::Added => (ADD, "+"),
             DiffKind::Removed => (REMOVE, "−"),
             DiffKind::Modified => (CHANGE, "~"),
-            DiffKind::Gap => {
-                self.fill(rect(0., y, self.width, y + h), FOOTER);
-                return Ok(());
-            }
         };
         self.fill(rect(0., y, self.width, y + h), brush);
         self.fill(rect(rail, y, rail + 2., y + h), brush + 2);
@@ -84,7 +111,11 @@ impl View {
     }
 
     pub(super) fn seam_width(&self, s: &Session) -> f32 {
-        if self.width >= 320. && s.diff.as_ref().is_some_and(|d| !d.bands.is_empty()) {
+        if self.width >= 320.
+            && s.diff
+                .as_ref()
+                .is_some_and(|d| !d.left && !d.bands.is_empty())
+        {
             self.snap(30.)
         } else {
             0.
@@ -103,52 +134,52 @@ impl View {
         self.fill(rect(0., 0., w, self.content_height()), FIELD);
         self.fill(rect(0., 0., w, self.content_height()), FOOTER);
         self.fill(rect(w - pixel, 0., w, self.content_height()), RULE);
+        let old_y = |row: usize| {
+            self.snap(((row as f64 - self.peer_scroll) * h as f64 + TOP as f64) as f32)
+        };
+        let new_y =
+            |row: usize| (row as i64 - self.top as i64) as f32 * h - self.snap(self.offset as f32);
         let first = diff
-            .jumps
-            .partition_point(|r| *r <= self.top)
-            .saturating_sub(1);
-        for (&row, &(old, new)) in diff.jumps.iter().zip(&diff.bands).skip(first) {
-            let y = (row as i64 - self.top as i64) as f32 * h - self.snap(self.offset as f32);
-            if y > self.content_height() {
+            .bands
+            .partition_point(|b| old_y(b.old.end).max(new_y(b.new.end)) < -pixel);
+        for b in &diff.bands[first..] {
+            let a = old_y(b.old.start);
+            let c = new_y(b.new.start);
+            if a.min(c) > self.content_height() + pixel {
                 break;
             }
-            let left = y + old as f32 * h;
-            let right = y + new as f32 * h;
-            if left.max(right) < 0. {
-                continue;
-            }
-            let brush = if old == 0 {
+            let bottom_a = old_y(b.old.end);
+            let bottom_c = new_y(b.new.end);
+            let brush = if b.old.is_empty() {
                 ADD
-            } else if new == 0 {
+            } else if b.new.is_empty() {
                 REMOVE
             } else {
                 CHANGE
             };
-            if old == new {
-                self.fill(rect(0., y, w, right), brush);
-                self.fill(rect(0., right - pixel, w, right), brush + 1);
-            } else {
-                unsafe {
-                    let factory = self.target.GetFactory()?;
-                    let path = factory.CreatePathGeometry()?;
-                    let sink = path.Open()?;
-                    let pt = |x, y| D2D_POINT_2F { x, y };
-                    sink.BeginFigure(pt(0., y), D2D1_FIGURE_BEGIN_FILLED);
-                    sink.AddLine(pt(0., left));
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: pt(w * 0.48, left),
-                        point2: pt(w * 0.52, right),
-                        point3: pt(w, right),
-                    });
-                    sink.AddLine(pt(w, y));
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    sink.Close()?;
-                    self.target.FillGeometry(&path, &self.brushes[brush], None);
-                    self.target
-                        .DrawGeometry(&path, &self.brushes[brush + 1], pixel, None);
-                }
+            unsafe {
+                let path = self.target.GetFactory()?.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                let pt = |x, y| D2D_POINT_2F { x, y };
+                sink.BeginFigure(pt(0., a), D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLine(pt(0., bottom_a));
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pt(w * 0.48, bottom_a),
+                    point2: pt(w * 0.52, bottom_c),
+                    point3: pt(w, bottom_c),
+                });
+                sink.AddLine(pt(w, c));
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pt(w * 0.52, c),
+                    point2: pt(w * 0.48, a),
+                    point3: pt(0., a),
+                });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                self.target.FillGeometry(&path, &self.brushes[brush], None);
+                self.target
+                    .DrawGeometry(&path, &self.brushes[brush + 1], pixel, None);
             }
-            self.fill(rect(0., y, w, y + pixel), brush + 1);
         }
         Ok(())
     }
@@ -159,12 +190,18 @@ impl View {
         let mut jumps = diff.jumps.as_slice();
         while let Some(&row) = jumps.first() {
             let y = self.snap(row as f32 * unit);
-            if let Some(change) = diff.rows.get(row as usize) {
-                let brush = match change.kind {
+            let i = diff.jumps.len() - jumps.len();
+            let kind = if diff.bands.get(i).is_some_and(|b| b.new.is_empty()) {
+                Some(DiffKind::Removed)
+            } else {
+                diff.rows.get(row as usize).map(|r| r.kind)
+            };
+            if let Some(kind) = kind {
+                let brush = match kind {
                     DiffKind::Added => ADD,
                     DiffKind::Removed => REMOVE,
                     DiffKind::Modified => CHANGE,
-                    DiffKind::Gap => REMOVE,
+
                     DiffKind::Equal => CHANGE,
                 };
                 self.fill(

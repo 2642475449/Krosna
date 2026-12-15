@@ -300,7 +300,7 @@ impl Window {
         match action {
             EmbeddedAction::DiffScroll(rows) => {
                 if self.session.diff.is_some() && rows.is_finite() {
-                    self.view.seek_rows(&self.session, rows);
+                    self.view.sync_diff(&self.session, true, rows);
                     self.repaint(hwnd);
                 }
             }

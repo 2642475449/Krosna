@@ -753,7 +753,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
         };
         if before.is_some_and(|position| position != window.view.scroll_rows()) {
-            window.emit(EmbeddedEvent::DiffScroll(window.view.scroll_rows()));
+            let position = window.view.scroll_rows();
+            window.view.sync_diff(&window.session, false, position);
+            window.emit(EmbeddedEvent::DiffScroll(position));
         }
         drop(slot);
         for _ in 0..DEFERRED.with(|count| count.replace(0)) {

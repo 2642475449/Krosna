@@ -244,10 +244,10 @@ impl Session {
                 if line == 0 || line > self.doc.line_count() {
                     return Err(self.locale.text("Line outside document").into());
                 }
-                let row = if let Some(diff) = &self.diff {
+                let row = if let Some(diff) = self.diff.as_ref().filter(|d| d.bands.is_empty()) {
                     diff.rows
                         .iter()
-                        .position(|r| r.number == Some(line))
+                        .position(|r| r.number == line)
                         .ok_or(self.locale.text("Line outside document"))?
                         as u64
                 } else {
@@ -420,11 +420,7 @@ impl Session {
                         .text("Selection exceeds 16 MiB clipboard limit")
                         .into());
                 }
-                let text = if let Some(diff) = &self.diff {
-                    diff.copy(range)
-                } else {
-                    self.doc.read_text(range.start, n)?
-                };
+                let text = self.doc.read_text(range.start, n)?;
                 clipboard::put(hwnd, &text)?;
                 if key == VK_X {
                     self.replace("")?;

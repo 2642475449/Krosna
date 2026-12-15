@@ -340,7 +340,20 @@ fn paired_git_snapshots_scroll_and_jump_without_touching_workspace() -> Result<(
     let (1, Event::DiffScroll(second)) = next()? else {
         panic!("missing peer scroll")
     };
-    assert!((second - first - 3.).abs() < 0.01);
+    // The right pane has one real extra row before the scroll anchor.
+    assert!(
+        (second - first - 1. - 3.).abs() < 0.01,
+        "{first} -> {second}"
+    );
+    control(windows[0], Action::DiffScroll(second))?;
+    wheel(windows[0])?;
+    let (0, Event::DiffScroll(third)) = next()? else {
+        panic!("missing return scroll")
+    };
+    assert!(
+        (third - first - 6.).abs() < 0.01,
+        "{first} -> {second} -> {third}"
+    );
     unsafe {
         PostMessageW(
             HWND(windows[1] as *mut _),

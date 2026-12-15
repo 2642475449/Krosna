@@ -193,6 +193,7 @@ pub(super) struct View {
     pub blame: blame::Blame,
     folds: folding::Folds,
     offset: f64,
+    peer_scroll: f64,
     dw: IDWriteFactory,
     face: Typography,
     match_key: Option<(u64, u64)>,
@@ -350,6 +351,7 @@ impl View {
                 blame: Default::default(),
                 folds: Default::default(),
                 offset: -f64::from(TOP),
+                peer_scroll: 0.,
                 code_font,
                 dw,
                 face,
@@ -537,8 +539,7 @@ impl View {
                 Some(diff) => diff
                     .rows
                     .get(row as usize)
-                    .and_then(|r| r.number)
-                    .map(|n| n.to_string())
+                    .map(|r| r.number.to_string())
                     .unwrap_or_default(),
                 None => (row + 1).to_string(),
             };
@@ -718,9 +719,6 @@ impl View {
             let y = index as f32 * h - self.snap(self.offset as f32);
             if let Some(change) = s.diff.as_ref().and_then(|diff| diff.rows.get(i as usize)) {
                 self.draw_change(change, line, y, rail)?;
-                if change.number.is_none() {
-                    continue;
-                }
             }
             let active = i == row && focused && s.prompt.is_none();
             if active && range.is_empty() {
@@ -951,19 +949,19 @@ mod tests {
         session.diff = Some(side);
         let (_guard, mut window) = test_window(session, Box::new(|_| {}))?;
         let v = &mut window.view;
-        assert_eq!(v.cache[&1].number_width, 0.);
+        assert_eq!(v.cache[&1].text, "shared");
         assert_eq!(v.cache[&2].number_width, v.face.digit);
         let s = &mut window.session;
-        let origin = s.doc.line_start(3)?;
+        let origin = s.doc.line_start(2)?;
         v.scroll_x(s, 294);
         v.paint(s, false)?;
-        let line = &v.cache[&3];
+        let line = &v.cache[&2];
         assert_eq!(line.origin, origin);
         assert!(line.start > origin);
         assert_eq!(line.text, "界🦀界🦀新值");
-        v.jump_diff(s, 3);
+        v.jump_diff(s, 2);
         v.paint(s, false)?;
-        assert_eq!(v.cache[&3].start, origin);
+        assert_eq!(v.cache[&2].start, origin);
         Ok(())
     }
 

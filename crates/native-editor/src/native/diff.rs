@@ -1,10 +1,10 @@
-//! Read-only, aligned text and navigation metadata. Comparison runs on full
+//! Read-only source text and navigation metadata. Comparison runs on full
 //! LF-terminated lines, so whitespace and a missing final newline are changes.
 use std::{collections::HashMap, ops::Range};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ROWS: usize = 300_000;
-const TOO_MANY_ROWS: &str = "Diff exceeds 300,000 aligned rows";
+const TOO_MANY_ROWS: &str = "Diff exceeds 300,000 rows per pane";
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum DiffKind {
@@ -12,12 +12,11 @@ pub enum DiffKind {
     Added,
     Removed,
     Modified,
-    Gap,
 }
 
 #[derive(Debug)]
 pub struct DiffRow {
-    pub number: Option<u64>,
+    pub number: u64,
     pub kind: DiffKind,
     /// UTF-8 byte offsets relative to the displayed line, excluding its LF.
     pub spans: Vec<Range<usize>>,
@@ -29,11 +28,14 @@ pub struct DiffSide {
     pub rows: Vec<DiffRow>,
     pub jumps: Vec<u64>,
     pub(super) left: bool,
-    // Only the right pane paints the center seam. Old/new heights are in rows.
-    pub(super) bands: Vec<(u64, u64)>,
-    // Absolute ranges of real content including any real trailing LF. A
-    // synthetic line separator for alignment is outside these ranges.
-    content: Vec<Range<u32>>,
+    pub(super) bands: std::sync::Arc<[Band]>,
+    pub(super) peer_lines: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct Band {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
 }
 
 #[derive(Debug)]
@@ -49,56 +51,43 @@ impl DiffSide {
         Self {
             text: String::with_capacity(bytes),
             rows: Vec::with_capacity(rows),
-            content: Vec::with_capacity(rows),
-            jumps: Vec::new(),
-            left: false,
-            bands: Vec::new(),
+            ..Default::default()
         }
     }
-    fn push(&mut self, index: usize, line: Option<&str>, kind: DiffKind, spans: Vec<Range<usize>>) {
-        let start = self.text.len();
-        self.text.push_str(line.unwrap_or_default());
-        self.content.push(start as u32..self.text.len() as u32);
+
+    fn push(&mut self, index: usize, line: &str, kind: DiffKind, spans: Vec<Range<usize>>) {
+        // Unified replacements may join two final lines with no terminator.
+        if !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+        self.text.push_str(line);
         self.rows.push(DiffRow {
-            number: line.map(|_| index as u64 + 1),
+            number: index as u64 + 1,
             kind,
             spans,
         });
     }
 
-    // Called before adding the next row. Both panes must advance even when
-    // only one has a real line terminator. A unified view has no gap rows.
-    fn separate(&mut self, unified: bool) {
-        if let Some(previous) = self.content.last_mut() {
-            if previous.start == previous.end || !self.text.ends_with('\n') {
-                self.text.push('\n');
-                if unified {
-                    previous.end += 1;
-                }
-            }
+    // Map the reading position across a hunk. Borrow half a line from each
+    // unchanged flank so a zero-length insertion never divides by zero.
+    pub(super) fn map_row(&self, row: f64, from_peer: bool) -> f64 {
+        let old_to_new = self.left != from_peer;
+        let n = self.bands.partition_point(|b| {
+            (if old_to_new { b.old.start } else { b.new.start }) as f64 - 0.5 <= row
+        });
+        let Some(band) = n.checked_sub(1).and_then(|i| self.bands.get(i)) else {
+            return row;
+        };
+        let (from, to) = if old_to_new {
+            (&band.old, &band.new)
+        } else {
+            (&band.new, &band.old)
+        };
+        if row >= from.end as f64 + 0.5 {
+            return row + to.end as f64 - from.end as f64;
         }
-    }
-
-    pub fn copy(&self, range: Range<u64>) -> String {
-        let bound = |n: u64| n.min(self.text.len() as u64) as usize;
-        let start = self.text.ceil_char_boundary(bound(range.start));
-        let end = self.text.floor_char_boundary(bound(range.end));
-        if start >= end {
-            return String::new();
-        }
-        let first = self.content.partition_point(|r| r.end as usize <= start);
-        let mut out = String::with_capacity(end - start);
-        for row in &self.content[first..] {
-            let from = start.max(row.start as usize);
-            if from >= end {
-                break;
-            }
-            let to = end.min(row.end as usize);
-            if from < to {
-                out.push_str(&self.text[from..to]);
-            }
-        }
-        out
+        let fraction = (row - from.start as f64 + 0.5) / (from.len() as f64 + 1.);
+        to.start as f64 - 0.5 + fraction * (to.len() as f64 + 1.)
     }
 }
 
@@ -129,32 +118,28 @@ impl DiffPlan {
         let changes = line_changes(&old, &new);
         let added = changes.iter().map(|c| c.new.len()).sum();
         let removed = changes.iter().map(|c| c.old.len()).sum();
-        let aligned = if side_by_side {
+        let right_rows = if side_by_side {
             new.len()
-                + changes
-                    .iter()
-                    .map(|c| c.old.len().saturating_sub(c.new.len()))
-                    .sum::<usize>()
         } else {
             new.len() + removed
         };
-        if aligned > MAX_ROWS {
+        if right_rows > MAX_ROWS {
             return Err(TOO_MANY_ROWS.into());
         }
-
         let mut left = if side_by_side {
-            DiffSide::with_rows(aligned, original.len() + aligned - old.len() + 1)
+            DiffSide::with_rows(old.len(), original.len())
         } else {
             DiffSide::default()
         };
         let mut right = DiffSide::with_rows(
-            aligned,
+            right_rows,
             if side_by_side {
-                modified.len() + aligned - new.len() + 1
+                modified.len()
             } else {
                 modified.len() + original.len() + 1
             },
         );
+        let mut bands = Vec::new();
         let mut inline_budget = 2_000_000;
         let count = changes.len();
         let mut a = 0;
@@ -166,11 +151,9 @@ impl DiffPlan {
         })) {
             while a < change.old.start {
                 if side_by_side {
-                    left.separate(false);
-                    left.push(a, Some(old[a]), DiffKind::Equal, vec![]);
+                    left.push(a, old[a], DiffKind::Equal, vec![]);
                 }
-                right.separate(!side_by_side);
-                right.push(b, Some(new[b]), DiffKind::Equal, vec![]);
+                right.push(b, new[b], DiffKind::Equal, vec![]);
                 a += 1;
                 b += 1;
             }
@@ -180,10 +163,11 @@ impl DiffPlan {
             let jump = right.rows.len() as u64;
             right.jumps.push(jump);
             if side_by_side {
-                left.jumps.push(jump);
-                right
-                    .bands
-                    .push((change.old.len() as u64, change.new.len() as u64));
+                left.jumps.push(left.rows.len() as u64);
+                bands.push(Band {
+                    old: change.old.clone(),
+                    new: change.new.clone(),
+                });
             }
             let paired = change.old.len().min(change.new.len());
             let mut incoming = Vec::with_capacity(paired);
@@ -196,10 +180,9 @@ impl DiffPlan {
                     vec![]
                 };
                 if side_by_side {
-                    left.separate(false);
                     left.push(
                         i,
-                        Some(old[i]),
+                        old[i],
                         if offset < paired {
                             DiffKind::Modified
                         } else {
@@ -208,16 +191,14 @@ impl DiffPlan {
                         spans,
                     );
                 } else {
-                    right.separate(true);
-                    right.push(i, Some(old[i]), DiffKind::Removed, spans);
+                    right.push(i, old[i], DiffKind::Removed, spans);
                 }
             }
             let mut incoming = incoming.into_iter();
             for (offset, j) in change.new.clone().enumerate() {
-                right.separate(!side_by_side);
                 right.push(
                     j,
-                    Some(new[j]),
+                    new[j],
                     if side_by_side && offset < paired {
                         DiffKind::Modified
                     } else {
@@ -226,36 +207,17 @@ impl DiffPlan {
                     incoming.next().unwrap_or_default(),
                 );
             }
-            if side_by_side {
-                while left.rows.len() != right.rows.len() {
-                    let short = if left.rows.len() < right.rows.len() {
-                        &mut left
-                    } else {
-                        &mut right
-                    };
-                    short.separate(false);
-                    short.push(0, None, DiffKind::Gap, vec![]);
-                }
-            }
             a = change.old.end;
             b = change.new.end;
         }
         let sides = if side_by_side {
             left.left = true;
-            // A gap at the very end can already follow a real LF, so checking
-            // ends_with alone would miscount the last displayed row.
-            let terminated = |s: &DiffSide| {
-                s.content
-                    .last()
-                    .is_some_and(|r| !r.is_empty() && s.text.ends_with('\n'))
-            };
-            if terminated(&left) != terminated(&right) {
-                if terminated(&left) {
-                    right.text.push('\n');
-                } else {
-                    left.text.push('\n');
-                }
-            }
+            left.bands = bands.into();
+            right.bands = left.bands.clone();
+            left.peer_lines = right.rows.len() as u64
+                + u64::from(right.text.is_empty() || right.text.ends_with('\n'));
+            right.peer_lines = left.rows.len() as u64
+                + u64::from(left.text.is_empty() || left.text.ends_with('\n'));
             vec![left, right]
         } else {
             vec![right]
@@ -526,7 +488,7 @@ mod tests {
     fn kinds(side: &DiffSide) -> Vec<DiffKind> {
         side.rows.iter().map(|row| row.kind).collect()
     }
-    fn numbers(side: &DiffSide) -> Vec<Option<u64>> {
+    fn numbers(side: &DiffSide) -> Vec<u64> {
         side.rows.iter().map(|r| r.number).collect()
     }
     fn pieces<'a>(line: &'a str, row: &DiffRow) -> Vec<&'a str> {
@@ -534,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn split_pads_shorter_hunks_without_renumbering_real_lines() {
+    fn split_keeps_original_lines_and_separate_hunk_positions() {
         fn worker<T: Send>() {}
         worker::<DiffSide>();
         let a = "old\nsame\nretired\nend\n";
@@ -544,19 +506,35 @@ mod tests {
         let [left, right] = p.sides.as_slice() else {
             panic!()
         };
-        assert_eq!(left.jumps, [0, 3]);
-        assert_eq!(right.jumps, left.jumps);
-        assert_eq!(left.text, "old\n\nsame\nretired\nend\n");
-        assert_eq!(right.text, "new\ninsert\nsame\n\nend\n");
-        assert_eq!(kinds(left), [Modified, Gap, Equal, Removed, Equal]);
-        assert_eq!(kinds(right), [Modified, Added, Equal, Gap, Equal]);
-        assert_eq!(numbers(left), [Some(1), None, Some(2), Some(3), Some(4)]);
-        assert_eq!(numbers(right), [Some(1), Some(2), Some(3), None, Some(4)]);
-        assert_eq!(left.copy(0..u64::MAX), a);
-        assert_eq!(right.copy(0..u64::MAX), b);
-        assert_eq!(left.copy(2..8), "d\nsam");
-        assert_eq!(left.copy(4..5), "");
-        assert_eq!(left.copy(3..4), "\n");
+        assert_eq!(left.jumps, [0, 2]);
+        assert_eq!(right.jumps, [0, 3]);
+        assert_eq!(left.text, a);
+        assert_eq!(right.text, b);
+        assert_eq!(kinds(left), [Modified, Equal, Removed, Equal]);
+        assert_eq!(kinds(right), [Modified, Added, Equal, Equal]);
+        assert_eq!(numbers(left), numbers(right));
+        assert_eq!(&left.text[2..8], "d\nsame");
+        assert_eq!(&left.text[4..5], "s");
+    }
+
+    #[test]
+    fn compact_split_preserves_real_blanks_and_maps_both_directions() {
+        let p = plan(
+            "staged\n)\n\nbody\nold\n",
+            "staged\ncached\nreverse\n)\n\nbody\nnew\n",
+            true,
+        );
+        let [left, right] = p.sides.as_slice() else {
+            panic!()
+        };
+        assert_eq!(left.text, "staged\n)\n\nbody\nold\n");
+        assert_eq!(left.jumps, [1, 4]);
+        assert_eq!(right.jumps, [1, 6]);
+        for i in 0..80 {
+            let row = i as f64 / 10.;
+            assert!((right.map_row(left.map_row(row, false), false) - row).abs() < 1e-8);
+        }
+        assert_eq!(left.map_row(4., false), 6.);
     }
 
     #[test]
@@ -567,13 +545,9 @@ mod tests {
         assert_eq!(side.jumps, [0, 4]);
         assert_eq!(side.text, "a\nA\nX\nb\nc\nd\n");
         assert_eq!(kinds(side), [Removed, Added, Added, Equal, Removed, Equal]);
-        assert_eq!(
-            numbers(side),
-            [Some(1), Some(1), Some(2), Some(3), Some(3), Some(4)]
-        );
-        assert_eq!(side.copy(0..u64::MAX), side.text);
+        assert_eq!(numbers(side), [1, 1, 2, 3, 3, 4]);
         let p = plan("old", "new", false);
-        assert_eq!(p.sides[0].copy(0..u64::MAX), "old\nnew");
+        assert_eq!(p.sides[0].text, "old\nnew");
     }
 
     #[test]
@@ -582,9 +556,9 @@ mod tests {
         let p = plan("last", "last\n", true);
         assert_eq!((p.added, p.removed, p.count), (1, 1, 1));
         assert_eq!(kinds(&p.sides[0]), [Modified]);
-        assert_eq!(p.sides[0].text, p.sides[1].text);
-        assert_eq!(p.sides[0].copy(0..5), "last");
-        assert_eq!(p.sides[1].copy(0..5), "last\n");
+        assert_ne!(p.sides[0].text, p.sides[1].text);
+        assert_eq!(p.sides[0].text, "last");
+        assert_eq!(p.sides[1].text, "last\n");
         for a in [
             "",
             "x",
@@ -599,15 +573,9 @@ mod tests {
         ] {
             for b in ["", "\n", "\n\n", "x", "x\n", "\tx  ", "a\nb", "a\nb\nc\n"] {
                 let p = plan(a, b, true);
-                assert_eq!(p.sides[0].rows.len(), p.sides[1].rows.len());
-                let height = |s: &DiffSide| s.text.matches('\n').count();
-                assert_eq!(height(&p.sides[0]), height(&p.sides[1]), "{a:?} vs {b:?}");
                 for (side, source) in p.sides.iter().zip([a, b]) {
-                    assert_eq!(side.copy(0..u64::MAX), source.replace("\r\n", "\n"));
-                    assert_eq!(
-                        side.rows.iter().filter(|r| r.number.is_some()).count(),
-                        source.split_inclusive('\n').count()
-                    );
+                    assert_eq!(side.text, source.replace("\r\n", "\n"));
+                    assert_eq!(side.rows.len(), source.split_inclusive('\n').count());
                 }
             }
         }
@@ -676,8 +644,8 @@ mod tests {
         let b = "new\nsame\n".repeat(2100);
         let p = plan(&a, &b, true);
         assert_eq!((p.count, p.added, p.removed), (2100, 2100, 2100));
-        assert_eq!(p.sides[0].copy(0..u64::MAX), a);
-        assert_eq!(p.sides[1].copy(0..u64::MAX), b);
+        assert_eq!(p.sides[0].text, a);
+        assert_eq!(p.sides[1].text, b);
         assert!(DiffPlan::new("x".repeat(MAX_BYTES + 1), String::new(), true).is_err());
         assert!(DiffPlan::new(String::new(), "\n".repeat(MAX_ROWS + 1), true).is_err());
         assert!(DiffPlan::new(
