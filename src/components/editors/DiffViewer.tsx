@@ -193,38 +193,54 @@ export function DiffViewer({
         move(event.shiftKey ? "previous" : "next");
       }}
     >
-      <div className="grid shrink-0 grid-cols-2 border-b border-[var(--cs-border-sidebar)] text-xs text-[var(--cs-text-secondary)]">
-        <span title={originalLabel} className="flex min-w-0 items-center gap-2 border-r border-[var(--cs-border-sidebar)] px-3 py-1">
-          <span className="shrink-0 font-mono text-[var(--cs-danger)]" title={t("sidebar.gitGraphTooltipDeletions", { count: navigation.removed })}>−{navigation.removed}</span>
-          <span className="truncate">{originalLabel}</span>
-        </span>
-        <div className="flex min-w-0 items-center gap-1 py-1 pr-1 pl-3">
-          <span className="mr-1 shrink-0 font-mono text-[var(--cs-success)]" title={t("sidebar.gitGraphTooltipInsertions", { count: navigation.added })}>+{navigation.added}</span>
-          <span title={modifiedLabel} className="min-w-0 flex-1 truncate">{modifiedLabel}</span>
-          <span aria-live="polite" className="shrink-0 px-1 font-mono text-[11px] tabular-nums">
-            {navigation.index + 1} / {navigation.count}
-          </span>
-          {(["previous", "next"] as const).map((direction) => {
-            const prev = direction === "previous";
-            const label = prev ? t("fileTabs.previousChange") : t("fileTabs.nextChange");
-            const keys = prev ? "Shift+F7" : "F7";
-            return (
-              <button
-                key={direction}
-                type="button"
-                aria-label={label}
-                aria-keyshortcuts={keys}
-                title={label + " (" + keys + ")"}
-                disabled={prev ? navigation.index <= 0 : navigation.index >= navigation.count - 1}
-                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-[var(--cs-radius-control)] hover:bg-[var(--cs-bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--cs-focus-ring)] disabled:cursor-default disabled:opacity-35"
-                onClick={() => move(direction)}
-              >
-                <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d={prev ? "M3 10 8 5 13 10" : "M3 6 8 11 13 6"} />
-                </svg>
-              </button>
-            );
-          })}
+      <div className="@container shrink-0 border-b border-[var(--cs-border-sidebar)]">
+        <div role="group" aria-label={originalLabel + " → " + modifiedLabel}
+          className="grid h-[31px] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center overflow-hidden whitespace-nowrap text-xs text-[var(--cs-text-secondary)] @[420px]:grid-cols-[45%_minmax(0,1fr)_auto] @[620px]:grid-cols-[50%_minmax(0,1fr)_auto]">
+          <div className="flex min-w-0 items-center gap-2 pl-2 pr-1 @[420px]:px-3" title={filePath}>
+            <span title={t("fileTabs.readOnly")} className="hidden shrink-0 text-[var(--cs-text-tertiary)] @[420px]:inline-flex">
+              <svg aria-hidden width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35">
+                <rect x="3" y="7" width="10" height="7" rx="1.5" />
+                <path d="M5 7V5a3 3 0 0 1 6 0v2M8 10v1.5" />
+              </svg>
+            </span>
+            <span title={originalLabel} className="max-w-full shrink-0 truncate font-medium text-[var(--cs-text-primary)] @[420px]:max-w-[65%]">{originalLabel}</span>
+            {filePath && (
+              <span dir="rtl" className="hidden min-w-0 truncate text-left text-[11px] text-[var(--cs-text-tertiary)] @[420px]:block">
+                <bdi dir="ltr">{filePath}</bdi>
+              </span>
+            )}
+          </div>
+          <span title={modifiedLabel} className="min-w-0 truncate border-l border-[var(--cs-border-sidebar)] px-2 font-medium text-[var(--cs-text-primary)] @[420px]:px-3">{modifiedLabel}</span>
+          <div className="flex items-center gap-0.5 pr-1">
+            <span aria-live="polite" className="px-1.5 font-mono text-[11px] tabular-nums">
+              {navigation.index + 1} / {navigation.count}
+            </span>
+            <span className="mx-1 hidden items-center gap-2 border-r border-[var(--cs-border-sidebar)] pr-2 font-mono text-[11px] tabular-nums @[380px]:flex">
+              <span className="text-[var(--cs-success)]" title={t("sidebar.gitGraphTooltipInsertions", { count: navigation.added })}>+{navigation.added}</span>
+              <span className="text-[var(--cs-danger)]" title={t("sidebar.gitGraphTooltipDeletions", { count: navigation.removed })}>−{navigation.removed}</span>
+            </span>
+            {(["previous", "next"] as const).map((direction) => {
+              const prev = direction === "previous";
+              const label = prev ? t("fileTabs.previousChange") : t("fileTabs.nextChange");
+              const keys = prev ? "Shift+F7" : "F7";
+              return (
+                <button
+                  key={direction}
+                  type="button"
+                  aria-label={label}
+                  aria-keyshortcuts={keys}
+                  title={label + " (" + keys + ")"}
+                  disabled={prev ? navigation.index <= 0 : navigation.index >= navigation.count - 1}
+                  className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-[var(--cs-radius-control)] hover:bg-[var(--cs-bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--cs-focus-ring)] disabled:cursor-default disabled:opacity-35"
+                  onClick={() => move(direction)}
+                >
+                  <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                    <path d={prev ? "M3 10 8 5 13 10" : "M3 6 8 11 13 6"} />
+                  </svg>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
       {native ? (

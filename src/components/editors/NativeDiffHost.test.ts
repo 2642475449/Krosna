@@ -72,7 +72,10 @@ it("opens once when active, sends physical bounds, reconfigures and hides on tab
   }]);
   expect(calls("update_native_diff")[0].bounds).toEqual({ x: 45, y: 60, width: 600, height: 450, visible: true });
   expect(parent.querySelector(".cm-editor")).toBeNull();
-  expect(parent.textContent).toContain("−4");
+  const toolbar = parent.querySelector('[role="group"][aria-label="HEAD → Working tree"]')!;
+  expect(toolbar.textContent).toContain("src/main.java");
+  expect(toolbar.querySelectorAll("button[aria-keyshortcuts]")).toHaveLength(2);
+  expect(toolbar.textContent).toContain("−4");
   expect(parent.textContent).toContain("+7");
   expect(parent.textContent).toContain("1 / 3");
   mocks.settings.editorFontSize = 17;

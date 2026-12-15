@@ -120,39 +120,16 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div
-        className="flex items-center justify-between px-3 py-2 text-[11px]"
-        style={{ borderBottom: "1px solid var(--cs-border-sidebar)" }}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <span className="truncate" style={{ color: "var(--cs-text-primary)" }}>
-            {document.name}
-          </span>
-          <span style={{ color: "var(--cs-text-tertiary)" }}>
-            {document.originalLabel}
-            {" -> "}
-            {document.modifiedLabel}
-          </span>
-        </div>
-        <div className="flex min-w-0 items-center gap-1">
-          <span className="max-w-[38vw] truncate" style={{ color: "var(--cs-text-tertiary)" }}>
-            {document.path}
-          </span>
-        </div>
-      </div>
-
-      <DiffViewer
-        tabId={tabId}
-        filePath={document.path}
-        isActive={isActive}
-        original={document.originalContent}
-        modified={document.modifiedContent}
-        originalLabel={document.originalLabel}
-        modifiedLabel={document.modifiedLabel}
-        sideBySide={shouldRenderGitDiffSideBySide(document.changeKind)}
-      />
-    </div>
+    <DiffViewer
+      tabId={tabId}
+      filePath={document.path}
+      isActive={isActive}
+      original={document.originalContent}
+      modified={document.modifiedContent}
+      originalLabel={document.originalLabel}
+      modifiedLabel={document.modifiedLabel}
+      sideBySide={shouldRenderGitDiffSideBySide(document.changeKind)}
+    />
   );
 }
 
