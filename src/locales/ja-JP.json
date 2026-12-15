@@ -1430,6 +1430,17 @@
     "defaultValue": "現在の既定値: {{value}}"
   },
   "diffTools": {
+    "stage": "この変更をステージ",
+    "unstage": "この変更をステージから外す",
+    "revert": "この変更を元に戻す",
+    "menu": "変更の操作",
+    "copyHunk": "差分をコピー",
+    "undo": "直前の復元を取り消す",
+    "dirty": "未保存の編集を保存して差分を更新してください",
+    "stageDone": "ステージしました",
+    "unstageDone": "ステージから外しました",
+    "revertDone": "元に戻しました。差分ツールバーで取り消せます",
+    "undoDone": "復元を取り消しました",
     "more": "その他の操作",
     "find": "検索",
     "refresh": "差分を更新",

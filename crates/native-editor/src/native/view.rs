@@ -1,5 +1,6 @@
 mod blame;
 mod comparison;
+mod diff_actions;
 mod folding;
 mod font;
 mod highlighting;
@@ -189,6 +190,7 @@ pub(super) struct View {
     pub fold_hover_y: Option<f32>,
     scope: scope::Scope,
     sticky: sticky::Sticky,
+    diff_bar: Option<diff_actions::Bar>,
     pub popup: Option<popup::Popup>,
     pub blame: blame::Blame,
     folds: folding::Folds,
@@ -347,6 +349,7 @@ impl View {
                 fold_hover_y: None,
                 scope: Default::default(),
                 sticky: Default::default(),
+                diff_bar: None,
                 popup: None,
                 blame: Default::default(),
                 folds: Default::default(),
@@ -693,6 +696,7 @@ impl View {
             if result.is_ok() {
                 self.draw_sticky();
                 self.draw_blame(s, row);
+                self.draw_diff_bar(s);
             }
             self.target.PopAxisAlignedClip();
             if result.is_ok() && focused {

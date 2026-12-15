@@ -24,6 +24,8 @@ pub struct DiffRow {
 
 #[derive(Default, Debug)]
 pub struct DiffSide {
+    /// None for history, Some(true) for index changes, Some(false) for worktree changes.
+    pub actions: Option<bool>,
     pub text: String,
     pub rows: Vec<DiffRow>,
     pub jumps: Vec<u64>,
@@ -40,6 +42,8 @@ pub(super) struct Band {
 
 #[derive(Debug)]
 pub struct DiffPlan {
+    /// Old start, old length, new start, new length in zero-based source lines.
+    pub ranges: Vec<[usize; 4]>,
     pub added: usize,
     pub removed: usize,
     pub count: usize,
@@ -142,6 +146,10 @@ impl DiffPlan {
         let mut bands = Vec::new();
         let mut inline_budget = 2_000_000;
         let count = changes.len();
+        let ranges = changes
+            .iter()
+            .map(|c| [c.old.start, c.old.len(), c.new.start, c.new.len()])
+            .collect();
         let mut a = 0;
         let mut b = 0;
         // A final empty edit flushes the equal tail.
@@ -223,6 +231,7 @@ impl DiffPlan {
             vec![right]
         };
         Ok(Self {
+            ranges,
             added,
             removed,
             count,
@@ -493,6 +502,24 @@ mod tests {
     }
     fn pieces<'a>(line: &'a str, row: &DiffRow) -> Vec<&'a str> {
         row.spans.iter().map(|r| &line[r.clone()]).collect()
+    }
+
+    #[test]
+    fn action_ranges_are_source_based_for_both_layouts() {
+        for split in [true, false] {
+            let p = plan(
+                "head\r\nold\nshared\nremove\ntail\n",
+                "head\nnew\nsecond\nshared\ntail\nadded\n",
+                split,
+            );
+            assert_eq!(p.ranges, [[1, 1, 1, 2], [3, 1, 4, 0], [5, 0, 5, 1]]);
+            assert_eq!(p.ranges.len(), p.count);
+            for side in p.sides {
+                assert_eq!(side.actions, None);
+                assert_eq!(side.jumps.len(), p.count);
+            }
+            assert_eq!(plan("a", "a\n", split).ranges, [[0, 1, 0, 1]]);
+        }
     }
 
     #[test]

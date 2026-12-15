@@ -49,6 +49,7 @@ async fn exercise(window: WebviewWindow) -> Result<(), String> {
             base,
             target,
             split,
+            Some(false),
             config,
         )
         .await?;

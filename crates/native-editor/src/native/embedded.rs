@@ -109,6 +109,12 @@ pub enum EmbeddedAction {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EmbeddedEvent {
+    DiffAction {
+        index: usize,
+        action: String,
+        x: i32,
+        y: i32,
+    },
     DiffScroll(f64),
     DiffStep(bool),
     DiffFailed(String),

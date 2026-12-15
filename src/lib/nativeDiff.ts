@@ -4,7 +4,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getAdjacentDiffIndex, type DiffNavigationDirection } from "./gitDiffNavigation";
 import type { SurfaceFrame } from "./nativeSurface";
 
+export type HunkRange = [number, number, number, number];
+export type HunkAction = "revert" | "stage" | "unstage" | "menu";
+export type HunkHandler = (action: HunkAction, range: HunkRange, x: number, y: number) => void;
+
 export interface NativeDiffInput {
+  hunkStaged?: boolean;
   path: string;
   original: string;
   modified: string;
@@ -22,6 +27,7 @@ export interface DiffNavigation extends Summary {
 }
 
 interface DiffStatus {
+  hunk?: { action: HunkAction; range: HunkRange; x: number; y: number };
   viewId: string;
   index?: number;
   error?: string;
@@ -36,6 +42,7 @@ export function createNativeDiffSession(
   shortcut: (key: NonNullable<DiffStatus["shortcut"]>) => void,
   fallback: (error: unknown) => void,
   initialIndex = 0,
+  onHunk?: HunkHandler,
 ) {
   const viewId = crypto.randomUUID();
   let frame: SurfaceFrame;
@@ -71,6 +78,10 @@ export function createNativeDiffSession(
   function status(event: DiffStatus) {
     if (disposed || event.viewId !== viewId) return;
     if (event.error) return fail(event.error);
+    if (event.hunk && frame.active && frame.bounds.visible && input.hunkStaged != null) {
+      const { action, range, x, y } = event.hunk;
+      onHunk?.(action, range, x / window.devicePixelRatio, y / window.devicePixelRatio);
+    }
     if (event.shortcut && frame.active && frame.bounds.visible) shortcut(event.shortcut);
     if (event.index == null || pending != null || !Number.isInteger(event.index)) return;
     if (event.index !== index && event.index >= 0 && (!summary || event.index < summary.count)) {

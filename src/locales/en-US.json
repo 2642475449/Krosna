@@ -1430,6 +1430,17 @@
     "defaultValue": "Current default: {{value}}"
   },
   "diffTools": {
+    "stage": "Stage change",
+    "unstage": "Unstage change",
+    "revert": "Revert change",
+    "menu": "Change actions",
+    "copyHunk": "Copy change as diff",
+    "undo": "Undo last revert",
+    "dirty": "Save unsaved edits and refresh the diff first",
+    "stageDone": "Change staged",
+    "unstageDone": "Change unstaged",
+    "revertDone": "Change reverted. Undo from the diff toolbar.",
+    "undoDone": "Revert undone",
     "more": "More actions",
     "find": "Find",
     "refresh": "Refresh diff",

@@ -199,3 +199,19 @@ it("routes toolbar commands to the live diff and restores native rendering after
   expect(parent.querySelector(".cm-editor")).toBeNull();
   expect(calls("open_native_diff").at(-1)).toMatchObject({ sideBySide: true });
 });
+
+it("accepts native hunk requests only from the active live comparison and scales the menu point", async () => {
+  const onHunk = vi.fn();
+  await render({ hunkStaged: false, onHunk });
+  const { viewId, hunkStaged } = calls("open_native_diff")[0];
+  expect(hunkStaged).toBe(false);
+  const hunk = { action: "menu", range: [1, 0, 1, 3], x: 60, y: 90 };
+  status({ payload: { viewId: "stale", hunk } });
+  status({ payload: { viewId, hunk } });
+  expect(onHunk).toHaveBeenCalledWith("menu", hunk.range, 40, 60);
+  await render({ hunkStaged: false, isActive: false, onHunk });
+  status({ payload: { viewId, hunk } });
+  await render({ onHunk });
+  status({ payload: { viewId: calls("open_native_diff").at(-1).viewId, hunk } });
+  expect(onHunk).toHaveBeenCalledOnce();
+});

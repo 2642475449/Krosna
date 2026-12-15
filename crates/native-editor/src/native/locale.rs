@@ -17,6 +17,9 @@ impl Locale {
 
     pub fn text(self, en: &'static str) -> &'static str {
         let (zh, ja) = match en {
+            "Revert change"=>("回滚此更改","この変更を元に戻す"),
+            "Stage change"=>("暂存此更改","この変更をステージ"),
+            "Unstage change"=>("取消暂存此更改","この変更のステージを解除"),
             "Add next occurrence"=>("选中下一处相同内容","次の一致箇所を選択に追加"),
             "Show suggestions"=>("显示补全建议","補完候補を表示"),
             "No suggestions"=>("当前位置没有补全建议","補完候補がありません"),

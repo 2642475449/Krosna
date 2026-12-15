@@ -101,6 +101,18 @@ pub async fn native_editor_action(
     }
 }
 
+pub(crate) fn dirty_file(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        platform::dirty_file(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub fn has_dirty_native_editors(window_label: &str) -> bool {
     #[cfg(windows)]
     {
@@ -721,7 +733,10 @@ pub(crate) mod platform {
                     });
                 }
                 Event::OpenCommit(hash) => self.notify("openCommit", Some(&hash)),
-                Event::DiffScroll(_) | Event::DiffStep(_) | Event::DiffFailed(_) => {}
+                Event::DiffAction { .. }
+                | Event::DiffScroll(_)
+                | Event::DiffStep(_)
+                | Event::DiffFailed(_) => {}
                 Event::BlamePatch { line, hash } => self.request_patch(line, hash),
                 Event::Saved => {
                     self.refresh_blame(true);
@@ -1038,6 +1053,25 @@ pub(crate) mod platform {
             None if req.closing() => Ok(()),
             None => Err("Native editor is not open".into()),
         }
+    }
+
+    pub(super) fn dirty_file(path: &Path) -> bool {
+        let Ok(target) = path.canonicalize() else {
+            return true;
+        };
+        let registry = REGISTRY.lock();
+        let same = |p: &Path| p == target || key(p) == key(&target);
+        let mut local = false;
+        for ((_, p), editor) in &registry.editors {
+            if same(p) {
+                local = true;
+                if editor.state.lock().status.is_none_or(|s| s.dirty) {
+                    return true;
+                }
+            }
+        }
+        drop(registry);
+        !local && active(&target)
     }
 
     pub(super) fn dirty(label: &str) -> bool {

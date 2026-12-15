@@ -13,6 +13,7 @@ pub struct Summary {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn open_native_diff(
     window: WebviewWindow,
     view_id: String,
@@ -20,6 +21,7 @@ pub async fn open_native_diff(
     original: String,
     modified: String,
     side_by_side: bool,
+    hunk_staged: Option<bool>,
     config: serde_json::Value,
 ) -> Result<Summary, String> {
     #[cfg(windows)]
@@ -31,6 +33,7 @@ pub async fn open_native_diff(
             original,
             modified,
             side_by_side,
+            hunk_staged,
             config,
         )
         .await
@@ -44,6 +47,7 @@ pub async fn open_native_diff(
             original,
             modified,
             side_by_side,
+            hunk_staged,
             config,
         );
         Err("Native diff requires Windows".into())
@@ -233,6 +237,8 @@ mod platform {
     }
 
     struct Host {
+        parent: isize,
+        ranges: std::sync::OnceLock<Vec<[usize; 4]>>,
         window: WebviewWindow,
         key: Key,
         state: Mutex<State>,
@@ -277,6 +283,29 @@ mod platform {
                 Event::DiffScroll(row) if row.is_finite() => {
                     if let Some(other) = state.peer(side) {
                         native::control(other, Action::DiffScroll(row))?;
+                    }
+                }
+                Event::DiffAction {
+                    index,
+                    action,
+                    x,
+                    y,
+                } if state.position.visible => {
+                    drop(state);
+                    if let Some(range) = self.ranges.get().and_then(|v| v.get(index)) {
+                        use windows::Win32::{
+                            Foundation::{HWND, POINT},
+                            Graphics::Gdi::ScreenToClient,
+                        };
+                        let mut point = POINT { x, y };
+                        if unsafe { ScreenToClient(HWND(self.parent as _), &mut point) }.as_bool() {
+                            self.notify(
+                                "hunk",
+                                serde_json::json!({
+                                    "range":range, "action":action, "x":point.x, "y":point.y
+                                }),
+                            );
+                        }
                     }
                 }
                 Event::DiffStep(forward) => {
@@ -343,6 +372,7 @@ mod platform {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn open(
         window: WebviewWindow,
         id: String,
@@ -350,6 +380,7 @@ mod platform {
         original: String,
         modified: String,
         split: bool,
+        hunk_staged: Option<bool>,
         config: serde_json::Value,
     ) -> Result<Summary, String> {
         if id.is_empty() {
@@ -360,6 +391,8 @@ mod platform {
         let key = (window.label().to_owned(), id);
         let (tx, rx) = oneshot::channel();
         let host = Arc::new(Host {
+            parent,
+            ranges: Default::default(),
             key: key.clone(),
             window,
             state: Mutex::new(State {
@@ -401,7 +434,11 @@ mod platform {
             state.position.count = plan.count;
             state.position.pending = true;
         }
-        for (side, data) in plan.sides.into_iter().enumerate() {
+        if hunk_staged.is_some() {
+            let _ = host.ranges.set(plan.ranges);
+        }
+        for (side, mut data) in plan.sides.into_iter().enumerate() {
+            data.actions = hunk_staged;
             host.start(side, data, parent, path.clone(), config.clone())?;
         }
         tokio::time::timeout(Duration::from_secs(20), rx)

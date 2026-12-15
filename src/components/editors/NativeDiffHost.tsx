@@ -2,11 +2,12 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import type { DiffNavigationDirection } from "@/lib/gitDiffNavigation";
-import { createNativeDiffSession, type DiffNavigation, type NativeDiffInput } from "@/lib/nativeDiff";
+import { createNativeDiffSession, type HunkHandler, type DiffNavigation, type NativeDiffInput } from "@/lib/nativeDiff";
 import { observeNativeSurface } from "@/lib/nativeSurface";
 import { useAppStore } from "@/store";
 
 interface NativeDiffHostProps extends NativeDiffInput {
+  onHunk?: HunkHandler;
   isActive: boolean;
   tabId?: string;
   fontSize: number;
@@ -35,7 +36,7 @@ function handleShortcut(tabId: string | undefined, action: "close" | "nextTab" |
 }
 
 export default function NativeDiffHost({
-  path, original, modified, sideBySide, isActive, fontSize, tabId, resume, find, move, onNavigation, onError,
+  path, original, modified, sideBySide, hunkStaged, onHunk, isActive, fontSize, tabId, resume, find, move, onNavigation, onError,
 }: NativeDiffHostProps) {
   const { t } = useTranslation();
   const locale = useAppStore(s => s.language ?? "en");
@@ -44,16 +45,17 @@ export default function NativeDiffHost({
   const session = useRef<ReturnType<typeof createNativeDiffSession> | null>(null);
   const [loading, setLoading] = useState(true);
   const showLoading = useDelayedLoading(isActive && loading);
-  const callbacks = useRef({ tabId, onNavigation, onError });
-  useLayoutEffect(() => { callbacks.current = { tabId, onNavigation, onError }; });
+  const callbacks = useRef({ tabId, onNavigation, onError, onHunk });
+  useLayoutEffect(() => { callbacks.current = { tabId, onNavigation, onError, onHunk }; });
 
   useLayoutEffect(() => {
     setLoading(true);
     callbacks.current.onNavigation({ count: 0, index: -1, added: 0, removed: 0 });
-    const current = createNativeDiffSession({ path, original, modified, sideBySide },
+    const current = createNativeDiffSession({ path, original, modified, sideBySide, hunkStaged },
       navigation => { setLoading(false); callbacks.current.onNavigation(navigation); },
       key => handleShortcut(callbacks.current.tabId, key),
-      error => callbacks.current.onError(error), resume.current);
+      error => callbacks.current.onError(error), resume.current,
+      (...args) => callbacks.current.onHunk?.(...args));
     session.current = current;
     find.current = current.find;
     move.current = current.move;
@@ -63,12 +65,12 @@ export default function NativeDiffHost({
       session.current = null;
       current.dispose();
     };
-  }, [path, original, modified, sideBySide, resume, find, move]);
+  }, [path, original, modified, sideBySide, hunkStaged, resume, find, move]);
 
   useLayoutEffect(() => {
     if (!element.current || !session.current) return;
     return observeNativeSurface(element.current, isActive, { fontSize, locale, ligatures, recovery: false }, session.current.update);
-  }, [path, original, modified, sideBySide, isActive, fontSize, locale, ligatures]);
+  }, [path, original, modified, sideBySide, hunkStaged, isActive, fontSize, locale, ligatures]);
 
   return (
     <div ref={element} data-native-diff-host role="group" aria-label={path} aria-busy={loading}

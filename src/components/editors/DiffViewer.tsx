@@ -10,6 +10,8 @@ import { accessMode, codeExtensions, loadSyntax, matchLanguage, syntax, useSearc
 import { EditorContextMenu } from "./EditorContextMenu";
 import { openSearchPanel } from "@codemirror/search";
 import { DiffTools } from "./DiffTools";
+import type { HunkHandler } from "@/lib/nativeDiff";
+import { diffHunkControls } from "./diffHunkControls";
 import NativeDiffHost from "./NativeDiffHost";
 
 export interface DiffViewerProps {
@@ -21,6 +23,9 @@ export interface DiffViewerProps {
   originalLabel: string;
   modifiedLabel: string;
   sideBySide?: boolean;
+  hunkStaged?: boolean;
+  onHunk?: HunkHandler;
+  onUndo?: () => void;
   onRefresh?: () => Promise<void>;
   onOpenFile?: () => void;
 }
@@ -104,11 +109,13 @@ function reveal(comparison: Comparison, index: number) {
 }
 
 export function DiffViewer({
-  tabId, isActive = true, original, modified, originalLabel, modifiedLabel, filePath, sideBySide: initialSplit = true, onRefresh, onOpenFile,
+  tabId, isActive = true, original, modified, originalLabel, modifiedLabel, filePath, sideBySide: initialSplit = true, hunkStaged, onHunk, onUndo, onRefresh, onOpenFile,
 }: DiffViewerProps) {
   const { t } = useTranslation();
   const fontSize = useAppStore((s) => s.editorFontSize ?? 13);
   const labels = useSearchPhrases();
+  const hunk = useRef({ onHunk, t });
+  useLayoutEffect(() => { hunk.current = { onHunk, t }; });
   const initialLabels = useRef(labels);
   const host = useRef<HTMLDivElement>(null);
   const comparison = useRef<Comparison | null>(null);
@@ -136,7 +143,9 @@ export function DiffViewer({
     if (native || !parent) return;
     const language = matchLanguage(filePath ?? modifiedLabel);
     const collapseUnchanged = collapse ? { margin: 3, minSize: 4 } : undefined;
-    const extensions = (label: string) => [
+    const extensions = (label: string, side: "a" | "b" | "unified") => [
+      hunkStaged == null ? [] : diffHunkControls(hunkStaged, side,
+        (...args) => hunk.current.onHunk?.(...args), key => hunk.current.t(key)),
       diffTheme, codeExtensions, accessMode(true), wrap ? EditorView.lineWrapping : [], highlightActiveLine(),
       syntax.of(language?.support ?? []), phrases.of(initialLabels.current),
       EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false" }),
@@ -144,8 +153,8 @@ export function DiffViewer({
 
     const merge = sideBySide ? new MergeView({
       parent,
-      a: { doc: original, extensions: extensions(originalLabel) },
-      b: { doc: modified, extensions: extensions(modifiedLabel) },
+      a: { doc: original, extensions: extensions(originalLabel, "a") },
+      b: { doc: modified, extensions: extensions(modifiedLabel, "b") },
       diffConfig, collapseUnchanged,
     }) : null;
     if (merge) merge.dom.style.height = "100%";
@@ -153,7 +162,7 @@ export function DiffViewer({
       parent,
       doc: modified,
       extensions: [
-        ...extensions(modifiedLabel),
+        ...extensions(modifiedLabel, "unified"),
         unifiedMergeView({
           original: Text.of(original.split(/\r\n?|\n/)),
           mergeControls: false,
@@ -178,7 +187,7 @@ export function DiffViewer({
       if (merge) merge.destroy();
       else b.destroy();
     };
-  }, [native, filePath, originalLabel, modifiedLabel, original, modified, sideBySide, wrap, collapse]);
+  }, [native, filePath, originalLabel, modifiedLabel, original, modified, sideBySide, wrap, collapse, hunkStaged]);
 
   useLayoutEffect(() => {
     const current = comparison.current;
@@ -189,7 +198,7 @@ export function DiffViewer({
       if (isActive) view.requestMeasure();
     }
     if (isActive && !current.revealed) reveal(current, current.index);
-  }, [native, isActive, fontSize, labels, filePath, originalLabel, modifiedLabel, original, modified, sideBySide, wrap, collapse]);
+  }, [native, isActive, fontSize, labels, filePath, originalLabel, modifiedLabel, original, modified, sideBySide, wrap, collapse, hunkStaged]);
 
   function move(direction: DiffNavigationDirection) {
     if (native) return nativeMove.current?.(direction);
@@ -257,6 +266,15 @@ export function DiffViewer({
                 </button>
               );
             })}
+            {onUndo && (
+              <button type="button" title={t("diffTools.undo")} aria-label={t("diffTools.undo")}
+                className="size-6 cursor-pointer rounded text-[var(--cs-primary)] hover:bg-[var(--cs-bg-hover)]"
+                onClick={onUndo}>
+                <svg aria-hidden className="mx-auto" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 2 2 6l4 4M2 6h7a4 4 0 0 1 0 8H6" />
+                </svg>
+              </button>
+            )}
             <DiffTools path={filePath} split={sideBySide} wrap={wrap} collapse={collapse}
               onRefresh={onRefresh} onOpenFile={onOpenFile}
               onSplit={() => changeDisplay(() => setLayout(!sideBySide))}
@@ -280,6 +298,8 @@ export function DiffViewer({
           sideBySide={sideBySide}
           fontSize={fontSize}
           isActive={isActive}
+          hunkStaged={hunkStaged}
+          onHunk={onHunk}
           resume={resume}
           find={nativeFind}
           move={nativeMove}

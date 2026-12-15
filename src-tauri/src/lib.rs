@@ -467,6 +467,7 @@ pub fn run() {
             commands::git::git_diff,
             commands::git::git_diff_content,
             commands::git::git_diff_hunks,
+            commands::git::git_apply_diff_range,
             commands::git::git_stage_hunk,
             commands::git::git_unstage_hunk,
             commands::git::git_commit,

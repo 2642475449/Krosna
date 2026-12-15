@@ -211,6 +211,7 @@ impl Window {
         let (x, y) = (client_x as f32 / scale, client_y as f32 / scale);
         let id = if self.drag == Drag::None
             && (self.view.sticky_hit(x, y).is_some()
+                || self.view.diff_button(x, y)
                 || self.view.blame.hit(x, y).is_some()
                 || (self.session.diff.is_none()
                     && pressed(VK_CONTROL)
@@ -237,6 +238,9 @@ impl Window {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<Option<LRESULT>> {
+        if self.session.diff.is_some() && self.diff_input(hwnd, msg, wparam, lparam)? {
+            return Ok(Some(LRESULT(0)));
+        }
         if self.session.diff.is_some() && self.session.prompt.is_none() {
             if matches!(msg, WM_CHAR | WM_IME_COMPOSITION | WM_IME_STARTCOMPOSITION) {
                 return Ok(Some(LRESULT(0)));
@@ -254,6 +258,8 @@ impl Window {
                         && matches!(
                             key,
                             VK_S | VK_H
+                                | VK_Z
+                                | VK_Y
                                 | VK_V
                                 | VK_X
                                 | VK_J

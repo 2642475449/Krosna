@@ -1430,6 +1430,17 @@
     "defaultValue": "当前默认: {{value}}"
   },
   "diffTools": {
+    "stage": "暂存此处更改",
+    "unstage": "取消暂存此处更改",
+    "revert": "回滚此处更改",
+    "menu": "差异块操作",
+    "copyHunk": "复制此处差异",
+    "undo": "撤销上一次回滚",
+    "dirty": "文件有未保存的修改，请先保存并刷新差异",
+    "stageDone": "已暂存此处更改",
+    "unstageDone": "已取消暂存此处更改",
+    "revertDone": "已回滚，可在差异工具栏撤销",
+    "undoDone": "已撤销回滚",
     "more": "更多操作",
     "find": "查找",
     "refresh": "刷新差异",
