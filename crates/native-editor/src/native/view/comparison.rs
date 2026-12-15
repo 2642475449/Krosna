@@ -122,13 +122,40 @@ impl View {
         }
     }
 
+    // An insertion has no row in the old document. Its boundary can also
+    // be one past the last cached line, so draw it independently of the text.
+    fn draw_insertions(&self, diff: &DiffSide) {
+        let first = diff.jumps.partition_point(|&row| row < self.top);
+        let pixel = 1. / self.scale;
+        let start = self.snap(self.gutter - 22.) + pixel;
+        let ink = &self.brushes[ADD + 2];
+        unsafe { ink.SetOpacity(0.60) };
+        for band in &diff.bands[first..] {
+            let y = self.snap(
+                (band.old.start as u64 - self.top) as f32 * self.face.height
+                    - self.snap(self.offset as f32),
+            );
+            if y > self.content_height() {
+                break;
+            }
+            if band.old.is_empty() && y >= 0. {
+                self.fill(rect(start, y, self.width, y + pixel), ADD + 2);
+            }
+        }
+        unsafe { ink.SetOpacity(1.) };
+    }
+
     // Draw just the visible hunk boundaries, using native antialiased geometry.
     pub(super) fn draw_seam(&self, s: &Session) -> Result<()> {
+        let Some(diff) = &s.diff else { return Ok(()) };
+        if diff.left {
+            self.draw_insertions(diff);
+            return Ok(());
+        }
         let w = self.seam_width(s);
         if w == 0. {
             return Ok(());
         }
-        let Some(diff) = &s.diff else { return Ok(()) };
         let h = self.face.height;
         let pixel = 1. / self.scale;
         self.fill(rect(0., 0., w, self.content_height()), FIELD);
