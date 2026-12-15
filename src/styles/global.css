@@ -1,6 +1,7 @@
 @import "./themes.css";
 @import "tailwindcss" source("../");
 @import "./shell.css";
+@import "./diff.css";
 @import "./motion.css";
 @import "./overlays.css";
 @source "../../index.html";
@@ -1499,9 +1500,25 @@ html, body, #root {
   height: 100%;
 }
 
+.app-workspace-column {
+  min-width: 0;
+  padding: 0 14px 0 0;
+}
+
+.app-workspace-column[data-bottom-runner-open="true"] .app-sidebar-surface {
+  border-bottom: 0;
+  border-bottom-left-radius: 0;
+}
+
+.app-workspace-column[data-bottom-runner-open="true"] .app-main-stage {
+  border-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
 .app-main-content {
   min-width: 0;
-  padding: 6px 14px 0 0;
+  padding: 6px 0 0 0;
   background: transparent;
 }
 

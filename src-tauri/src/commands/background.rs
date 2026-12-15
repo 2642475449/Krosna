@@ -320,8 +320,6 @@ pub async fn exit_background_application(
         return Err(error);
     }
     app.state::<Arc<PtyManager>>().cleanup_all();
-    app.state::<Arc<crate::remote_ssh::RemoteSshManager>>()
-        .disconnect_all();
     app.exit(0);
     Ok(())
 }

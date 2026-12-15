@@ -15,10 +15,11 @@ import { RunnerTerminalView } from "./RunnerTerminalView";
 import { useRunnerOutputStore } from "@/store/slices/runnerOutput";
 import "./bottomRunner.css";
 
-export function BottomRunnerPanel() {
+export function BottomRunnerPanel({ hidden = false }: { hidden?: boolean }) {
   const { t } = useTranslation();
   const projectPath = useAppStore((state) => state.currentProject?.path ?? "");
   const store = useBottomRunnerStore();
+  const visible = store.open && !hidden;
   const tabs = store.tabsByProject[projectPath] ?? EMPTY_RUNNER_TABS;
   const active = tabs.find((tab) => tab.id === store.activeTabIdByProject[projectPath]);
   const activeOutputReady = useRunnerOutputStore((state) => {
@@ -41,7 +42,7 @@ export function BottomRunnerPanel() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  useEffect(() => { syncRunnerLayout(); }, [store.open, store.height, store.maximized, projectPath, active?.id]);
+  useEffect(() => { syncRunnerLayout(); }, [visible, store.height, store.maximized, projectPath, active?.id]);
 
   const runAction = (operation: Promise<void>) => {
     void operation.catch((error: unknown) => message.error(t("bottomRunner.launchFailed", { error: String(error) })));
@@ -58,7 +59,7 @@ export function BottomRunnerPanel() {
   return <>
     {/* 运行时高度通过独立样式规则赋值，组件不使用内联 style 属性。 */}
     <style>{`.app-bottom-runner-panel { height: ${store.height}px; }`}</style>
-    <section aria-label={t("bottomRunner.title")} data-open={store.open} data-maximized={store.maximized} data-word-wrap={store.wordWrap}
+    <section aria-label={t("bottomRunner.title")} data-open={visible} data-maximized={store.maximized} data-word-wrap={store.wordWrap}
       className="app-bottom-runner-panel min-h-0 shrink-0 flex-col"
       onMouseDown={(event) => { if (!(event.target as HTMLElement).closest(".xterm, .app-runner-log-search")) event.preventDefault(); }}
       onKeyDownCapture={(event) => {
@@ -104,7 +105,7 @@ export function BottomRunnerPanel() {
         {Object.values(store.tabsByProject).flat().map((tab) => <div key={tab.sessionId} role="tabpanel"
           id={`output:${tab.sessionId}`} aria-labelledby={tab.id}
           className={tab.sessionId === active?.sessionId ? "absolute inset-0" : "hidden"}>
-          <RunnerTerminalView tab={tab} visible={store.open && tab.sessionId === active?.sessionId} />
+          <RunnerTerminalView tab={tab} visible={visible && tab.sessionId === active?.sessionId} />
         </div>)}
       </div>
     </section>

@@ -77,6 +77,15 @@
   --cs-shadow-floating: 0 8px 28px var(--cs-shadow-overlay);
   --cs-focus-ring: color-mix(in srgb, var(--cs-primary) 60%, var(--cs-border) 40%);
   --cs-text-on-primary: #ffffff;
+  --cs-diff-insert-line: #16a34a16;
+  --cs-diff-insert-word: #16a34a30;
+  --cs-diff-delete-line: #dc262614;
+  --cs-diff-delete-word: #dc26262c;
+  --cs-diff-diagonal-fill: #94a3b826;
+  --cs-diff-unchanged-bg: #f6f8fb;
+  --cs-diff-unchanged-fg: #596b88;
+  --cs-diff-stat-add: #147236;
+  --cs-diff-stat-del: #c42b1c;
 }
 
 [data-theme="light-glass"] body,
@@ -159,6 +168,15 @@
   --cs-shadow-floating: 0 8px 28px var(--cs-shadow-overlay);
   --cs-focus-ring: color-mix(in srgb, var(--cs-primary) 60%, var(--cs-border) 40%);
   --cs-text-on-primary: #ffffff;
+  --cs-diff-insert-line: #2f7d4a16;
+  --cs-diff-insert-word: #2f7d4a30;
+  --cs-diff-delete-line: #b9382c14;
+  --cs-diff-delete-word: #b9382c2c;
+  --cs-diff-diagonal-fill: #a1835526;
+  --cs-diff-unchanged-bg: #f6f1e9;
+  --cs-diff-unchanged-fg: #65503d;
+  --cs-diff-stat-add: #1c6b36;
+  --cs-diff-stat-del: #b42b23;
 }
 
 [data-theme="light-warm"] body,
@@ -241,6 +259,15 @@
   --cs-shadow-floating: 0 8px 28px var(--cs-shadow-overlay);
   --cs-focus-ring: color-mix(in srgb, var(--cs-primary) 60%, var(--cs-border) 40%);
   --cs-text-on-primary: #15171b;
+  --cs-diff-insert-line: #22c55e1c;
+  --cs-diff-insert-word: #22c55e38;
+  --cs-diff-delete-line: #f871711c;
+  --cs-diff-delete-word: #f8717138;
+  --cs-diff-diagonal-fill: #64748b29;
+  --cs-diff-unchanged-bg: #191d26;
+  --cs-diff-unchanged-fg: #9eafc9;
+  --cs-diff-stat-add: #4ade80;
+  --cs-diff-stat-del: #ff8585;
 }
 
 [data-theme="dark-starry"] body,
@@ -323,6 +350,15 @@
   --cs-shadow-floating: 0 8px 28px var(--cs-shadow-overlay);
   --cs-focus-ring: color-mix(in srgb, var(--cs-primary) 60%, var(--cs-border) 40%);
   --cs-text-on-primary: #15171b;
+  --cs-diff-insert-line: #4ade801b;
+  --cs-diff-insert-word: #4ade8036;
+  --cs-diff-delete-line: #f871711c;
+  --cs-diff-delete-word: #f8717138;
+  --cs-diff-diagonal-fill: #8c766229;
+  --cs-diff-unchanged-bg: #25201c;
+  --cs-diff-unchanged-fg: #baa18a;
+  --cs-diff-stat-add: #5ee28f;
+  --cs-diff-stat-del: #ff8a8a;
 }
 
 [data-theme="dark-mocha"] body,

@@ -26,6 +26,11 @@ const TEXT_SURFACE_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ["text-tertiary", "bg-app"],
   ["text-tertiary", "bg-card-solid"],
   ["text-tertiary", "bg-elevated"],
+  ["diff-unchanged-fg", "diff-unchanged-bg"],
+  ["diff-stat-add", "bg-header"],
+  ["diff-stat-add", "bg-card-solid"],
+  ["diff-stat-del", "bg-header"],
+  ["diff-stat-del", "bg-card-solid"],
 ];
 
 it("parses short and long hex colors", () => {

@@ -1,5 +1,5 @@
-import type { ILink, ILinkProvider, Terminal } from "@xterm/xterm";
-import { parseTerminalFileUrl } from "@/lib/terminalWebLinks";
+import type { IBufferRange, ILink, ILinkProvider, Terminal } from "@xterm/xterm";
+import { parseTerminalFileUrlTarget } from "@/lib/terminalWebLinks";
 
 export interface ParsedPath {
   filePath: string;
@@ -30,6 +30,16 @@ interface LogicalBufferLine {
 // Link detection is synchronous on the UI thread. Keep rendering long output,
 // but do not parse or allocate per-cell maps for oversized logical lines.
 export const MAX_TERMINAL_LINK_LINE_LENGTH = 16_384;
+const MAX_GLUED_PATH_FALLBACKS = 8;
+const CJK_PROSE_CHAR_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const EMBEDDED_WINDOWS_DRIVE_PATTERN = /[a-zA-Z]:[\\/]/g;
+const SPILLED_PREFIX_ANCHOR_PATTERN = /(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?::\d+)?)$/i;
+
+interface VerifiedFilePathCandidate {
+  detected: DetectedFilePath;
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+}
 
 // 先取完整候选再判断路径信号，避免未知扩展名被截成目录或已知后缀。
 // 最终是否成为链接仍由文件存在性校验决定，不把格式支持限制为扩展名白名单。
@@ -133,8 +143,11 @@ export function detectTerminalFilePaths(line: string): DetectedFilePath[] {
   const addPath = (text: string, startIndex: number, allowBareName = false, displayText = text) => {
     const parsed = parseTerminalFilePath(text);
     if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(parsed.filePath) && !/^[a-zA-Z]:[\\/]/.test(parsed.filePath)) {
-      const path = parseTerminalFileUrl(text);
-      if (path) matches.push({ text: displayText, startIndex, ...parseTerminalFilePath(path) });
+      const fileUrl = parseTerminalFileUrlTarget(text);
+      if (fileUrl) {
+        const merged = fileUrl.line === undefined ? parseTerminalFilePath(fileUrl.filePath) : fileUrl;
+        matches.push({ text: displayText, startIndex, ...merged });
+      }
       return;
     }
     if (isPathCandidate(text, allowBareName)) {
@@ -210,6 +223,113 @@ export function detectTerminalFilePaths(line: string): DetectedFilePath[] {
   return matches.sort((left, right) => left.startIndex - right.startIndex);
 }
 
+function decodeSpilledUriPrefixCandidates(prefix: string): string[] {
+  const withoutAnchor = prefix.replace(SPILLED_PREFIX_ANCHOR_PATTERN, "");
+  if (!/%[0-9a-fA-F]{2}/.test(withoutAnchor)) {
+    return withoutAnchor ? [withoutAnchor] : [];
+  }
+  const candidates: string[] = [];
+  const push = (value: string) => {
+    if (value && !candidates.includes(value)) candidates.push(value);
+  };
+  try {
+    push(decodeURIComponent(withoutAnchor));
+  } catch {
+    // 在多字节 UTF-8 百分号转义中间截断时继续向后寻找完整转义起点。
+  }
+  // ConPTY 可能在 `%E5%88%B6` 中间截断，留下前导十六进制残片（如 `B6%E8...` 或 `%88%B6%E8...`）。
+  let searchFrom = 0;
+  let attempts = 0;
+  while (attempts < 4) {
+    const percentIndex = withoutAnchor.indexOf("%", searchFrom);
+    if (percentIndex < 0) break;
+    const leading = withoutAnchor.slice(0, percentIndex);
+    if (leading && !/^(?:[0-9a-fA-F]{1,2}|%[0-9a-fA-F]{2})+$/.test(leading)) break;
+    try {
+      push(decodeURIComponent(withoutAnchor.slice(percentIndex)));
+      break;
+    } catch {
+      searchFrom = percentIndex + 1;
+      attempts += 1;
+    }
+  }
+  return candidates;
+}
+
+/**
+ * 当完整路径词元校验失败时，提取被 ConPTY 截断溢出或正文紧贴前缀污染的真实路径候选。
+ * 仅在存在磁盘校验时使用，避免拆分本就合法的目录名或制造误报。
+ */
+export function extractGluedPathFallbacks(detected: DetectedFilePath): DetectedFilePath[] {
+  const rawPath = detected.filePath;
+  if (rawPath.length < 4 || !detected.text.startsWith(rawPath)) return [];
+
+  const lineSuffix = detected.text.slice(rawPath.length);
+  const location = {
+    ...(detected.line !== undefined ? { line: detected.line } : {}),
+    ...(detected.column !== undefined ? { column: detected.column } : {}),
+  };
+  const results: DetectedFilePath[] = [];
+  const seen = new Set<string>();
+  const pushCandidate = (filePath: string, startIndex: number, text: string) => {
+    if (results.length >= MAX_GLUED_PATH_FALLBACKS) return;
+    if (!isPathCandidate(filePath)) return;
+    const key = `${startIndex}:${filePath}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({ filePath, text, startIndex, ...location });
+  };
+
+  // 1. ConPTY 截断超长 OSC 8 超链接时，会将 URI 尾部直接溢出到显示路径之前（例如 `制设计计划书.mddesign/.../制设计计划书.md`）。
+  // 此时溢出前缀与真实路径末尾一致，整段下划线区域都应可点击并指向干净的真实路径。
+  const normalized = rawPath.replace(/\\/g, "/");
+  for (let index = 1; index <= rawPath.length - 2; index += 1) {
+    const tail = rawPath.slice(index);
+    if (!/[\\/.]/.test(tail)) continue;
+    const tailNormalized = normalized.slice(index);
+    const decodedPrefixes = decodeSpilledUriPrefixCandidates(normalized.slice(0, index));
+    if (decodedPrefixes.some((decodedPrefix) => tailNormalized.endsWith(decodedPrefix))) {
+      pushCandidate(tail, detected.startIndex, detected.text);
+    }
+  }
+
+  // 2. 紧贴在前缀后面的 Windows 盘符路径（例如 `计划书.mdE:/project/plan.md`、`生成E:\a.md`）。
+  for (const match of rawPath.matchAll(EMBEDDED_WINDOWS_DRIVE_PATTERN)) {
+    if (match.index === undefined || match.index <= 0) continue;
+    const tail = rawPath.slice(match.index);
+    pushCandidate(tail, detected.startIndex + match.index, `${tail}${lineSuffix}`);
+  }
+
+  // 3. 中文/日文/韩文正文无空格紧贴相对路径或 POSIX 根路径（仅检查首个路径段之前，避免误剥离缺失目录前缀）。
+  const firstSlash = rawPath.search(/[\\/]/);
+  const headLimit = firstSlash >= 0 ? firstSlash : rawPath.length;
+  for (let index = 1; index <= headLimit; index += 1) {
+    if (!CJK_PROSE_CHAR_PATTERN.test(rawPath[index - 1])) continue;
+    const nextChar = rawPath[index];
+    if (index === firstSlash) {
+      if (nextChar === "/") {
+        const tail = rawPath.slice(index);
+        pushCandidate(tail, detected.startIndex + index, `${tail}${lineSuffix}`);
+      }
+      continue;
+    }
+    if (nextChar && /[a-zA-Z0-9_.-]/.test(nextChar)) {
+      const tail = rawPath.slice(index);
+      pushCandidate(tail, detected.startIndex + index, `${tail}${lineSuffix}`);
+    }
+  }
+
+  return results;
+}
+
+function compareBufferPosition(left: { x: number; y: number }, right: { x: number; y: number }): number {
+  return left.y !== right.y ? left.y - right.y : left.x - right.x;
+}
+
+function bufferRangesOverlap(left: IBufferRange, right: IBufferRange): boolean {
+  return compareBufferPosition(left.start, right.end) <= 0 && compareBufferPosition(right.start, left.end) <= 0;
+}
+
 export function resolveTerminalFilePath(filePath: string, workingDirectory: string): string {
   const trimmedPath = normalizeWindowsDrivePrefix(filePath.trim());
   if (/^[a-zA-Z]:[\\/]/.test(trimmedPath) || trimmedPath.startsWith("\\\\")) {
@@ -260,64 +380,116 @@ export class FilePathLinkProvider implements ILinkProvider {
       return;
     }
 
-    const candidates = detectTerminalFilePaths(logicalLine.text).flatMap((detected) => {
-      const start = this.logicalIndexToBufferPosition(logicalLine, detected.startIndex);
-      const end = this.logicalIndexToBufferPosition(
-        logicalLine,
-        detected.startIndex + detected.text.length - 1,
-        true,
-      );
-      if (!start || !end || bufferLineNumber < start.y || bufferLineNumber > end.y) return [];
-
-      return [{ detected, start, end }];
-    });
-
+    const candidates = this.collectCandidates(logicalLine, bufferLineNumber);
     if (candidates.length === 0) {
       callback(undefined);
       return;
     }
 
-    const createLink = ({ detected, start, end }: typeof candidates[number]): ILink => ({
-        range: { start, end },
-        text: detected.text,
-        decorations: { pointerCursor: true, underline: true },
-        activate: (event) => {
-          if (event.button !== 0 || event.altKey || this.terminal.hasSelection?.()) return;
-          const path = {
-            filePath: detected.filePath,
-            line: detected.line,
-            column: detected.column,
-          };
-          const activationKey = `${path.filePath}:${path.line ?? ""}:${path.column ?? ""}`;
-          if (this.activatingPaths.has(activationKey)) return;
-
-          this.activatingPaths.add(activationKey);
-          try {
-            void Promise.resolve(this.onActivate(path, Boolean(event.ctrlKey || event.metaKey), event)).finally(() => {
-              this.activatingPaths.delete(activationKey);
-            });
-          } catch (error) {
-            this.activatingPaths.delete(activationKey);
-            throw error;
-          }
-        },
-        hover: (event) => this.onHover?.(detected, event),
-        leave: () => this.onLeave?.(),
-      });
-
     if (!this.validatePath) {
-      const links = candidates.map(createLink);
+      const links = candidates.map((candidate) => this.createLink(candidate));
       callback(links.length > 0 ? links : undefined);
       return;
     }
 
-    void Promise.all(candidates.map(async (candidate) => {
-      const isValid = await this.validatePath!(candidate.detected).catch(() => false);
-      return isValid ? createLink(candidate) : undefined;
-    })).then((links) => {
-      const verifiedLinks = links.filter((link): link is ILink => Boolean(link));
-      callback(verifiedLinks.length > 0 ? verifiedLinks : undefined);
+    void this.verifyCandidates(logicalLine, bufferLineNumber, candidates).then((verified) => {
+      const links = verified.map((candidate) => this.createLink(candidate));
+      callback(links.length > 0 ? links : undefined);
     });
+  }
+
+  /** 在 OSC 8 超链接损坏或截断时，从对应缓冲行区域恢复经过存在性校验的真实文件路径。 */
+  async resolveLinkAtRange(range?: IBufferRange): Promise<ParsedPath | null> {
+    if (!range) return null;
+    const bufferLineNumber = range.start.y;
+    const logicalLine = this.getLogicalBufferLine(bufferLineNumber);
+    if (!logicalLine?.text) return null;
+
+    const candidates = this.collectCandidates(logicalLine, bufferLineNumber);
+    if (candidates.length === 0) return null;
+
+    const verified = this.validatePath
+      ? await this.verifyCandidates(logicalLine, bufferLineNumber, candidates)
+      : candidates;
+    const matched = verified.find((candidate) => bufferRangesOverlap({ start: candidate.start, end: candidate.end }, range));
+    if (!matched) return null;
+    return {
+      filePath: matched.detected.filePath,
+      line: matched.detected.line,
+      column: matched.detected.column,
+    };
+  }
+
+  private collectCandidates(logicalLine: LogicalBufferLine, bufferLineNumber: number): VerifiedFilePathCandidate[] {
+    return detectTerminalFilePaths(logicalLine.text).flatMap((detected) => {
+      const positioned = this.positionCandidate(logicalLine, bufferLineNumber, detected);
+      return positioned ? [positioned] : [];
+    });
+  }
+
+  private positionCandidate(
+    logicalLine: LogicalBufferLine,
+    bufferLineNumber: number,
+    detected: DetectedFilePath,
+  ): VerifiedFilePathCandidate | null {
+    const start = this.logicalIndexToBufferPosition(logicalLine, detected.startIndex);
+    const end = this.logicalIndexToBufferPosition(
+      logicalLine,
+      detected.startIndex + detected.text.length - 1,
+      true,
+    );
+    if (!start || !end || bufferLineNumber < start.y || bufferLineNumber > end.y) return null;
+    return { detected, start, end };
+  }
+
+  private async verifyCandidates(
+    logicalLine: LogicalBufferLine,
+    bufferLineNumber: number,
+    candidates: VerifiedFilePathCandidate[],
+  ): Promise<VerifiedFilePathCandidate[]> {
+    const validated = await Promise.all(candidates.map(async (candidate) => {
+      const isValid = await this.validatePath!(candidate.detected).catch(() => false);
+      if (isValid) return candidate;
+
+      for (const fallback of extractGluedPathFallbacks(candidate.detected)) {
+        const fallbackValid = await this.validatePath!(fallback).catch(() => false);
+        if (!fallbackValid) continue;
+        const positioned = this.positionCandidate(logicalLine, bufferLineNumber, fallback);
+        if (positioned) return positioned;
+      }
+      return undefined;
+    }));
+    return validated.filter((candidate): candidate is VerifiedFilePathCandidate => Boolean(candidate));
+  }
+
+  private createLink({ detected, start, end }: VerifiedFilePathCandidate): ILink {
+    return {
+      range: { start, end },
+      text: detected.text,
+      decorations: { pointerCursor: true, underline: true },
+      activate: (event) => {
+        if (event.button !== 0 || event.altKey || this.terminal.hasSelection?.()) return;
+        const path = {
+          filePath: detected.filePath,
+          line: detected.line,
+          column: detected.column,
+        };
+        const activationKey = `${path.filePath}:${path.line ?? ""}:${path.column ?? ""}`;
+        if (this.activatingPaths.has(activationKey)) return;
+
+        this.activatingPaths.add(activationKey);
+        try {
+          void Promise.resolve(this.onActivate(path, Boolean(event.ctrlKey || event.metaKey), event)).finally(() => {
+            this.activatingPaths.delete(activationKey);
+          });
+        } catch (error) {
+          this.activatingPaths.delete(activationKey);
+          throw error;
+        }
+      },
+      hover: (event) => this.onHover?.(detected, event),
+      leave: () => this.onLeave?.(),
+    };
   }
 
   private getLogicalBufferLine(bufferLineNumber: number): LogicalBufferLine | undefined {

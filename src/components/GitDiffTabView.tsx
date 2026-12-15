@@ -2,22 +2,44 @@ import { registerRichCodeTokens } from "@/lib/monaco";
 import { loader } from "@monaco-editor/react";
 import { MonacoDiffEditor } from "@/components/editors/MonacoDiffEditor";
 import * as monaco from "@/lib/monacoRuntime";
-import { Alert, Button, Empty, Image } from "antd";
+import { Alert, Button, Empty, Image, Tooltip } from "antd";
 import {
+  ColumnWidthOutlined,
+  CompressOutlined,
   DownOutlined,
+  EnterOutlined,
+  ExpandOutlined,
   ExportOutlined,
+  FileTextOutlined,
+  MenuOutlined,
+  SplitCellsOutlined,
   UpOutlined,
 } from "@ant-design/icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  openInAssociatedApplication,
-} from "@/lib/api";
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import { openInAssociatedApplication } from "@/lib/api";
+import { requestFileNavigation } from "@/lib/fileNavigation";
+import { getFileIcon } from "@/lib/fileIcon";
 import {
   getAdjacentDiffIndex,
   getModifiedDiffTargetLine,
   type DiffNavigationDirection,
 } from "@/lib/gitDiffNavigation";
 import { shouldRenderGitDiffSideBySide } from "@/lib/gitDiffLayout";
+import {
+  buildHideUnchangedRegionsOption,
+  countDiffLineStats,
+  findDiffChangeIndexForLine,
+  resolveEffectiveSideBySide,
+  splitDiffDisplayPath,
+  type DiffLineStats,
+} from "@/lib/gitDiffStats";
 import {
   disableMonacoCommandPalette,
   getMonacoLanguage,
@@ -26,6 +48,7 @@ import {
   observeMonacoTheme,
 } from "@/lib/monaco";
 import { useAppStore } from "@/store";
+import { useGitDiffViewStore } from "@/store/slices/gitDiffView";
 import { useTranslation } from "react-i18next";
 import MonacoContextMenu from "@/components/editors/MonacoContextMenu";
 import { GitConflictTabView } from "@/components/GitConflictTabView";
@@ -54,12 +77,27 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
   const systemPrefersDark = useAppStore((s) => s.systemPrefersDark);
   const document = useAppStore((s) => s.gitDiffDocuments[tabId]);
   const currentProject = useAppStore((s) => s.currentProject);
+  const openFileTab = useAppStore((s) => s.openFileTab);
+
+  const hideUnchangedRegions = useGitDiffViewStore((s) => s.hideUnchangedRegions);
+  const viewMode = useGitDiffViewStore((s) => s.viewMode);
+  const wordWrap = useGitDiffViewStore((s) => s.wordWrap);
+  const ignoreTrimWhitespace = useGitDiffViewStore((s) => s.ignoreTrimWhitespace);
+  const toggleHideUnchangedRegions = useGitDiffViewStore((s) => s.toggleHideUnchangedRegions);
+  const toggleViewMode = useGitDiffViewStore((s) => s.toggleViewMode);
+  const toggleWordWrap = useGitDiffViewStore((s) => s.toggleWordWrap);
+  const toggleIgnoreTrimWhitespace = useGitDiffViewStore((s) => s.toggleIgnoreTrimWhitespace);
+
   const diffEditorRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null);
-  const diffUpdateSubscriptionRef = useRef<monaco.IDisposable | null>(null);
+  const editorSubscriptionsRef = useRef<monaco.IDisposable[]>([]);
+  const activeDecorationRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  const lineChangesRef = useRef<monaco.editor.ILineChange[]>([]);
   const documentRef = useRef(document);
-  const revealedDocumentRef = useRef<typeof document | null>(null);
+  const revealedDocumentKeyRef = useRef<string | null>(null);
+
   const [changeCount, setChangeCount] = useState(0);
   const [activeChangeIndex, setActiveChangeIndex] = useState(0);
+  const [diffStats, setDiffStats] = useState<DiffLineStats>({ addedLines: 0, removedLines: 0 });
 
   documentRef.current = document;
 
@@ -70,14 +108,103 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
 
   const language = useMemo(
     () => (document ? getMonacoLanguage(document.path) : "plaintext"),
-    [document]
+    [document],
   );
   const theme = useMemo(() => getMonacoThemeName(isDark), [isDark]);
   useEffect(() => {
     const observer = observeMonacoTheme(isDark);
     return () => observer.dispose();
   }, [isDark]);
-  const typography = getMonacoTypography(Math.max(13, editorFontSize));
+
+  const typography = useMemo(
+    () => getMonacoTypography(Math.max(13, editorFontSize)),
+    [editorFontSize],
+  );
+
+  const canUseSideBySide = useMemo(
+    () => shouldRenderGitDiffSideBySide(document?.changeKind),
+    [document?.changeKind],
+  );
+  const effectiveSideBySide = useMemo(
+    () => resolveEffectiveSideBySide(viewMode, document?.changeKind),
+    [viewMode, document?.changeKind],
+  );
+
+  const canOpenSourceFile = useMemo(
+    () =>
+      Boolean(
+        currentProject
+          && document
+          && !document.revision
+          && document.changeKind !== "deleted",
+      ),
+    [currentProject, document],
+  );
+
+  const displayPath = useMemo(
+    () => splitDiffDisplayPath(document?.path ?? ""),
+    [document?.path],
+  );
+
+  const fileVisual = useMemo(
+    () => (document ? getFileIcon(displayPath.fileName || document.name) : null),
+    [displayPath.fileName, document],
+  );
+
+  const diffEditorOptions = useMemo<monaco.editor.IDiffEditorConstructionOptions>(
+    () => ({
+      readOnly: true,
+      originalEditable: false,
+      contextmenu: false,
+      renderSideBySide: effectiveSideBySide,
+      useInlineViewWhenSpaceIsLimited: false,
+      hideUnchangedRegions: buildHideUnchangedRegionsOption(hideUnchangedRegions),
+      ignoreTrimWhitespace,
+      renderOverviewRuler: true,
+      renderIndicators: true,
+      automaticLayout: true,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      smoothScrolling: true,
+      renderWhitespace: "selection",
+      lineNumbers: "on",
+      wordWrap: wordWrap ? "on" : "off",
+      ...typography,
+    }),
+    [effectiveSideBySide, hideUnchangedRegions, ignoreTrimWhitespace, wordWrap, typography],
+  );
+
+  const syncActiveGutterDecoration = useCallback((index: number) => {
+    const editor = diffEditorRef.current;
+    const change = lineChangesRef.current[index];
+    if (!editor || !change) {
+      activeDecorationRef.current?.clear();
+      return;
+    }
+    const modifiedEditor = editor.getModifiedEditor();
+    const startLine = Math.max(1, getModifiedDiffTargetLine(change));
+    const endLine = change.modifiedEndLineNumber > 0
+      ? Math.max(startLine, change.modifiedEndLineNumber)
+      : startLine;
+    const decorations: monaco.editor.IModelDeltaDecoration[] = [
+      {
+        range: new monaco.Range(startLine, 1, endLine, 1),
+        options: {
+          isWholeLine: false,
+          linesDecorationsClassName: "app-diff-active-hunk-gutter",
+        },
+      },
+    ];
+    if (!activeDecorationRef.current) {
+      activeDecorationRef.current = modifiedEditor.createDecorationsCollection(decorations);
+    } else {
+      activeDecorationRef.current.set(decorations);
+    }
+  }, []);
+
+  useEffect(() => {
+    syncActiveGutterDecoration(activeChangeIndex);
+  }, [activeChangeIndex, changeCount, syncActiveGutterDecoration]);
 
   const revealChange = useCallback((index: number) => {
     const editor = diffEditorRef.current;
@@ -94,53 +221,126 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
 
   const handleNavigateChange = useCallback(
     (direction: DiffNavigationDirection) => {
-      const nextIndex = getAdjacentDiffIndex(
-        activeChangeIndex,
-        changeCount,
-        direction,
-      );
+      const nextIndex = getAdjacentDiffIndex(activeChangeIndex, changeCount, direction);
       if (nextIndex >= 0) revealChange(nextIndex);
     },
     [activeChangeIndex, changeCount, revealChange],
   );
 
+  const handleOpenSourceFile = useCallback(() => {
+    if (!currentProject || !document || !canOpenSourceFile) return;
+    const absolutePath = resolveProjectFilePath(currentProject.path, document.path);
+    const activeChange = lineChangesRef.current[activeChangeIndex];
+    const targetLine = activeChange ? getModifiedDiffTargetLine(activeChange) : 1;
+    openFileTab(absolutePath, { preview: false });
+    requestFileNavigation({
+      path: absolutePath,
+      lineNumber: targetLine,
+      startColumn: 1,
+      endColumn: 1,
+      requestId: `diff-open-${Date.now()}`,
+    });
+  }, [activeChangeIndex, canOpenSourceFile, currentProject, document, openFileTab]);
+
+  const handleKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (changeCount <= 0) return;
+      if (event.key === "F7" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        handleNavigateChange(event.shiftKey ? "previous" : "next");
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          handleNavigateChange("next");
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          handleNavigateChange("previous");
+        }
+      }
+    },
+    [changeCount, handleNavigateChange],
+  );
+
+  const disposeEditorSubscriptions = useCallback(() => {
+    for (const subscription of editorSubscriptionsRef.current) {
+      subscription.dispose();
+    }
+    editorSubscriptionsRef.current = [];
+    activeDecorationRef.current?.clear();
+    activeDecorationRef.current = null;
+  }, []);
+
   const handleDiffEditorMount = useCallback(
     (editor: monaco.editor.IStandaloneDiffEditor) => {
       registerRichCodeTokens();
-      diffUpdateSubscriptionRef.current?.dispose();
+      disposeEditorSubscriptions();
       diffEditorRef.current = editor;
-      disableMonacoCommandPalette(editor.getOriginalEditor(), monaco);
-      disableMonacoCommandPalette(editor.getModifiedEditor(), monaco);
+      const originalEditor = editor.getOriginalEditor();
+      const modifiedEditor = editor.getModifiedEditor();
+      disableMonacoCommandPalette(originalEditor, monaco);
+      disableMonacoCommandPalette(modifiedEditor, monaco);
 
       const syncChanges = () => {
         const changes = editor.getLineChanges();
-        if (!changes) return; // Wait for the new instance to finish computing its diff.
+        if (!changes) return;
+        lineChangesRef.current = changes;
         const nextChangeCount = changes.length;
         setChangeCount(nextChangeCount);
-        if (changes.length > 0 && revealedDocumentRef.current !== documentRef.current) {
+        setDiffStats(countDiffLineStats(changes));
+
+        const currentDoc = documentRef.current;
+        const docKey = currentDoc
+          ? `${currentDoc.tabId}:${currentDoc.staged ? "staged" : "unstaged"}:${currentDoc.revision ?? ""}`
+          : null;
+
+        if (changes.length > 0 && docKey && revealedDocumentKeyRef.current !== docKey) {
           setActiveChangeIndex(0);
-          const firstChange = changes[0];
-          editor.getModifiedEditor().revealLineInCenter(
-            getModifiedDiffTargetLine(firstChange),
+          modifiedEditor.revealLineInCenter(
+            getModifiedDiffTargetLine(changes[0]),
             monaco.editor.ScrollType.Immediate,
           );
-          revealedDocumentRef.current = documentRef.current;
+          revealedDocumentKeyRef.current = docKey;
+          syncActiveGutterDecoration(0);
         } else {
-          setActiveChangeIndex((index) => Math.min(index, Math.max(0, nextChangeCount - 1)));
+          setActiveChangeIndex((index) => {
+            const clamped = Math.min(index, Math.max(0, nextChangeCount - 1));
+            syncActiveGutterDecoration(clamped);
+            return clamped;
+          });
         }
       };
 
-      diffUpdateSubscriptionRef.current = editor.onDidUpdateDiff(syncChanges);
+      const bindCursorSelection = (
+        targetEditor: monaco.editor.IStandaloneCodeEditor,
+        side: "original" | "modified",
+      ) =>
+        targetEditor.onDidChangeCursorPosition((event) => {
+          const matchedIndex = findDiffChangeIndexForLine(
+            lineChangesRef.current,
+            event.position.lineNumber,
+            side,
+          );
+          if (matchedIndex >= 0) {
+            setActiveChangeIndex(matchedIndex);
+          }
+        });
+
+      editorSubscriptionsRef.current = [
+        editor.onDidUpdateDiff(syncChanges),
+        bindCursorSelection(originalEditor, "original"),
+        bindCursorSelection(modifiedEditor, "modified"),
+      ];
       syncChanges();
     },
-    [],
+    [disposeEditorSubscriptions, syncActiveGutterDecoration],
   );
 
   const handleDiffEditorUnmount = useCallback(() => {
-    diffUpdateSubscriptionRef.current?.dispose();
-    diffUpdateSubscriptionRef.current = null;
+    disposeEditorSubscriptions();
     diffEditorRef.current = null;
-  }, []);
+  }, [disposeEditorSubscriptions]);
 
   if (!document) {
     return <Empty className="mt-16" description={t("sidebar.gitClickToViewDiff")} />;
@@ -163,15 +363,19 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
     ];
 
     return (
-      <div className="flex h-full min-h-0 flex-col">
-        <div
-          className="flex min-h-[36px] items-center justify-between gap-3 border-b border-[var(--cs-border-sidebar)] px-3 py-2 text-[11px]"
-        >
-          <span className="min-w-0 truncate text-[var(--cs-text-primary)]">
-            {document.name}
-          </span>
-          <span className="max-w-[38vw] truncate text-[var(--cs-text-tertiary)]">
-            {document.path}
+      <div className="app-diff-surface">
+        <div className="app-diff-toolbar">
+          <div className="app-diff-toolbar-meta">
+            {fileVisual && <span className="app-diff-file-icon">{fileVisual.icon}</span>}
+            <span className="app-diff-file-title">{document.name}</span>
+            {displayPath.directory && (
+              <span className="app-diff-file-dir">{displayPath.directory}</span>
+            )}
+          </div>
+          <span className="app-diff-ref-badge">
+            {document.originalLabel}
+            {" -> "}
+            {document.modifiedLabel}
           </span>
         </div>
         <div className="app-thin-scrollbar grid min-h-0 flex-1 grid-cols-1 gap-px overflow-auto bg-[var(--cs-border-sidebar)] md:grid-cols-2">
@@ -180,7 +384,7 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
               key={version.label}
               className="flex min-h-[240px] min-w-0 flex-col bg-[var(--cs-bg-card-solid)]"
             >
-              <div className="shrink-0 border-b border-[var(--cs-border-sidebar)] px-3 py-2 text-[11px] font-medium text-[var(--cs-text-secondary)]">
+              <div className="shrink-0 border-b border-[var(--cs-border-sidebar)] px-3 py-2 text-[12px] font-medium text-[var(--cs-text-secondary)]">
                 {version.label}
               </div>
               <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
@@ -207,7 +411,7 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
 
   if (document.isBinary) {
     return (
-      <div className="flex h-full min-h-0 flex-col p-4">
+      <div className="app-diff-surface p-4">
         <Alert
           type="info"
           showIcon
@@ -233,91 +437,182 @@ function GitDiffTabView({ tabId, isActive = true }: GitDiffTabViewProps) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div
-        className="flex items-center justify-between px-3 py-2 text-[11px]"
-        style={{ borderBottom: "1px solid var(--cs-border-sidebar)" }}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <span className="truncate" style={{ color: "var(--cs-text-primary)" }}>
-            {document.name}
+    <div className="app-diff-surface" onKeyDown={handleKeyDown}>
+      <div className="app-diff-toolbar">
+        <div className="app-diff-toolbar-meta">
+          {fileVisual && <span className="app-diff-file-icon">{fileVisual.icon}</span>}
+          <span className="app-diff-file-title" title={document.path}>
+            {displayPath.fileName || document.name}
           </span>
-          <span style={{ color: "var(--cs-text-tertiary)" }}>
+          {displayPath.directory && (
+            <span className="app-diff-file-dir" title={document.path}>
+              {displayPath.directory}
+            </span>
+          )}
+          <span className="app-diff-ref-badge">
             {document.originalLabel}
             {" -> "}
             {document.modifiedLabel}
           </span>
-        </div>
-        <div className="flex min-w-0 items-center gap-1">
           {changeCount > 0 && (
-            <div className="flex shrink-0 items-center gap-0.5">
-              <Button
-                type="text"
-                size="small"
-                icon={<UpOutlined />}
-                disabled={activeChangeIndex <= 0}
-                aria-label={t("sidebar.gitPreviousChange")}
-                title={t("sidebar.gitPreviousChange")}
-                onClick={() => handleNavigateChange("previous")}
-              />
-              <span
-                className="min-w-[42px] text-center tabular-nums"
-                style={{ color: "var(--cs-text-tertiary)" }}
-              >
-                {activeChangeIndex + 1} / {changeCount}
-              </span>
-              <Button
-                type="text"
-                size="small"
-                icon={<DownOutlined />}
-                disabled={activeChangeIndex >= changeCount - 1}
-                aria-label={t("sidebar.gitNextChange")}
-                title={t("sidebar.gitNextChange")}
-                onClick={() => handleNavigateChange("next")}
-              />
-            </div>
+            <span className="app-diff-stats">
+              <span className="app-diff-stat-add">+{diffStats.addedLines}</span>
+              <span className="app-diff-stat-del">-{diffStats.removedLines}</span>
+            </span>
           )}
-          <span className="max-w-[38vw] truncate" style={{ color: "var(--cs-text-tertiary)" }}>
-            {document.path}
-          </span>
+        </div>
+
+        <div className="app-diff-toolbar-controls">
+          {changeCount > 0 && (
+            <>
+              <div className="app-diff-control-group">
+                <Tooltip title={`${t("sidebar.gitPreviousChange")} (Shift+F7)`}>
+                  <Button
+                    type="text"
+                    size="small"
+                    className="app-diff-icon-btn"
+                    icon={<UpOutlined />}
+                    disabled={activeChangeIndex <= 0}
+                    aria-label={t("sidebar.gitPreviousChange")}
+                    onClick={() => handleNavigateChange("previous")}
+                  />
+                </Tooltip>
+                <span className="app-diff-counter">
+                  {activeChangeIndex + 1} / {changeCount}
+                </span>
+                <Tooltip title={`${t("sidebar.gitNextChange")} (F7)`}>
+                  <Button
+                    type="text"
+                    size="small"
+                    className="app-diff-icon-btn"
+                    icon={<DownOutlined />}
+                    disabled={activeChangeIndex >= changeCount - 1}
+                    aria-label={t("sidebar.gitNextChange")}
+                    onClick={() => handleNavigateChange("next")}
+                  />
+                </Tooltip>
+              </div>
+              <span className="app-diff-divider" aria-hidden="true" />
+            </>
+          )}
+
+          <div className="app-diff-control-group">
+            <Tooltip
+              title={
+                hideUnchangedRegions
+                  ? t("sidebar.gitDiffExpandUnchanged")
+                  : t("sidebar.gitDiffFoldUnchanged")
+              }
+            >
+              <Button
+                type="text"
+                size="small"
+                className="app-diff-icon-btn"
+                data-active={hideUnchangedRegions ? "true" : "false"}
+                aria-pressed={hideUnchangedRegions}
+                aria-label={
+                  hideUnchangedRegions
+                    ? t("sidebar.gitDiffExpandUnchanged")
+                    : t("sidebar.gitDiffFoldUnchanged")
+                }
+                icon={hideUnchangedRegions ? <ExpandOutlined /> : <CompressOutlined />}
+                onClick={toggleHideUnchangedRegions}
+              />
+            </Tooltip>
+
+            <Tooltip
+              title={
+                effectiveSideBySide
+                  ? t("sidebar.gitDiffInline")
+                  : t("sidebar.gitDiffSideBySide")
+              }
+            >
+              <Button
+                type="text"
+                size="small"
+                className="app-diff-icon-btn"
+                data-active={effectiveSideBySide ? "true" : "false"}
+                aria-pressed={effectiveSideBySide}
+                disabled={!canUseSideBySide}
+                aria-label={
+                  effectiveSideBySide
+                    ? t("sidebar.gitDiffInline")
+                    : t("sidebar.gitDiffSideBySide")
+                }
+                icon={effectiveSideBySide ? <SplitCellsOutlined /> : <MenuOutlined />}
+                onClick={toggleViewMode}
+              />
+            </Tooltip>
+
+            <Tooltip title={t("sidebar.gitDiffWordWrap")}>
+              <Button
+                type="text"
+                size="small"
+                className="app-diff-icon-btn"
+                data-active={wordWrap ? "true" : "false"}
+                aria-pressed={wordWrap}
+                aria-label={t("sidebar.gitDiffWordWrap")}
+                icon={<EnterOutlined />}
+                onClick={toggleWordWrap}
+              />
+            </Tooltip>
+
+            <Tooltip title={t("sidebar.gitDiffIgnoreWhitespace")}>
+              <Button
+                type="text"
+                size="small"
+                className="app-diff-icon-btn"
+                data-active={ignoreTrimWhitespace ? "true" : "false"}
+                aria-pressed={ignoreTrimWhitespace}
+                aria-label={t("sidebar.gitDiffIgnoreWhitespace")}
+                icon={<ColumnWidthOutlined />}
+                onClick={toggleIgnoreTrimWhitespace}
+              />
+            </Tooltip>
+          </div>
+
+          {canOpenSourceFile && (
+            <>
+              <span className="app-diff-divider" aria-hidden="true" />
+              <Tooltip title={t("sidebar.gitDiffOpenFile")}>
+                <Button
+                  type="text"
+                  size="small"
+                  className="app-diff-icon-btn"
+                  aria-label={t("sidebar.gitDiffOpenFile")}
+                  icon={<FileTextOutlined />}
+                  onClick={handleOpenSourceFile}
+                />
+              </Tooltip>
+            </>
+          )}
         </div>
       </div>
 
-      <MonacoContextMenu
-        className="flex-1 min-h-0 bg-[var(--cs-bg-card-solid)]"
-        getEditors={() => {
-          const editor = diffEditorRef.current;
-          return editor
-            ? [editor.getOriginalEditor(), editor.getModifiedEditor()]
-            : [];
-        }}
-      >
-        <MonacoDiffEditor
-          isActive={isActive}
-          height="100%"
-          width="100%"
-          language={language}
-          theme={theme}
-          original={document.originalContent}
-          modified={document.modifiedContent}
-          onMount={handleDiffEditorMount}
-          onUnmount={handleDiffEditorUnmount}
-          options={{
-            readOnly: true,
-            originalEditable: false,
-            contextmenu: false,
-            renderSideBySide: shouldRenderGitDiffSideBySide(document.changeKind),
-            automaticLayout: true,
-            minimap: { enabled: false },
-            scrollBeyondLastLine: false,
-            smoothScrolling: true,
-            renderWhitespace: "selection",
-            lineNumbers: "on",
-            wordWrap: "off",
-            ...typography,
+      <div className="app-diff-editor-shell">
+        <MonacoContextMenu
+          className="h-full min-h-0 bg-[var(--cs-bg-card-solid)]"
+          getEditors={() => {
+            const editor = diffEditorRef.current;
+            return editor
+              ? [editor.getOriginalEditor(), editor.getModifiedEditor()]
+              : [];
           }}
-        />
-      </MonacoContextMenu>
+        >
+          <MonacoDiffEditor
+            isActive={isActive}
+            height="100%"
+            width="100%"
+            language={language}
+            theme={theme}
+            original={document.originalContent}
+            modified={document.modifiedContent}
+            onMount={handleDiffEditorMount}
+            onUnmount={handleDiffEditorUnmount}
+            options={diffEditorOptions}
+          />
+        </MonacoContextMenu>
+      </div>
     </div>
   );
 }

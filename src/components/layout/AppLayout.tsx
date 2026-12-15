@@ -102,7 +102,6 @@ import { isSessionVisibleInAuxiliaryDock } from "@/store/auxiliaryDock";
 import { ApplicationUpdateController } from "@/components/updater/ApplicationUpdateController";
 import { SCHEDULED_TASKS_TAB_ID } from "@/lib/scheduledTasks";
 import { startScheduledTaskSync } from "@/store/slices/scheduledTasks";
-import { useRemoteWorkspaceStore } from "@/store/slices/remoteWorkspace";
 
 const { Content } = Layout;
 const SETTINGS_ID = "__settings__";
@@ -117,8 +116,6 @@ const GitDiffTabView = lazy(() => import("@/components/GitDiffTabView"));
 const GitFileHistoryTabView = lazy(() => import("@/components/GitFileHistoryTabView"));
 const GitFileVersionTabView = lazy(() => import("@/components/GitFileVersionTabView"));
 const Terminal = lazy(() => import("@/components/Terminal"));
-const RemoteWorkbenchMain = lazy(() => import("@/components/remote/RemoteWorkbenchMain").then((module) => ({ default: module.RemoteWorkbenchMain })));
-const RemoteWorkspaceModals = lazy(() => import("@/components/remote/RemoteWorkspaceModals").then((module) => ({ default: module.RemoteWorkspaceModals })));
 
 function WorkspaceContentFallback() {
   return (
@@ -596,13 +593,6 @@ function AppLayout() {
     .join("\u0000");
   const workspaceLayoutKey = JSON.stringify(workspaceLayout.root);
   const settingsVisible = useAppStore(isWorkspaceSettingsVisible);
-  const remoteWorkspaceVisible = useRemoteWorkspaceStore((state) => state.visible);
-  const remoteActive = remoteWorkspaceVisible && !settingsVisible;
-  const [remoteMounted, setRemoteMounted] = useState(remoteWorkspaceVisible);
-  const showRemoteWorkbench = remoteMounted || remoteWorkspaceVisible;
-  useEffect(() => {
-    if (remoteWorkspaceVisible) setRemoteMounted(true);
-  }, [remoteWorkspaceVisible]);
   const restoreAttemptedLastProjectPathRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1132,40 +1122,22 @@ function AppLayout() {
 
   useKeyboardShortcuts({
     onNewSession: () => {
-      if (remoteActive) {
-        const remote = useRemoteWorkspaceStore.getState();
-        const hasConnected = remote.hosts.some((item) => remote.connections[item.id]?.state === "connected");
-        if (hasConnected) {
-          remote.setNewSessionModalOpen(true);
-        } else if (remote.selectedHostId) {
-          remote.openHostOverview(remote.selectedHostId);
-        } else {
-          remote.setError("editor", null);
-          remote.setHostEditor(null);
-        }
-        return;
-      }
       handleNewSession();
     },
     onToggleSidebar: handleToggleSidebar,
     onRequestCloseRunnerTab: () => {
-      if (remoteActive || !currentProject) return;
+      if (settingsVisible || !currentProject) return;
       const runner = useBottomRunnerStore.getState();
       const tab = runner.tabsByProject[currentProject.path]?.find((item) => item.id === runner.activeTabIdByProject[currentProject.path]);
       if (tab) void closeRunnerTab(tab).catch(console.error);
     },
     onToggleBottomRunner: () => {
-      if (!remoteActive && windowMode === "project" && currentProject) useBottomRunnerStore.getState().toggleOpen();
+      if (!settingsVisible && windowMode === "project" && currentProject) {
+        useBottomRunnerStore.getState().toggleOpen();
+      }
     },
     onGlobalTextSearch: handleOpenGlobalTextSearch,
     onRequestCloseTab: (tabId) => {
-      if (remoteActive) {
-        const remote = useRemoteWorkspaceStore.getState();
-        if (remote.activeTab) {
-          remote.closeRemoteTab(remote.activeTab.hostId, remote.activeTab.sessionId);
-        }
-        return;
-      }
       void handleRequestCloseTab(tabId);
     },
     onSelectAllExplorer: handleSelectAllExplorer,
@@ -1882,80 +1854,77 @@ function AppLayout() {
   }, [sidebarCollapsed, visibleTerminalSessionKey, workspaceLayoutKey]);
 
   const hasTabs = Object.values(panesById).some((pane) => pane.tabIds.length > 0);
+  const bottomRunnerOpen = useBottomRunnerStore((state) => state.open);
+  const bottomRunnerMounted = windowMode === "project" && Boolean(currentProject);
+  const bottomRunnerHidden = settingsVisible;
+  const bottomRunnerVisible = bottomRunnerMounted && bottomRunnerOpen && !bottomRunnerHidden;
 
   return (
     <Layout className="app-shell h-screen flex flex-col">
       <ApplicationUpdateController />
       <TitleBar />
       {/* Ant Layout 默认按内容计算 flex-basis，工作区只应占用窗口的剩余高度。 */}
-      <Layout className="relative min-h-0" style={{ flex: "1 1 0px" }}>
+      <Layout className="relative min-h-0" hasSider style={{ flex: "1 1 0px" }}>
         <PrimarySidebarRail />
-        <Sidebar
-          collapsed={sidebarCollapsed}
-          section={activeSidebarSection}
-        />
-        <Content className="app-main-content flex flex-col" data-pet-surface="workspace" data-sidebar-attached={!sidebarCollapsed ? "true" : undefined}>
-          <WorkspaceSettingsView>
-          <div
-            className="flex min-h-0 flex-1 flex-col"
-            data-local-workbench
-            style={{ display: remoteWorkspaceVisible ? "none" : undefined }}
-          >
-          <div className="app-main-stage flex min-h-0 flex-1 flex-row">
-            <div className="app-main-stage-body relative min-h-0 min-w-0 flex-1">
-              <div className="h-full min-h-0">
-                {windowMode === "project" && hasTabs ? (
-                  <WorkspaceLayoutNode node={workspaceLayout.root} />
-                ) : windowMode === "project" && activeSession && activeSession.active ? (
-                  <Suspense fallback={<WorkspaceContentFallback />}>
-                    <Terminal
-                      sessionId={activeSession.id}
-                      onExit={() => handleExit(activeSession.id)}
-                    />
-                  </Suspense>
-                ) : windowMode === "project" && currentProject ? (
-                  <HomePage />
-                ) : (
-                  <HomePage />
-                )}
-              </div>
-            </div>
-            {windowMode === "project" && currentProject ? (
-              <AuxiliaryDock
-                onRequestTerminal={() => {
-                  void handleCreateTerminal(defaultTerminalShell, "auxiliary");
-                }}
-                onRequestTask={() => {
-                  setNewSessionTarget("auxiliary");
-                  setNewSessionOpen(true);
-                }}
-              />
-            ) : null}
-            <VoiceTrigger
-              visible={voiceTriggerVisible && !settingsVisible && !remoteWorkspaceVisible}
-              onClick={handleVoiceTrigger}
-              onHide={handleHideVoiceTrigger}
-              shortcutLabel={voiceShortcut}
-              phase={voicePhase}
+        <div
+          className="app-workspace-column flex min-h-0 min-w-0 flex-1 flex-col"
+          data-bottom-runner-open={bottomRunnerVisible ? "true" : "false"}
+        >
+          <div className="flex min-h-0 min-w-0 flex-1 flex-row">
+            <Sidebar
+              collapsed={sidebarCollapsed}
+              section={activeSidebarSection}
             />
+            <Content className="app-main-content flex min-h-0 flex-1 flex-col" data-pet-surface="workspace" data-sidebar-attached={!sidebarCollapsed ? "true" : undefined}>
+              <WorkspaceSettingsView>
+              <div
+                className="flex min-h-0 flex-1 flex-col"
+                data-local-workbench
+              >
+              <div className="app-main-stage flex min-h-0 flex-1 flex-row">
+                <div className="app-main-stage-body relative min-h-0 min-w-0 flex-1">
+                  <div className="h-full min-h-0">
+                    {windowMode === "project" && hasTabs ? (
+                      <WorkspaceLayoutNode node={workspaceLayout.root} />
+                    ) : windowMode === "project" && activeSession && activeSession.active ? (
+                      <Suspense fallback={<WorkspaceContentFallback />}>
+                        <Terminal
+                          sessionId={activeSession.id}
+                          onExit={() => handleExit(activeSession.id)}
+                        />
+                      </Suspense>
+                    ) : windowMode === "project" && currentProject ? (
+                      <HomePage />
+                    ) : (
+                      <HomePage />
+                    )}
+                  </div>
+                </div>
+                {windowMode === "project" && currentProject ? (
+                  <AuxiliaryDock
+                    onRequestTerminal={() => {
+                      void handleCreateTerminal(defaultTerminalShell, "auxiliary");
+                    }}
+                    onRequestTask={() => {
+                      setNewSessionTarget("auxiliary");
+                      setNewSessionOpen(true);
+                    }}
+                  />
+                ) : null}
+                <VoiceTrigger
+                  visible={voiceTriggerVisible && !settingsVisible}
+                  onClick={handleVoiceTrigger}
+                  onHide={handleHideVoiceTrigger}
+                  shortcutLabel={voiceShortcut}
+                  phase={voicePhase}
+                />
+              </div>
+              </div>
+              </WorkspaceSettingsView>
+            </Content>
           </div>
-          {windowMode === "project" && currentProject ? <BottomRunnerPanel /> : null}
-          </div>
-          {showRemoteWorkbench ? (
-            <div
-              className="flex min-h-0 flex-1 flex-col"
-              data-remote-workbench
-              style={{ display: remoteWorkspaceVisible ? undefined : "none" }}
-            >
-              <ErrorBoundary scope="workspace:remote" onClose={() => useRemoteWorkspaceStore.getState().setVisible(false)}>
-                <Suspense fallback={<WorkspaceContentFallback />}>
-                  <RemoteWorkbenchMain visible={remoteActive} />
-                </Suspense>
-              </ErrorBoundary>
-            </div>
-          ) : null}
-          </WorkspaceSettingsView>
-        </Content>
+          {bottomRunnerMounted ? <BottomRunnerPanel hidden={bottomRunnerHidden} /> : null}
+        </div>
       </Layout>
       <PixelPetTrack />
       <StatusBar />
@@ -1978,7 +1947,6 @@ function AppLayout() {
           )
         }
       />
-      <Suspense fallback={null}><RemoteWorkspaceModals /></Suspense>
       <GlobalTextSearchDialog
         open={globalTextSearchState.open}
         initialScopePath={globalTextSearchState.scopePath}

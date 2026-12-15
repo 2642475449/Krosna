@@ -15,7 +15,7 @@ import {
   ReloadOutlined,
   CloseOutlined,
 } from "@ant-design/icons";
-import { Terminal as XTerm } from "@xterm/xterm";
+import { Terminal as XTerm, type IBufferRange } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -705,10 +705,15 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
     return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
   }, []);
 
-  const activateTerminalFileLink = useCallback((path: ParsedPath, openDirectly: boolean, event?: MouseEvent) => {
+  const activateTerminalFileLink = useCallback((
+    path: ParsedPath,
+    openDirectly: boolean,
+    event?: MouseEvent,
+    anchorOverride?: TerminalLinkAnchor,
+  ) => {
     // xterm 会把同一链接范围内的拖选也当成 activate，必须优先保留文字选择。
     if (terminalRef.current?.hasSelection()) return;
-    const anchor = resolveLinkAnchor(event);
+    const anchor = anchorOverride ?? resolveLinkAnchor(event);
     const link: PendingTerminalLink = {
       kind: "file",
       path,
@@ -977,6 +982,27 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
     let restoringTerminalOutput = Boolean(initialRunnerSnapshot) || restoringShellHistory;
     let unregisterRunnerOutput = () => {};
     let unregisterTerminalRecovery = () => {};
+    let filePathProviderRef: FilePathLinkProvider | null = null;
+    let oscActivationSequence = 0;
+    const resolveOscFilePath = async (
+      candidate: ParsedPath,
+      range?: IBufferRange,
+    ): Promise<ParsedPath> => {
+      if (!range || !filePathProviderRef) return candidate;
+      try {
+        const resolution = await resolveLinkedFileRef.current({
+          projectPath: currentSessionPathRef.current,
+          workingDirectory: currentTerminalDirectoryRef.current,
+        }, candidate.filePath);
+        if (resolution.targets.length > 0 || resolution.truncated) {
+          return candidate;
+        }
+      } catch {
+        // OSC 8 目标失效时回退到可见终端文本，处理 ConPTY 截断超长中文路径的场景。
+      }
+      return (await filePathProviderRef.resolveLinkAtRange(range)) ?? candidate;
+    };
+
     const webLinkHandler = createTerminalWebLinkHandler(
       (uri) => {
         const anchor = resolveLinkAnchor();
@@ -985,8 +1011,31 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
       showExternalImagePreview,
       scheduleImagePreviewDismissal,
       {
-        activate: (path, event) => activateTerminalFileLink({ filePath: path }, Boolean(event.ctrlKey || event.metaKey), event),
+        activate: (path, event, location, range) => {
+          if (terminalRef.current?.hasSelection()) return;
+          const openDirectly = Boolean(event.ctrlKey || event.metaKey);
+          const candidate: ParsedPath = { filePath: path, ...location };
+          if (!range || !filePathProviderRef) {
+            return activateTerminalFileLink(candidate, openDirectly, event);
+          }
+          const anchor = resolveLinkAnchor(event);
+          const sequence = ++oscActivationSequence;
+          void resolveOscFilePath(candidate, range).then((resolved) => {
+            if (lifetime.signal.aborted || sequence !== oscActivationSequence || terminalRef.current?.hasSelection()) return;
+            activateTerminalFileLink(resolved, openDirectly, event, anchor);
+          });
+        },
         hover: (path, event) => showLocalImagePreview({ filePath: path }, event),
+        fallbackActivate: (_uri, event, range) => {
+          if (!range || !filePathProviderRef || terminalRef.current?.hasSelection()) return;
+          const openDirectly = Boolean(event.ctrlKey || event.metaKey);
+          const anchor = resolveLinkAnchor(event);
+          const sequence = ++oscActivationSequence;
+          void filePathProviderRef.resolveLinkAtRange(range).then((resolved) => {
+            if (!resolved || lifetime.signal.aborted || sequence !== oscActivationSequence || terminalRef.current?.hasSelection()) return;
+            activateTerminalFileLink(resolved, openDirectly, event, anchor);
+          });
+        },
       },
     );
 
@@ -1034,6 +1083,7 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
       showLocalImagePreview,
       scheduleImagePreviewDismissal,
     );
+    filePathProviderRef = filePathProvider;
     const filePathDisposable = term.registerLinkProvider(filePathProvider);
     // FitAddon 读取 parentElement 尺寸，必须挂载到无内边距、无边框的宿主节点。
     term.open(terminalHost);

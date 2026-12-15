@@ -70,6 +70,11 @@ it.each(["light-glass", "light-warm", "dark-starry", "dark-mocha"])("uses %s col
   expect(definition.colors["editor.background"]).toMatch(/^#[\da-f]{6}$/i);
   expect(definition.colors["editorIndentGuide.background1"]).toMatch(/^#[\da-f]{6}CC$/i);
   expect(definition.colors["editor.selectionHighlightBackground"]).toMatch(/^#[\da-f]{6}18$/i);
+  expect(definition.colors["diffEditor.insertedLineBackground"]).toMatch(/^#[\da-f]{8}$/i);
+  expect(definition.colors["diffEditor.removedLineBackground"]).toMatch(/^#[\da-f]{8}$/i);
+  expect(definition.colors["diffEditor.unchangedRegionBackground"]).toMatch(/^#[\da-f]{6}$/i);
+  expect(definition.colors["diffEditor.unchangedRegionForeground"]).toMatch(/^#[\da-f]{6}$/i);
+  expect(definition.colors["diffEditor.unchangedRegionShadow"]).toBe("#00000000");
 });
 
 it("refreshes Monaco after the CSS theme changes within the same color category", () => {

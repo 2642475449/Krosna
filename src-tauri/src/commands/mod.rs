@@ -1,6 +1,4 @@
 pub mod agent_hooks;
-pub mod remote;
-pub mod remote_hosts;
 pub(crate) mod agent_runner;
 pub mod agent_usage;
 pub mod agent_versions;

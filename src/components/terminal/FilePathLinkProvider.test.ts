@@ -4,6 +4,7 @@ import {
   FilePathLinkProvider,
   MAX_TERMINAL_LINK_LINE_LENGTH,
   detectTerminalFilePaths,
+  extractGluedPathFallbacks,
   parseTerminalFilePath,
   resolveTerminalFilePath,
 } from "./FilePathLinkProvider";
@@ -760,5 +761,89 @@ describe("terminal file path links", () => {
       secondRowLinks[0].text,
     );
     expect(activated).toEqual([expectedPath]);
+  });
+
+  it("recovers ConPTY-spilled OSC 8 file paths glued directly before the displayed path", async () => {
+    const terminal = new Terminal({ cols: 140, rows: 10, allowProposedApi: true });
+    const realPath = "design/科学性审查与伦理审查/科审形式审查不予受理与冻结机制设计计划书.md";
+    const spilledLine = `  制设计计划书.md${realPath}`;
+    const activated: string[] = [];
+    try {
+      await writeRealTerminal(terminal, `${spilledLine}\r\n`);
+      const provider = new FilePathLinkProvider(
+        terminal,
+        (candidate) => activated.push(candidate.filePath),
+        async (candidate) => candidate.filePath === realPath,
+      );
+      const links = await new Promise<ProvidedLinks>((resolve) => provider.provideLinks(1, resolve));
+      expect(links).toHaveLength(1);
+      expect(links?.[0]?.text).toBe(`制设计计划书.md${realPath}`);
+      expect(links?.[0]?.range.start).toEqual({ x: 3, y: 1 });
+      links?.[0]?.activate({ button: 0, ctrlKey: false } as MouseEvent, links[0].text);
+      expect(activated).toEqual([realPath]);
+
+      const recovered = await provider.resolveLinkAtRange({ start: { x: 3, y: 1 }, end: { x: 30, y: 1 } });
+      expect(recovered).toEqual({ filePath: realPath, line: undefined, column: undefined });
+      expect(await provider.resolveLinkAtRange({ start: { x: 1, y: 1 }, end: { x: 2, y: 1 } })).toBeNull();
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it("extracts deep or percent-encoded spilled tails and prose-glued paths without stripping missing directories", () => {
+    const realPath = "design/科学性审查与伦理审查/科审形式审查不予受理与冻结机制设计计划书.md";
+    const deepSpill = `审查/科审形式审查不予受理与冻结机制设计计划书.md${realPath}`;
+    expect(extractGluedPathFallbacks({ filePath: deepSpill, text: deepSpill, startIndex: 0 })).toContainEqual({
+      filePath: realPath,
+      text: deepSpill,
+      startIndex: 0,
+    });
+
+    for (const partialPercentSpill of [
+      `B6%E8%AE%A1%E5%88%92%E4%B9%A6.md${realPath}`,
+      `%88%B6%E8%AE%A1%E5%88%92%E4%B9%A6.md${realPath}`,
+    ]) {
+      expect(extractGluedPathFallbacks({ filePath: partialPercentSpill, text: partialPercentSpill, startIndex: 0 })).toContainEqual({
+        filePath: realPath,
+        text: partialPercentSpill,
+        startIndex: 0,
+      });
+    }
+
+    const proseGlued = "请查看src/components/Terminal.tsx:12";
+    expect(extractGluedPathFallbacks({
+      filePath: "请查看src/components/Terminal.tsx",
+      text: proseGlued,
+      startIndex: 0,
+      line: 12,
+    })).toContainEqual({
+      filePath: "src/components/Terminal.tsx",
+      text: "src/components/Terminal.tsx:12",
+      startIndex: 3,
+      line: 12,
+    });
+
+    const driveGlued = "计划书.mdE:/project/design/计划书.md";
+    expect(extractGluedPathFallbacks({ filePath: driveGlued, text: driveGlued, startIndex: 0 })).toContainEqual({
+      filePath: "E:/project/design/计划书.md",
+      text: "E:/project/design/计划书.md",
+      startIndex: 6,
+    });
+
+    expect(extractGluedPathFallbacks({
+      filePath: "missing/report.pdf",
+      text: "missing/report.pdf",
+      startIndex: 0,
+    })).toEqual([]);
+  });
+
+  it("extracts #L line ranges from plain and Markdown file URLs", () => {
+    const uri = "file:///E:/project/src/Terminal.tsx#L10-L20";
+    expect(detectTerminalFilePaths(`定位 ${uri}`)).toEqual([
+      { filePath: "E:/project/src/Terminal.tsx", line: 10, text: uri, startIndex: 3 },
+    ]);
+    expect(detectTerminalFilePaths(`[Terminal.tsx](${uri})`)).toEqual([
+      { filePath: "E:/project/src/Terminal.tsx", line: 10, text: `[Terminal.tsx](${uri})`, startIndex: 0 },
+    ]);
   });
 });

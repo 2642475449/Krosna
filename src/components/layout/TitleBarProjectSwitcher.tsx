@@ -25,9 +25,7 @@ import { ProjectIcon } from "./ProjectIcon";
 import { ProjectIconEditor } from "./ProjectIconEditor";
 import { useProjectIconsStore } from "@/store/slices/projectIcons";
 import { onProjectIconPreferenceUpdated } from "@/lib/api";
-
-const CURRENT_PROJECT_BACKGROUND =
-  "color-mix(in srgb, var(--cs-primary) 8%, transparent)";
+import "./TitleBarProjectSwitcher.css";
 
 function TitleBarProjectSwitcher() {
   const { t } = useTranslation();
@@ -270,159 +268,112 @@ function TitleBarProjectSwitcher() {
     return (
       <div
         key={project.path}
-        className="group flex h-11 w-full shrink-0 items-center gap-2.5 rounded-[7px] px-2.5 text-left transition-colors"
-        style={{
-          color: "var(--cs-text-primary)",
-          background: options.current ? CURRENT_PROJECT_BACKGROUND : "transparent",
-        }}
-        onMouseEnter={(event) => {
-          if (!options.current) event.currentTarget.style.background = "var(--cs-bg-hover)";
-        }}
-        onMouseLeave={(event) => {
-          event.currentTarget.style.background = options.current
-            ? CURRENT_PROJECT_BACKGROUND
-            : "transparent";
-        }}
+        className="app-project-switcher-row"
+        data-current={options.current ? "true" : "false"}
       >
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          className="app-project-switcher-row-main"
+          aria-current={options.current ? "true" : undefined}
           onClick={() => {
             if (!options.current) void handleOpenRecentProject(project.path);
           }}
         >
           <ProjectIcon path={project.path} name={project.name} refresh={open} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[12px] font-medium leading-4">{project.name}</div>
-            <div
-              className="truncate text-[10px] leading-[14px]"
-              style={{ color: "var(--cs-text-tertiary)" }}
-            >
+          <div className="app-project-switcher-row-body">
+            <div className="app-project-switcher-row-heading">
+              <span className="app-project-switcher-row-name" title={project.name}>
+                {project.name}
+              </span>
+              {options.current ? (
+                <CheckOutlined className="app-project-switcher-row-check" aria-hidden="true" />
+              ) : null}
+            </div>
+            <div className="app-project-switcher-row-path" title={project.path}>
               {project.path}
             </div>
           </div>
         </button>
-        <button
-          type="button"
-          className="app-project-icon-edit"
-          aria-label={t("projectIcons.edit", { name: project.name })}
-          title={t("projectIcons.edit", { name: project.name })}
-          onClick={() => {
-            setOpen(false);
-            void waitForOverlayToClose().then(() => useProjectIconsStore.getState().setEditor(project));
-          }}
-        >
-          <EditOutlined />
-        </button>
-        {options.current ? (
-          <CheckOutlined
-            className="mr-2 text-[12px]"
-            style={{ color: "var(--cs-accent-primary)" }}
-          />
-        ) : null}
-        {options.removable ? (
+        <div className="app-project-switcher-row-actions">
           <button
             type="button"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] opacity-0 pointer-events-none transition-[opacity,background-color,color] group-hover:pointer-events-auto group-hover:opacity-100 focus:pointer-events-auto focus:opacity-100"
-            aria-label={t("projectLauncher.removeRecentProject")}
-            title={t("projectLauncher.removeRecentProject")}
-            style={{ color: "var(--cs-text-tertiary)" }}
-            onMouseEnter={(event) => {
-              event.currentTarget.style.background = "var(--cs-bg-hover)";
-              event.currentTarget.style.color = "var(--cs-danger, #ef4444)";
-            }}
-            onMouseLeave={(event) => {
-              event.currentTarget.style.background = "transparent";
-              event.currentTarget.style.color = "var(--cs-text-tertiary)";
-            }}
+            className="app-project-switcher-action"
+            aria-label={t("projectIcons.edit", { name: project.name })}
+            title={t("projectIcons.edit", { name: project.name })}
             onClick={(event) => {
               event.stopPropagation();
-              handleRemoveRecentProject(project.path);
+              setOpen(false);
+              void waitForOverlayToClose().then(() => useProjectIconsStore.getState().setEditor(project));
             }}
           >
-            <DeleteOutlined className="text-[13px]" />
+            <EditOutlined />
           </button>
-        ) : null}
+          {options.removable ? (
+            <button
+              type="button"
+              className="app-project-switcher-action app-project-switcher-action--danger"
+              aria-label={t("projectLauncher.removeRecentProject")}
+              title={t("projectLauncher.removeRecentProject")}
+              onClick={(event) => {
+                event.stopPropagation();
+                handleRemoveRecentProject(project.path);
+              }}
+            >
+              <DeleteOutlined />
+            </button>
+          ) : null}
+        </div>
       </div>
     );
   }
 
   const content = (
-    <div
-      className="app-overlay-surface w-[360px] max-w-[calc(100vw-16px)] overflow-hidden"
-    >
-      <div className="p-1.5">
-        <div className="overflow-hidden rounded-[8px]">
-          {quickActions.map((action) => (
-            <button
-              key={action.key}
-              type="button"
-              className="flex h-8 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left transition-colors"
-              style={{
-                color: "var(--cs-text-primary)",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = "var(--cs-bg-hover)";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = "transparent";
-              }}
-              onClick={() => void handleQuickAction(action)}
-            >
-              <span className="text-[15px]" style={{ color: "var(--cs-text-secondary)" }}>
-                {action.icon}
-              </span>
-              <span className="flex-1 text-[13px] font-medium">{action.label}</span>
-              <RightOutlined
-                className="text-[9px]"
-                style={{ color: "var(--cs-text-tertiary)" }}
-              />
-            </button>
-          ))}
-        </div>
+    <div className="app-overlay-surface app-project-switcher-panel">
+      <div className="app-project-switcher-section app-project-switcher-section--top">
+        {quickActions.map((action) => (
+          <button
+            key={action.key}
+            type="button"
+            className="app-project-switcher-quick-action"
+            onClick={() => void handleQuickAction(action)}
+          >
+            <span className="app-project-switcher-quick-icon">{action.icon}</span>
+            <span className="flex-1 text-[13px] font-medium">{action.label}</span>
+            <RightOutlined className="app-project-switcher-quick-arrow" aria-hidden="true" />
+          </button>
+        ))}
       </div>
 
       {openProjects.length > 0 ? (
-        <div
-          className="px-1.5 pb-1.5 pt-1.5"
-          style={{ borderTop: "1px solid var(--cs-border-card, var(--cs-border-sidebar))" }}
-        >
-          <div
-            className="px-2.5 pb-1.5 pt-0.5 text-[11px] font-medium"
-            style={{ color: "var(--cs-text-secondary)" }}
-          >
-            {t("titleBar.projectSwitcherCurrentProject")}
+        <div className="app-project-switcher-section">
+          <div className="app-project-switcher-section-label">
+            <span>{t("titleBar.projectSwitcherCurrentProject")}</span>
+            <span className="app-project-switcher-section-count">{openProjects.length}</span>
           </div>
-          <div className="app-thin-scrollbar flex max-h-[min(220px,32vh)] flex-col overflow-y-auto">
-            {openProjects.map((project) => renderProjectRow(project, {
-              current: !!currentProject && projectPathKey(project.path) === projectPathKey(currentProject.path),
-            }))}
+          <div className="app-thin-scrollbar app-project-switcher-list app-project-switcher-list--open">
+            {openProjects.map((project) =>
+              renderProjectRow(project, {
+                current: !!currentProject && projectPathKey(project.path) === projectPathKey(currentProject.path),
+              }),
+            )}
           </div>
         </div>
       ) : null}
 
-      <div
-        className="px-1.5 pb-1.5 pt-1.5"
-        style={{
-          borderTop: "1px solid var(--cs-border-card, var(--cs-border-sidebar))",
-        }}
-      >
-        <div
-          className="px-2.5 pb-1.5 pt-0.5 text-[11px] font-medium"
-          style={{ color: "var(--cs-text-secondary)" }}
-        >
-          {t("common.recent")}
+      <div className="app-project-switcher-section">
+        <div className="app-project-switcher-section-label">
+          <span>{t("common.recent")}</span>
+          {otherRecentProjects.length > 0 ? (
+            <span className="app-project-switcher-section-count">{otherRecentProjects.length}</span>
+          ) : null}
         </div>
 
         {otherRecentProjects.length === 0 ? (
-          <div
-            className="px-2.5 py-3 text-[11px]"
-            style={{ color: "var(--cs-text-tertiary)" }}
-          >
+          <div className="app-project-switcher-empty">
             {t("projectLauncher.noRecentProjects")}
           </div>
         ) : (
-          <div className="app-thin-scrollbar flex max-h-[min(308px,48vh)] flex-col overflow-y-auto pr-0.5">
+          <div className="app-thin-scrollbar app-project-switcher-list app-project-switcher-list--recent">
             {otherRecentProjects.map((project) =>
               renderProjectRow(project, { removable: true }),
             )}
@@ -442,8 +393,7 @@ function TitleBarProjectSwitcher() {
         placement="bottomLeft"
         align={{ offset: [0, 6] }}
         arrow={false}
-
-        styles={{ container: { padding: 0, background: "transparent", boxShadow: "none", border: 0 } }}
+        classNames={{ root: "app-project-switcher-popover-overlay" }}
         getPopupContainer={() => document.body}
       >
         <button
@@ -451,24 +401,16 @@ function TitleBarProjectSwitcher() {
           aria-haspopup="menu"
           ref={projectSwitcherButton}
           aria-expanded={open}
+          data-open={open ? "true" : "false"}
           className="app-titlebar-project flex h-8 min-w-[124px] max-w-[196px] items-center gap-2 rounded-[6px] px-2 text-left transition-colors"
-          style={{
-            background: open ? "var(--cs-bg-hover)" : "transparent",
-          }}
         >
           {currentProject ? (
             <ProjectIcon path={currentProject.path} name={currentProject.name} compact refresh={open} />
           ) : null}
-          <span
-            className="min-w-0 flex-1 truncate text-[12px] font-medium"
-            style={{ color: "var(--cs-text-primary)" }}
-          >
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--cs-text-primary)]">
             {currentProject?.name ?? t("titleBar.projectSwitcherPlaceholder")}
           </span>
-          <DownOutlined
-            className="text-[10px]"
-            style={{ color: "var(--cs-text-tertiary)" }}
-          />
+          <DownOutlined className="text-[10px] text-[var(--cs-text-tertiary)]" aria-hidden="true" />
         </button>
       </Popover>
       <ProjectIconEditor onClosed={() => projectSwitcherButton.current?.focus()} />

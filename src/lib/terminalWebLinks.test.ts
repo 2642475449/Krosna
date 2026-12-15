@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTerminalWebLinkHandler, parseTerminalFileUrl, TERMINAL_WEB_URL_PATTERN } from "./terminalWebLinks";
+import {
+  createTerminalWebLinkHandler,
+  parseTerminalFileUrl,
+  parseTerminalFileUrlTarget,
+  TERMINAL_WEB_URL_PATTERN,
+} from "./terminalWebLinks";
 
 const leftClick = { button: 0 } as MouseEvent;
 
@@ -170,5 +175,62 @@ describe("terminal web links", () => {
     handler.activate(event, "file:///C:/audio/song.mp3");
     expect(webActivate).not.toHaveBeenCalled();
     expect(fileActivate).not.toHaveBeenCalled();
+  });
+
+  it("parses #L line and column fragments on file URLs while rejecting other fragments", () => {
+    expect(parseTerminalFileUrlTarget("file:///E:/project/src/Terminal.tsx#L123")).toEqual({
+      filePath: "E:/project/src/Terminal.tsx",
+      line: 123,
+    });
+    expect(parseTerminalFileUrlTarget("file:///E:/project/src/Terminal.tsx#L123-L145")).toEqual({
+      filePath: "E:/project/src/Terminal.tsx",
+      line: 123,
+    });
+    expect(parseTerminalFileUrlTarget("file:///E:/project/src/Terminal.tsx#L123C5-L145C9")).toEqual({
+      filePath: "E:/project/src/Terminal.tsx",
+      line: 123,
+      column: 5,
+    });
+    for (const invalid of [
+      "file:///E:/project/report.pdf#page=2",
+      "file:///E:/project/report.pdf#",
+      "file:///E:/project/report.pdf#L0",
+      "file:///E:/project/file/05_伦理审查\ufffd#L10",
+    ]) {
+      expect(parseTerminalFileUrlTarget(invalid)).toBeNull();
+    }
+
+    const fileActivate = vi.fn();
+    const handler = createTerminalWebLinkHandler(vi.fn(), vi.fn(), vi.fn(), { activate: fileActivate });
+    const range = { start: { x: 1, y: 3 }, end: { x: 20, y: 3 } };
+    handler.activate(leftClick, "file:///E:/project/src/Terminal.tsx#L42-L50", range);
+    expect(fileActivate).toHaveBeenCalledExactlyOnceWith(
+      "E:/project/src/Terminal.tsx",
+      leftClick,
+      { line: 42, column: undefined },
+      range,
+    );
+  });
+
+  it("routes corrupted file OSC 8 URIs and schemeless relative URIs to fallback without enabling other protocols", () => {
+    const fileActivate = vi.fn();
+    const fallbackActivate = vi.fn();
+    const handler = createTerminalWebLinkHandler(vi.fn(), vi.fn(), vi.fn(), {
+      activate: fileActivate,
+      fallbackActivate,
+    });
+    const range = { start: { x: 1, y: 2 }, end: { x: 40, y: 2 } };
+    handler.activate(leftClick, "file:///E:/project/file/05_伦理审查\ufffd", range);
+    handler.activate(leftClick, "design/科学性审查与伦理审查/计划书.md", range);
+    expect(fileActivate).not.toHaveBeenCalled();
+    expect(fallbackActivate).toHaveBeenCalledTimes(2);
+    expect(fallbackActivate).toHaveBeenNthCalledWith(1, "file:///E:/project/file/05_伦理审查\ufffd", leftClick, range);
+    expect(fallbackActivate).toHaveBeenNthCalledWith(2, "design/科学性审查与伦理审查/计划书.md", leftClick, range);
+
+    fallbackActivate.mockClear();
+    for (const blocked of ["javascript:alert(1)", "ftp://example.com/a", "vscode://file/C:/test.txt", "mailto:test@example.com"]) {
+      handler.activate(leftClick, blocked, range);
+    }
+    expect(fallbackActivate).not.toHaveBeenCalled();
   });
 });

@@ -18,13 +18,11 @@ mod powershell_integration;
 mod pty;
 mod qoder_config;
 mod qoder_usage;
-mod remote_ssh;
 pub mod runtime_cli;
 mod runtime_context;
 mod runtime_output;
 mod runtime_skill;
 mod scheduled_tasks;
-mod ssh_config;
 mod usage_cache;
 mod usage_process;
 mod usage_quota;
@@ -115,7 +113,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(pty_manager.clone())
-        .manage(remote_ssh::RemoteSshManager::new())
         .manage(ingest_config.clone())
         .manage(hook_status_runtime.clone())
         .manage(claude_rate_limits.clone())
@@ -179,10 +176,6 @@ pub fn run() {
                         &voice_shortcut_state,
                     );
                     manager.cleanup_all();
-                    window
-                        .app_handle()
-                        .state::<Arc<remote_ssh::RemoteSshManager>>()
-                        .disconnect_all();
                     window.app_handle().exit(0);
                 }
             }
@@ -257,14 +250,6 @@ pub fn run() {
             commands::workspace_recovery::save_workspace_recovery,
             commands::workspace_recovery::read_terminal_recovery,
             commands::workspace_recovery::save_terminal_recovery,
-            commands::remote_hosts::list_remote_hosts,
-            commands::remote_hosts::save_remote_host,
-            commands::remote_hosts::delete_remote_host,
-            commands::remote::connect_remote_host,
-            commands::remote::get_remote_connection,
-            commands::remote::remote_auth_input,
-            commands::remote::disconnect_remote_host,
-            commands::remote::remote_request,
             commands::background::get_background_settings,
             commands::background::set_background_settings,
             commands::background::complete_workspace_close,
@@ -454,6 +439,7 @@ pub fn run() {
             commands::git::git_diff_hunks,
             commands::git::git_stage_hunk,
             commands::git::git_unstage_hunk,
+            commands::git::git_discard_hunk,
             commands::git::git_commit,
             commands::git::git_discard_changes,
             commands::git::git_stage_files,

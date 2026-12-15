@@ -1,5 +1,5 @@
 import { BottomRunnerRailButton } from "@/components/bottomRunner/BottomRunnerStatus";
-import { CloudServerOutlined, SettingOutlined } from "@ant-design/icons";
+import { SettingOutlined } from "@ant-design/icons";
 import { message, Popover, Tooltip } from "antd";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { getQuickSettingsMenuFocusIndex, getQuickSettingsSubmenuOnPopoverChange, toggleQuickSettingsSubmenu, type QuickSettingsSubmenu } from "@/lib/quickSettingsMenu";
@@ -11,7 +11,6 @@ import { getAppShortcut } from "@/lib/appShortcuts";
 import { useAppStore, type Language, type SidebarSection, type ThemeCategory } from "@/store";
 import { checkForApplicationUpdate } from "@/lib/applicationUpdater";
 import { useApplicationUpdateStore } from "@/store/slices/applicationUpdate";
-import { useRemoteWorkspaceStore } from "@/store/slices/remoteWorkspace";
 import { isSettingsTab, isWorkspaceSettingsVisible } from "@/lib/workspaceSettings";
 import i18n, { toI18nLanguage } from "@/i18n";
 
@@ -404,11 +403,9 @@ function PrimarySidebarRail() {
   const quickSettingsButtonRef = useRef<HTMLButtonElement>(null);
   const quickSettingsMenuId = useId();
   const checkingForUpdate = useApplicationUpdateStore((state) => state.phase === "checking");
-  const remoteWorkspaceVisible = useRemoteWorkspaceStore((state) => state.visible);
   const settingsVisible = useAppStore(isWorkspaceSettingsVisible);
   const settingsTabId = useAppStore((s) => Object.keys(s.tabsById).find((id) => isSettingsTab(id, s.tabsById)));
   const closeTab = useAppStore((s) => s.closeTab);
-  const remoteActive = remoteWorkspaceVisible && !settingsVisible;
 
   const handleQuickSettingsOpenChange = useCallback((open: boolean) => {
     if (open) {
@@ -470,12 +467,6 @@ function PrimarySidebarRail() {
       if (settingsVisible && settingsTabId) {
         closeTab(settingsTabId);
       }
-      if (remoteWorkspaceVisible) {
-        useRemoteWorkspaceStore.getState().setVisible(false);
-        setActiveSidebarSection(section);
-        setSidebarCollapsed(false);
-        return;
-      }
       if (section === activeSidebarSection) {
         setSidebarCollapsed(!sidebarCollapsed);
         return;
@@ -487,7 +478,6 @@ function PrimarySidebarRail() {
     [
       activeSidebarSection,
       closeTab,
-      remoteWorkspaceVisible,
       setActiveSidebarSection,
       setSidebarCollapsed,
       settingsTabId,
@@ -495,17 +485,6 @@ function PrimarySidebarRail() {
       sidebarCollapsed,
     ]
   );
-
-  const handleToggleRemote = useCallback(() => {
-    const nextVisible = !remoteActive;
-    useRemoteWorkspaceStore.getState().setVisible(nextVisible);
-    if (nextVisible) {
-      setSidebarCollapsed(false);
-      if (settingsVisible && settingsTabId) {
-        closeTab(settingsTabId);
-      }
-    }
-  }, [closeTab, remoteActive, setSidebarCollapsed, settingsTabId, settingsVisible]);
 
   const gitLabel = t("sidebar.gitSection", "Git");
 
@@ -515,14 +494,14 @@ function PrimarySidebarRail() {
     >
       <div className="flex flex-col items-center gap-1.5">
         <RailButton
-          active={!remoteActive && activeSidebarSection === "sessions"}
+          active={activeSidebarSection === "sessions"}
           title={t("sidebar.sessionsSection")}
           onClick={() => handleActivate("sessions")}
         >
           <WorkbenchGlyph kind="terminal" />
         </RailButton>
         <RailButton
-          active={!remoteActive && activeSidebarSection === "project"}
+          active={activeSidebarSection === "project"}
           title={t("common.file")}
           onClick={() => handleActivate("project")}
         >
@@ -530,7 +509,7 @@ function PrimarySidebarRail() {
         </RailButton>
         <div className="relative">
           <RailButton
-            active={!remoteActive && activeSidebarSection === "git"}
+            active={activeSidebarSection === "git"}
             title={gitLabel}
             label={gitLabel}
             onClick={() => handleActivate("git")}
@@ -548,13 +527,6 @@ function PrimarySidebarRail() {
         </div>
       </div>
       <div className="flex flex-col items-center gap-1.5">
-        <RailButton
-          active={remoteActive}
-          title={t("remote.title")}
-          onClick={handleToggleRemote}
-        >
-          <CloudServerOutlined className="text-[18px]" />
-        </RailButton>
         <BottomRunnerRailButton />
         <Tooltip
           title={t("common.settings")}

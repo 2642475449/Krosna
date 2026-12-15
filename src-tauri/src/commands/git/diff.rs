@@ -362,46 +362,59 @@ fn git_patch_text(project_path: &str, file_path: &str, staged: bool) -> Result<S
 
 fn single_hunk_patch(patch_text: &str, hunk_header: &str) -> Result<String, String> {
     let target_header = hunk_header.trim();
-    let mut file_header = Vec::new();
-    let mut hunk_lines = Vec::new();
+    let target_range = parse_hunk_header(target_header);
+    let mut file_header = String::new();
+    let mut hunk_body = String::new();
     let mut in_target_hunk = false;
     let mut saw_any_hunk = false;
 
-    for line in patch_text.lines() {
-        if line.starts_with("@@") {
+    for raw_line in patch_text.split_inclusive('\n') {
+        let trimmed = raw_line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.starts_with("@@") {
             saw_any_hunk = true;
             if in_target_hunk {
                 break;
             }
-            in_target_hunk = line.trim() == target_header;
+            let same_header = trimmed.trim() == target_header;
+            let same_range = target_range != (0, 0, 0, 0) && parse_hunk_header(trimmed) == target_range;
+            in_target_hunk = same_header || same_range;
             if in_target_hunk {
-                hunk_lines.push(line);
+                hunk_body.push_str(raw_line);
             }
             continue;
         }
 
         if !saw_any_hunk {
-            file_header.push(line);
+            file_header.push_str(raw_line);
         } else if in_target_hunk {
-            hunk_lines.push(line);
+            hunk_body.push_str(raw_line);
         }
     }
 
-    if hunk_lines.is_empty() {
+    if hunk_body.is_empty() {
         return Err("未找到匹配的 hunk".to_string());
     }
 
-    let mut result = String::new();
-    result.push_str(&file_header.join("\n"));
-    result.push('\n');
-    result.push_str(&hunk_lines.join("\n"));
-    result.push('\n');
+    let mut result = String::with_capacity(file_header.len() + hunk_body.len() + 1);
+    result.push_str(&file_header);
+    result.push_str(&hunk_body);
+    if !result.ends_with('\n') {
+        result.push('\n');
+    }
     Ok(result)
 }
 
-fn apply_hunk_patch(project_path: &str, patch: &str, reverse: bool) -> Result<(), String> {
+fn apply_hunk_patch(
+    project_path: &str,
+    patch: &str,
+    cached: bool,
+    reverse: bool,
+) -> Result<(), String> {
     let path = crate::path_utils::normalize_input_path(project_path);
-    let mut args = vec!["apply", "--cached"];
+    let mut args = vec!["apply"];
+    if cached {
+        args.push("--cached");
+    }
     if reverse {
         args.push("--reverse");
     }
@@ -443,6 +456,8 @@ fn apply_single_hunk(
     file_path: &str,
     hunk_header: &str,
     staged: bool,
+    cached: bool,
+    reverse: bool,
 ) -> Result<(), String> {
     let repo = open_repo(project_path)?;
     resolve_worktree_file_path(&repo, file_path)?;
@@ -450,7 +465,7 @@ fn apply_single_hunk(
     drop(repo);
     let patch_text = git_patch_text(project_path, file_path, staged)?;
     let patch = single_hunk_patch(&patch_text, hunk_header)?;
-    apply_hunk_patch(project_path, &patch, staged)
+    apply_hunk_patch(project_path, &patch, cached, reverse)
 }
 
 /// Stage a specific hunk by its header.
@@ -473,7 +488,7 @@ pub fn git_stage_hunk_blocking(
     hunk_header: String,
 ) -> Result<(), String> {
     return with_git_repository_access(&project_path, GitRepositoryAccess::Write, || {
-        apply_single_hunk(&project_path, &file_path, &hunk_header, false)
+        apply_single_hunk(&project_path, &file_path, &hunk_header, false, true, false)
     });
 
     let path = crate::path_utils::normalize_input_path(&project_path);
@@ -583,7 +598,7 @@ pub fn git_unstage_hunk_blocking(
     hunk_header: String,
 ) -> Result<(), String> {
     return with_git_repository_access(&project_path, GitRepositoryAccess::Write, || {
-        apply_single_hunk(&project_path, &file_path, &hunk_header, true)
+        apply_single_hunk(&project_path, &file_path, &hunk_header, true, true, true)
     });
 
     let path = crate::path_utils::normalize_input_path(&project_path);
@@ -664,9 +679,36 @@ pub fn git_unstage_hunk_blocking(
 
     Ok(())
 }
+
+/// Discard a specific unstaged hunk in the working tree by its header.
+#[tauri::command]
+pub async fn git_discard_hunk(
+    project_path: String,
+    file_path: String,
+    hunk_header: String,
+) -> Result<(), String> {
+    crate::commands::run_background_task("git_discard_hunk", move || {
+        git_discard_hunk_blocking(project_path, file_path, hunk_header)
+    })
+    .await
+}
+
+pub fn git_discard_hunk_blocking(
+    project_path: String,
+    file_path: String,
+    hunk_header: String,
+) -> Result<(), String> {
+    with_git_repository_access(&project_path, GitRepositoryAccess::Write, || {
+        apply_single_hunk(&project_path, &file_path, &hunk_header, false, false, true)
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::git_diff_content_blocking;
+    use super::{
+        git_diff_content_blocking, git_diff_hunks_blocking, git_discard_hunk_blocking,
+        git_stage_hunk_blocking, git_unstage_hunk_blocking,
+    };
     use git2::{Repository, Signature};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -812,5 +854,70 @@ mod tests {
         assert!(error.contains("工作树之外"));
         drop(repo);
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn stage_unstage_and_discard_single_hunk_preserve_other_changes() {
+        let (root, repo) = temp_repo("hunk-actions");
+        let file_name = "sample.txt";
+        let initial_lines: Vec<String> = (1..=20).map(|i| format!("line-{i}")).collect();
+        fs::write(root.join(file_name), format!("{}\n", initial_lines.join("\n"))).unwrap();
+        add_to_index(&repo, file_name);
+        commit_index(&repo);
+
+        let mut modified_lines = initial_lines.clone();
+        modified_lines[1] = "line-2-edited".to_string();
+        modified_lines[17] = "line-18-edited".to_string();
+        fs::write(root.join(file_name), format!("{}\n", modified_lines.join("\n"))).unwrap();
+
+        let project = root.to_string_lossy().into_owned();
+        let unstaged_before = git_diff_hunks_blocking(project.clone(), file_name.to_string(), false)
+            .expect("should list two unstaged hunks");
+        assert_eq!(unstaged_before.hunks.len(), 2);
+
+        // Stage first hunk only
+        git_stage_hunk_blocking(
+            project.clone(),
+            file_name.to_string(),
+            unstaged_before.hunks[0].header.clone(),
+        )
+        .expect("stage first hunk should succeed");
+
+        let staged_after = git_diff_hunks_blocking(project.clone(), file_name.to_string(), true)
+            .expect("should list one staged hunk");
+        let unstaged_after_stage =
+            git_diff_hunks_blocking(project.clone(), file_name.to_string(), false)
+                .expect("should list one remaining unstaged hunk");
+        assert_eq!(staged_after.hunks.len(), 1);
+        assert_eq!(unstaged_after_stage.hunks.len(), 1);
+
+        // Unstage the staged hunk
+        git_unstage_hunk_blocking(
+            project.clone(),
+            file_name.to_string(),
+            staged_after.hunks[0].header.clone(),
+        )
+        .expect("unstage hunk should succeed");
+        let unstaged_restored =
+            git_diff_hunks_blocking(project.clone(), file_name.to_string(), false)
+                .expect("should restore two unstaged hunks");
+        assert_eq!(unstaged_restored.hunks.len(), 2);
+
+        // Discard second hunk only
+        git_discard_hunk_blocking(
+            project.clone(),
+            file_name.to_string(),
+            unstaged_restored.hunks[1].header.clone(),
+        )
+        .expect("discard second hunk should succeed");
+
+        let final_content = fs::read_to_string(root.join(file_name)).unwrap();
+        let final_lines: Vec<&str> = final_content.lines().collect();
+        assert!(final_lines.contains(&"line-2-edited"));
+        assert!(final_lines.contains(&"line-18"));
+        assert!(!final_lines.contains(&"line-18-edited"));
+
+        drop(repo);
+        fs::remove_dir_all(root).unwrap();
     }
 }
