@@ -35,7 +35,8 @@ import { addTerminalSession } from "@/lib/sessions";
 import { getDefaultSessionTitle } from "@/lib/sessionTitles";
 import type { TerminalSplitTarget } from "@/types";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { emit, emitTo, listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
+import { configureVoiceWorker, controlVoiceWorker, requestVoicePhase } from "@/lib/voiceWorker";
 import {
   getClaudeCliInfo,
   listenPtyEvent,
@@ -980,11 +981,11 @@ function AppLayout() {
   }, []);
 
   const handleVoiceShortcutPress = useCallback(() => {
-    void emit("voice-worker-control", { action: "press" });
+    void controlVoiceWorker("press");
   }, []);
 
   const handleVoiceShortcutRelease = useCallback(() => {
-    void emit("voice-worker-control", { action: "release" });
+    void controlVoiceWorker("release");
   }, []);
   const asrApiKey = useAppStore((s) => s.asrApiKey);
   const asrAuthMode = useAppStore((s) => s.asrAuthMode);
@@ -1009,14 +1010,14 @@ function AppLayout() {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      void emit("voice-worker-control", { action: "cancel" });
+      void controlVoiceWorker("cancel");
     };
     window.addEventListener("keydown", handleCancelVoice, true);
     return () => window.removeEventListener("keydown", handleCancelVoice, true);
   }, [voicePhase]);
 
   const handleVoiceTrigger = useCallback(() => {
-    void emit("voice-worker-control", { action: "toggle" });
+    void controlVoiceWorker("toggle");
   }, []);
 
   const handleHideVoiceTrigger = useCallback(() => {
@@ -1044,7 +1045,7 @@ function AppLayout() {
       shortcut: voiceShortcut,
       inputTarget: voiceInputTarget,
     };
-    void emit("voice-worker-config", payload).catch(() => undefined);
+    return configureVoiceWorker(payload);
   }, [asrApiKey, asrAuthMode, asrModel, asrRegion, asrBaseUrl, asrLanguage, voiceInputTarget, voicePolishEnabled, voicePolishModel, voicePolishApiKey, voicePolishStyle, voicePolishInstructions, voiceShortcut]);
   useEffect(() => {
     const unlistenPromise = listen<{ text: string }>("voice-worker-result", (event) => {
@@ -1063,7 +1064,7 @@ function AppLayout() {
       if (shouldWriteToTerminal && activeSessionId) {
         void emit("voice-terminal-input", { sessionId: activeSessionId, text });
       }
-    });
+    }, { target: getCurrentWindow().label });
 
     return () => {
       unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
@@ -1079,7 +1080,7 @@ function AppLayout() {
     }, { target: label });
     void unlistenPromise.then(() => {
       // 项目可能在录音中途打开，订阅完成后补取已发生的阶段切换。
-      if (!disposed) return emitTo("voice-worker", "voice-worker-phase-request", label);
+      if (!disposed) return requestVoicePhase(label);
     }).catch(() => {});
     return () => {
       disposed = true;

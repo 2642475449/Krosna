@@ -5,7 +5,7 @@ import type { GitGraphChangedFile } from "@/types";
 
 export const GIT_GRAPH_FILE_ROW_HEIGHT = 22;
 
-const STATUS_BADGE: Record<string, { label: string; color: string }> = {
+export const STATUS_BADGE: Record<string, { label: string; color: string }> = {
   modified: { label: "M", color: "#d97706" },
   added: { label: "A", color: "var(--cs-success)" },
   deleted: { label: "D", color: "var(--cs-error)" },
@@ -30,7 +30,7 @@ export function getGitGraphExpansionRowCount(
   return loading || error || files.length === 0 ? 1 : files.length;
 }
 
-function splitGitPath(path: string) {
+export function splitGitPath(path: string) {
   const normalized = path.replace(/\\/g, "/");
   const parts = normalized.split("/");
   const fileName = parts.pop() ?? normalized;

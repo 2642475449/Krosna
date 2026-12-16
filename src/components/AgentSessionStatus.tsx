@@ -11,8 +11,8 @@ const dotColors = {
   completed: "var(--cs-success)", error: "var(--cs-error)",
 };
 
-export function AgentSessionStatus({ session, visible = false }: {
-  session: Session; visible?: boolean;
+export function AgentSessionStatus({ session, visible = false, compact = false }: {
+  session: Session; visible?: boolean; compact?: boolean;
 }) {
   const { t } = useTranslation();
   const item = useAppStore(state => state.projectAttentionItems?.[session.path]?.find(entry => entry.sessionId === session.id));
@@ -51,7 +51,7 @@ export function AgentSessionStatus({ session, visible = false }: {
     aria-label={label || undefined}
     aria-hidden={!feedback || undefined}
   >
-    {running ? <LoadingOutlined spin /> : feedback && feedback.state in dotColors
+    {compact ? null : running ? <LoadingOutlined spin /> : feedback && feedback.state in dotColors
       ? <Badge color={dotColors[feedback.state as keyof typeof dotColors]} /> : null}
   </span>;
   return feedback ? <Tooltip title={feedback.detail ? <>{label}<br />{feedback.detail}</> : label} mouseEnterDelay={0.4}>{content}</Tooltip> : content;

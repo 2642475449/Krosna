@@ -78,6 +78,10 @@ pub async fn check_update_sources<R: Runtime>(
     app: &tauri::AppHandle<R>,
     settings: &NetworkProxySettings,
 ) -> Result<Option<(Update, Option<Update>)>, String> {
+    // 当前更新源提供正式版安装程序，独立 GPUI 试用包不安装该渠道的更新。
+    if app.config().identifier == crate::runtime_cli::GPUI_PACKAGE_ID {
+        return Ok(None);
+    }
     let config = app
         .config()
         .plugins

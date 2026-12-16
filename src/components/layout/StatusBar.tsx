@@ -6,6 +6,7 @@ import type { TFunction } from "i18next";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AgentIcon } from "@/components/AgentIcon";
+import { useWorkspaceChromeStore } from "@/store/slices/workspaceChrome";
 import { getPetSpriteFrame } from "@/lib/pixelPetSprites";
 import { FileStatusDetails, FileStatusPath } from "./FileStatusBar";
 import { QuotaUsageRing } from "./QuotaUsageRing";
@@ -46,6 +47,8 @@ function StatusBar() {
   const focusedTab = useAppStore((state) => state.focusedTabId ? state.tabsById[state.focusedTabId] : undefined);
   const fileTab = focusedTab?.kind === "file" ? focusedTab : null;
   const gitCloneTasks = useAppStore((state) => state.gitCloneTasks);
+  const nativePet = useWorkspaceChromeStore((state) => state.pet);
+  const nativeTooltip = useWorkspaceChromeStore((state) => state.tooltip === "pet");
   const pixelPetVisible = useAppStore((state) => state.pixelPetVisible);
   const pixelPetConfig = useAppStore((state) => state.pixelPetConfig);
   const pixelPetFrame = useMemo(() => getPetSpriteFrame("idle", 0, pixelPetConfig), [pixelPetConfig]);
@@ -678,23 +681,24 @@ function StatusBar() {
         {fileTab ? <FileStatusDetails tabId={fileTab.id} path={fileTab.resourceId} /> : <span
           className="min-w-0 max-w-[360px] truncate text-[12px]"
           title={versionLabel}
+          data-gpui-label
         >
           {versionLabel}
         </span>}
         <span className="app-statusbar-divider" aria-hidden="true" />
-        <Tooltip title={pixelPetVisible ? t("statusBar.pixelPet.hide") : t("statusBar.pixelPet.show")}>
+        <Tooltip
+          title={pixelPetVisible ? t("statusBar.pixelPet.hide") : t("statusBar.pixelPet.show")}
+          open={nativePet ? nativeTooltip : undefined}
+        >
           <button
             type="button"
+            data-gpui-control
             onClick={togglePixelPetVisible}
             aria-label={pixelPetVisible ? t("statusBar.pixelPet.hide") : t("statusBar.pixelPet.show")}
             aria-pressed={pixelPetVisible}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded border-0 bg-transparent transition-opacity hover:opacity-100"
-            style={{
-              opacity: pixelPetVisible ? 0.95 : 0.48,
-              color: pixelPetVisible ? "var(--cs-primary)" : "var(--cs-text-tertiary)",
-            }}
+            className="app-statusbar-pet flex h-5 w-5 shrink-0 items-center justify-center rounded border-0 bg-transparent transition-opacity"
           >
-            <svg
+            {!nativePet && <svg
               width="18"
               height="18"
               viewBox={`0 0 ${pixelPetFrame[0]?.length ?? 16} ${pixelPetFrame.length}`}
@@ -707,7 +711,7 @@ function StatusBar() {
                   ? <rect key={`${x}-${y}`} x={x} y={y} width="1" height="1" fill={pixelPetConfig.palette[pixel]} />
                   : null
               )))}
-            </svg>
+            </svg>}
           </button>
         </Tooltip>
       </div>

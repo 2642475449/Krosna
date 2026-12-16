@@ -32,9 +32,11 @@ import { GitGraphCommitMarkdown } from "./GitGraphCommitMarkdown";
 import { GitGraphRenderer } from "./GitGraphRenderer";
 import { getGitGraphHoverCardLayout } from "./gitGraphHoverCard";
 import { splitWorktreeReferences } from "./gitGraphReferences";
+import { createGraphDetailCache } from "@/lib/gitGraphViewport";
 import { linearizeFileHistoryCommits } from "@/lib/gitFileHistory";
 
 const GRAPH_PAGE_SIZE = 100;
+const GRAPH_HOVER_CARD_OPEN_DELAY = 240;
 const GRAPH_HOVER_CARD_CLOSE_DELAY = 220;
 
 function formatGraphCommitTime(timestampMs: number, locale = "zh-CN") {
@@ -150,10 +152,11 @@ export function GitGraphSection({
   const openGitDiffTab = useAppStore((state) => state.openGitDiffTab);
   const [graphCommits, setGraphCommits] = useState<GitGraphCommit[]>([]);
   const [graphLoading, setGraphLoading] = useState(false);
+  const [graphLoadFailed, setGraphLoadFailed] = useState(false);
   const [graphHasMore, setGraphHasMore] = useState(true);
   const [graphInitialized, setGraphInitialized] = useState(false);
   const [graphVisible, setGraphVisible] = useState(false);
-  const [graphHover, setGraphHover] = useState<{ commit: GitGraphCommit; rect: DOMRect } | null>(null);
+  const [graphHover, setGraphHover] = useState<{ commit: GitGraphCommit; rect: Pick<DOMRect, "top" | "right"> } | null>(null);
   const [graphHoverDetail, setGraphHoverDetail] = useState<GitGraphCommitDetail | null>(null);
   const [graphHoverLoading, setGraphHoverLoading] = useState(false);
   const [graphHoverCardHeight, setGraphHoverCardHeight] = useState(0);
@@ -168,17 +171,16 @@ export function GitGraphSection({
   const [selectedGraphFileKey, setSelectedGraphFileKey] = useState<string | null>(null);
   const [openingGraphDiffKey, setOpeningGraphDiffKey] = useState<string | null>(null);
 
-  const graphHoverDetailCacheRef = useRef<Map<string, GitGraphCommitDetail>>(new Map());
-  const graphHoverCloseTimerRef = useRef<number | null>(null);
+  const [detailCache] = useState(createGraphDetailCache);
+  const graphHoverTimerRef = useRef<number | null>(null);
   const graphHoverCardActiveRef = useRef(false);
+  const clickedCommitRef = useRef<string | null>(null);
   const graphHoverCardRef = useRef<HTMLDivElement>(null);
   const graphContainerRef = useRef<HTMLDivElement>(null);
-  const graphLoadMoreSentinelRef = useRef<HTMLDivElement>(null);
   const graphLoadingRef = useRef(false);
   const graphLoadRequestRef = useRef(0);
-  const graphProjectPathRef = useRef(projectPath);
+  const graphDiffRequestRef = useRef(0);
   const previousCollapsedRef = useRef(collapsed);
-  graphProjectPathRef.current = projectPath;
 
   const loadGraphData = useCallback(
     async (reset = false) => {
@@ -189,6 +191,7 @@ export function GitGraphSection({
       graphLoadingRef.current = true;
       const requestId = ++graphLoadRequestRef.current;
       setGraphLoading(true);
+      setGraphLoadFailed(false);
       try {
         const page = await gitGraphHistory(
           projectPath,
@@ -197,12 +200,14 @@ export function GitGraphSection({
           fileHistoryPath,
         );
         if (requestId !== graphLoadRequestRef.current) return;
-        setGraphCommits((current) => {
-          if (reset) return page;
-          const knownOids = new Set(current.map((commit) => commit.oid));
-          return [...current, ...page.filter((commit) => !knownOids.has(commit.oid))];
+        const known = new Set(reset ? [] : graphCommits.map(commit => commit.oid));
+        const additions = page.filter(commit => {
+          if (known.has(commit.oid)) return false;
+          known.add(commit.oid);
+          return true;
         });
-        setGraphHasMore(page.length === GRAPH_PAGE_SIZE);
+        setGraphCommits(reset ? additions : [...graphCommits, ...additions]);
+        setGraphHasMore(page.length === GRAPH_PAGE_SIZE && additions.length > 0);
         setGraphInitialized(true);
         if (reset) {
           setSelectedCommit((current) =>
@@ -213,6 +218,7 @@ export function GitGraphSection({
         }
       } catch (error) {
         if (requestId !== graphLoadRequestRef.current) return;
+        setGraphLoadFailed(true);
         if (fileHistoryPath) {
           const detail = error instanceof Error ? error.message : String(error);
           message.error(`${t("sidebar.gitFileHistoryLoadFailed")}: ${detail}`);
@@ -237,25 +243,18 @@ export function GitGraphSection({
     async (commit: GitGraphCommit) => {
       if (!projectPath) return null;
 
-      const cached = graphHoverDetailCacheRef.current.get(commit.oid);
-      if (cached) {
-        return cached;
-      }
-
-      const detail = await gitGraphCommitDetail(projectPath, commit.oid);
-      graphHoverDetailCacheRef.current.set(commit.oid, detail);
-      return detail;
+      return detailCache.load(commit.oid, () => gitGraphCommitDetail(projectPath, commit.oid));
     },
-    [projectPath]
+    [detailCache, projectPath]
   );
 
   const resetAndLoadGraphData = useCallback(() => {
-    graphHoverDetailCacheRef.current.clear();
+    detailCache.clear();
     setSelectedCommitDetail(null);
     setSelectedCommitError(false);
     setGraphHasMore(true);
     void loadGraphData(true);
-  }, [loadGraphData]);
+  }, [detailCache, loadGraphData]);
   const refreshGraph = useCallback(() => {
     if (!projectPath || graphLoadingRef.current) return;
     resetAndLoadGraphData();
@@ -302,23 +301,6 @@ export function GitGraphSection({
   }, []);
 
   useEffect(() => {
-    const sentinel = graphLoadMoreSentinelRef.current;
-    if (!sentinel || collapsed || !graphInitialized || !graphHasMore || graphLoading) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          void loadGraphData(false);
-        }
-      },
-      { rootMargin: "240px 0px", threshold: 0 }
-    );
-
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [collapsed, graphHasMore, graphInitialized, graphLoading, loadGraphData]);
-
-  useEffect(() => {
     const handleGraphRefresh = (event: Event) => {
       const detail = (event as CustomEvent<{ projectPath?: string }>).detail;
       if (!detail?.projectPath || detail.projectPath === projectPath) {
@@ -332,45 +314,56 @@ export function GitGraphSection({
     };
   }, [projectPath, resetAndLoadGraphData]);
 
-  const clearGraphHoverCloseTimer = useCallback(() => {
-    if (graphHoverCloseTimerRef.current !== null) {
-      window.clearTimeout(graphHoverCloseTimerRef.current);
-      graphHoverCloseTimerRef.current = null;
+  const clearGraphHoverTimer = useCallback(() => {
+    if (graphHoverTimerRef.current !== null) {
+      window.clearTimeout(graphHoverTimerRef.current);
+      graphHoverTimerRef.current = null;
     }
   }, []);
 
+  useEffect(() => clearGraphHoverTimer, [clearGraphHoverTimer]);
+
   const closeGraphHoverCard = useCallback(() => {
-    clearGraphHoverCloseTimer();
+    clearGraphHoverTimer();
     graphHoverCardActiveRef.current = false;
     setGraphHover(null);
     setGraphHoverDetail(null);
     setGraphHoverLoading(false);
-  }, [clearGraphHoverCloseTimer]);
+  }, [clearGraphHoverTimer]);
 
   const scheduleGraphHoverClose = useCallback(() => {
-    clearGraphHoverCloseTimer();
-    graphHoverCloseTimerRef.current = window.setTimeout(() => {
+    clearGraphHoverTimer();
+    graphHoverTimerRef.current = window.setTimeout(() => {
       if (!graphHoverCardActiveRef.current) {
+        // 展开会让原生行重新绑定，短暂离开后仍在同一条记录时不要重开详情。
+        clickedCommitRef.current = null;
         setGraphHover(null);
         setGraphHoverDetail(null);
         setGraphHoverLoading(false);
       }
     }, GRAPH_HOVER_CARD_CLOSE_DELAY);
-  }, [clearGraphHoverCloseTimer]);
+  }, [clearGraphHoverTimer]);
 
   const handleGraphCommitHover = useCallback(
     (commit: GitGraphCommit, rect: DOMRect) => {
-      clearGraphHoverCloseTimer();
-      setGraphHover({ commit, rect });
+      clearGraphHoverTimer();
+      if (clickedCommitRef.current === commit.oid) return;
+      clickedCommitRef.current = null;
+      // 只在指针停稳后请求详情，快速滚动时不为经过的每一行启动一次 Git 查询。
+      graphHoverTimerRef.current = window.setTimeout(() => {
+        graphHoverTimerRef.current = null;
+        const sidebar = graphContainerRef.current?.closest(".app-sidebar-frame");
+        setGraphHover({ commit, rect: {
+          top: rect.top,
+          right: sidebar?.getBoundingClientRect().right ?? rect.right,
+        } });
+      }, GRAPH_HOVER_CARD_OPEN_DELAY);
     },
-    [clearGraphHoverCloseTimer]
+    [clearGraphHoverTimer]
   );
 
-  const handleGraphCommitLeave = useCallback(() => {
-    scheduleGraphHoverClose();
-  }, [scheduleGraphHoverClose]);
-
   const handleGraphCommitSelect = useCallback((commit: GitGraphCommit) => {
+    clickedCommitRef.current = commit.oid;
     setSelectedGraphFileKey(null);
     setSelectedCommit((current) =>
       fileHistoryPath ? commit : current?.oid === commit.oid ? null : commit
@@ -402,10 +395,10 @@ export function GitGraphSection({
   );
 
   useEffect(() => {
-    graphLoadRequestRef.current += 1;
     graphLoadingRef.current = false;
     setGraphLoading(false);
-    graphHoverDetailCacheRef.current.clear();
+    setGraphLoadFailed(false);
+    detailCache.clear();
     closeGraphHoverCard();
     setGraphCommits([]);
     setSelectedCommit(null);
@@ -416,24 +409,12 @@ export function GitGraphSection({
     setOpeningGraphDiffKey(null);
     setGraphHasMore(true);
     setGraphInitialized(false);
-  }, [projectPath, closeGraphHoverCard]);
-
-  useEffect(() => {
-    graphLoadRequestRef.current += 1;
-    graphLoadingRef.current = false;
-    setGraphLoading(false);
-    graphHoverDetailCacheRef.current.clear();
-    closeGraphHoverCard();
-    setGraphCommits([]);
-    setSelectedCommit(null);
-    setSelectedCommitDetail(null);
-    setSelectedCommitLoading(false);
-    setSelectedCommitError(false);
-    setSelectedGraphFileKey(null);
-    setOpeningGraphDiffKey(null);
-    setGraphHasMore(true);
-    setGraphInitialized(false);
-  }, [fileHistoryPath, closeGraphHoverCard]);
+    clickedCommitRef.current = null;
+    return () => {
+      graphDiffRequestRef.current += 1;
+      graphLoadRequestRef.current += 1;
+    };
+  }, [projectPath, fileHistoryPath, closeGraphHoverCard, detailCache]);
 
   useEffect(() => {
     if (!graphHover) return;
@@ -493,12 +474,8 @@ export function GitGraphSection({
   }, [loadCommitDetail, selectedCommit]);
 
   useEffect(() => {
-    if (!graphHover) return;
-
     const handleViewportChange = () => {
-      if (!graphHoverCardActiveRef.current) {
-        setGraphHover(null);
-      }
+      if (!graphHoverCardActiveRef.current) closeGraphHoverCard();
     };
 
     window.addEventListener("scroll", handleViewportChange, true);
@@ -506,7 +483,7 @@ export function GitGraphSection({
     return () => {
       window.removeEventListener("scroll", handleViewportChange, true);
     };
-  }, [graphHover]);
+  }, [closeGraphHoverCard]);
 
   useEffect(() => {
     const updateViewport = () => {
@@ -543,6 +520,7 @@ export function GitGraphSection({
     async (commit: GitGraphCommit, file: GitGraphChangedFile) => {
       if (!projectPath) return;
       const fileKey = `${commit.oid}:${file.path}`;
+      const requestId = ++graphDiffRequestRef.current;
       setSelectedGraphFileKey(fileKey);
       setOpeningGraphDiffKey(fileKey);
       try {
@@ -552,6 +530,7 @@ export function GitGraphSection({
           file.path,
           file.oldPath,
         );
+        if (graphDiffRequestRef.current !== requestId) return;
         const pathSegments = diffDocument.filePath.replace(/\\/g, "/").split("/");
         openGitDiffTab(
           {
@@ -575,9 +554,9 @@ export function GitGraphSection({
         );
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        message.error(`${t("sidebar.gitGraphFileDiffFailed")}: ${detail}`);
+        if (graphDiffRequestRef.current === requestId) message.error(`${t("sidebar.gitGraphFileDiffFailed")}: ${detail}`);
       } finally {
-        setOpeningGraphDiffKey((current) => current === fileKey ? null : current);
+        if (graphDiffRequestRef.current === requestId) setOpeningGraphDiffKey(null);
       }
     },
     [openGitDiffTab, projectPath, t],
@@ -585,7 +564,7 @@ export function GitGraphSection({
 
   const autoOpenedHistoryDiffRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!fileHistoryPath || !selectedCommit || !selectedCommitDetail) {
+    if (!fileHistoryPath || !selectedCommit || selectedCommitDetail?.oid !== selectedCommit.oid) {
       autoOpenedHistoryDiffRef.current = null;
       return;
     }
@@ -709,25 +688,31 @@ export function GitGraphSection({
       ) : null}
 
       {!collapsed && (
-        graphLoading && graphCommits.length === 0 ? (
+        (graphLoading || (projectPath && !graphInitialized)) && graphCommits.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-6" style={{ color: "var(--cs-text-tertiary)" }}>
             <LoadingOutlined />
-            <span className="text-xs">加载提交历史...</span>
+            <span className="text-xs">{t("sidebar.gitGraphLoading")}</span>
           </div>
         ) : graphCommits.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 py-8" style={{ color: "var(--cs-text-tertiary)" }}>
             <BranchesOutlined className="text-2xl" />
             <span className="text-sm">
-              {fileHistoryPath ? t("sidebar.gitFileHistoryPlaceholder") : placeholderText}
+              {graphLoadFailed
+                ? t(fileHistoryPath ? "sidebar.gitFileHistoryLoadFailed" : "sidebar.gitGraphLoadFailed")
+                : fileHistoryPath ? t("sidebar.gitFileHistoryPlaceholder") : placeholderText}
             </span>
           </div>
         ) : (
           <>
             <GitGraphRenderer
               commits={renderedGraphCommits}
+              projectPath={projectPath}
+              fileHistoryPath={fileHistoryPath}
+              onLoadMore={graphVisible && graphInitialized && graphHasMore && !graphLoading && !graphLoadFailed
+                ? loadGraphData : undefined}
               selectedCommitOid={selectedCommit?.oid ?? null}
               expandedCommitOid={fileHistoryPath ? null : selectedCommit?.oid ?? null}
-              expandedFiles={selectedCommitDetail?.files ?? []}
+              expandedFiles={selectedCommitDetail?.oid === selectedCommit?.oid ? selectedCommitDetail?.files : undefined}
               expandedFilesLoading={selectedCommitLoading}
               expandedFilesError={selectedCommitError}
               selectedFileKey={selectedGraphFileKey}
@@ -736,12 +721,11 @@ export function GitGraphSection({
               onCommitSelect={handleGraphCommitSelect}
               buildCommitMenu={buildGraphCommitMenu}
               onCommitHover={handleGraphCommitHover}
-              onCommitLeave={handleGraphCommitLeave}
+              onCommitLeave={scheduleGraphHoverClose}
             />
 
             <div
-              ref={graphLoadMoreSentinelRef}
-              className={`flex items-center justify-center border-t px-2 ${graphLoading || !graphHasMore ? "h-8" : "h-px"}`}
+              className={`flex items-center justify-center border-t px-2 ${graphLoading || graphLoadFailed || !graphHasMore ? "h-8" : "h-px"}`}
               style={{
                 borderColor: "var(--cs-border-sidebar)",
                 color: "var(--cs-text-tertiary)",
@@ -753,6 +737,14 @@ export function GitGraphSection({
                   <LoadingOutlined />
                   {t("sidebar.gitGraphLoadingMore")}
                 </span>
+              ) : graphLoadFailed ? (
+                <button
+                  type="button"
+                  className="text-[11px] hover:underline"
+                  onClick={() => void loadGraphData(false)}
+                >
+                  {t("sidebar.gitGraphLoadFailed")} · {t("common.retry")}
+                </button>
               ) : !graphHasMore ? (
                 <span className="text-[11px]">
                   {t("sidebar.gitGraphAllLoaded", { count: graphCommits.length })}
@@ -773,7 +765,7 @@ export function GitGraphSection({
               style={graphHoverCardStyle}
               onMouseEnter={() => {
                 graphHoverCardActiveRef.current = true;
-                clearGraphHoverCloseTimer();
+                clearGraphHoverTimer();
               }}
               onMouseLeave={() => {
                 graphHoverCardActiveRef.current = false;

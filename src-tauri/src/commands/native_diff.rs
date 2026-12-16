@@ -392,7 +392,7 @@ mod platform {
             return Err("Missing diff view id".into());
         }
         let config = settings(config)?;
-        let parent = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let parent = crate::workspace_surface::parent(&window)?;
         let key = (window.label().to_owned(), id);
         let (tx, rx) = oneshot::channel();
         let host = Arc::new(Host {

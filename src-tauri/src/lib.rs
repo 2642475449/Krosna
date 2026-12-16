@@ -26,8 +26,11 @@ mod scheduled_tasks;
 mod usage_cache;
 mod usage_process;
 mod usage_quota;
+pub mod voice_surface;
 #[cfg(windows)]
 mod webview_permissions;
+#[cfg(windows)]
+pub mod workspace_surface;
 
 use claude_rate_limits::ClaudeRateLimitStore;
 use commands::content_search::ContentSearchState;
@@ -44,7 +47,21 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager, WindowEvent};
 
 pub fn run() {
-    let context = tauri::generate_context!();
+    run_desktop(None);
+}
+
+/// 独立工作台复用同一套窗口、服务、命令和退出流程。
+#[cfg(windows)]
+pub fn run_gpui(plugin: tauri::plugin::TauriPlugin<tauri::Wry>) {
+    run_desktop(Some(plugin));
+}
+
+fn run_desktop(workspace_host: Option<tauri::plugin::TauriPlugin<tauri::Wry>>) {
+    let mut context = tauri::generate_context!();
+    let preview = workspace_host.is_some();
+    if preview {
+        context.config_mut().identifier = runtime_cli::gpui_identifier().to_owned();
+    }
     brand_migration::migrate_app_data(&context.config().identifier)
         .expect("无法迁移旧版应用数据；原始数据未被修改");
     let startup_args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -74,7 +91,15 @@ pub fn run() {
     let voice_overlay_state = VoiceOverlayState::new();
     let voice_shortcut_state = VoiceShortcutState::new();
     let live_asr_sessions = LiveAsrSessions::default();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if let Some(host) = workspace_host {
+        builder = builder.plugin(host);
+        #[cfg(windows)]
+        {
+            builder = builder.manage(workspace_surface::Surfaces::default());
+        }
+    }
+    builder
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("foreground-activation")
                 .on_webview_ready(|webview| {
@@ -208,7 +233,7 @@ pub fn run() {
             // The installer enables the menu by default. Only apply an
             // existing opt-out here so development launches never write global
             // Explorer registry state merely because the default is true.
-            if !database.load_explorer_context_menu_enabled()? {
+            if !preview && !database.load_explorer_context_menu_enabled()? {
                 if let Err(error) =
                     commands::explorer_context_menu::set_explorer_context_menu_enabled(false)
                 {
@@ -231,17 +256,26 @@ pub fn run() {
             );
             if let Err(error) = runtime_cli::install_shim() {
                 log::warn!("Failed to install Krosna CLI shim: {error}");
-            } else {
+            } else if !preview {
                 runtime_skill::ensure_existing_agents();
             }
             if let Err(error) = runtime_cli::publish_descriptor(&ingest_config) {
                 log::warn!("Failed to publish Krosna runtime descriptor: {error}");
             }
-            commands::window::create_voice_overlay_window(&app.handle())?;
-            commands::window::create_voice_worker_window(&app.handle())?;
+            if preview {
+                #[cfg(windows)]
+                commands::native_voice::install(app.handle());
+            } else {
+                commands::window::create_voice_overlay_window(app.handle())?;
+                commands::window::create_voice_worker_window(app.handle())?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            commands::workspace_chrome::sync_workspace_chrome,
+            #[cfg(windows)]
+            commands::workspace_chrome::sync_workspace_terminals,
             commands::runner_output::save_runner_output,
             commands::runner_output::read_runner_output,
             commands::runner_output::remove_runner_output,
@@ -425,6 +459,10 @@ pub fn run() {
             commands::image::cleanup_clipboard_cache,
             commands::system_input::send_text_to_focused_window,
             commands::voice::transcribe_audio,
+            #[cfg(windows)]
+            commands::native_voice::configure_native_voice,
+            #[cfg(windows)]
+            commands::native_voice::control_native_voice,
             commands::voice::transcribe_openai_audio,
             commands::voice_polish::polish_deepseek_voice_text,
             commands::voice::start_live_asr,

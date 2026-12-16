@@ -489,7 +489,7 @@ impl Database {
             .map_err(|error| format!("无法创建应用数据目录: {error}"))?;
 
         let db_path = app_data_dir.join(DATABASE_FILE_NAME);
-        let conn =
+        let mut conn =
             Connection::open(&db_path).map_err(|error| format!("无法打开设置数据库: {error}"))?;
 
         conn.pragma_update(None, "journal_mode", "WAL")
@@ -498,6 +498,15 @@ impl Database {
             .map_err(|error| format!("无法启用 SQLite foreign_keys: {error}"))?;
 
         schema::migrate(&conn)?;
+
+        if app.config().identifier == crate::runtime_cli::gpui_identifier() {
+            if let Some(root) = app_data_dir.parent() {
+                let source = root.join(crate::brand_migration::APP_ID).join(DATABASE_FILE_NAME);
+                if let Err(error) = seed_workspace_appearance(&mut conn, &source) {
+                    log::warn!("Cannot import appearance settings: {error}");
+                }
+            }
+        }
 
         Ok(Arc::new(Self {
             conn: Mutex::new(conn),
@@ -1777,6 +1786,52 @@ fn read_scheduled_task_run_row(
         log_available: log_path.is_some(),
         created_at_ms: row.get(14)?,
     })
+}
+
+// 仅在实验版首次启动时同步显示偏好。不可复制任务、权限、凭据、会话或快捷命令。
+fn seed_workspace_appearance(target: &mut Connection, source: &std::path::Path) -> Result<(), String> {
+    if !source.is_file() || read_setting::<bool>(target, "gpui.appearanceImported")? == Some(true) {
+        return Ok(());
+    }
+    let original = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let tx = target.transaction().map_err(|e| e.to_string())?;
+    for key in [
+        "theme.lightTheme", "theme.darkTheme", "theme.themeCategory", "general.language",
+        "general.onboardingCompleted", "editor.fontSize", "terminal.fontSize",
+        "terminal.cursorBlink", "terminal.lineHeight", "voice.triggerVisible",
+        "keyboard.shortcuts", "pixelPet.settings",
+    ] {
+        if read_setting::<serde_json::Value>(&tx, key)?.is_none() {
+            if let Some(value) = read_setting::<serde_json::Value>(&original, key)? {
+                write_setting(&tx, key, &value)?;
+            }
+        }
+    }
+    write_setting(&tx, "gpui.appearanceImported", &true)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[test]
+fn preview_imports_only_appearance_once() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = dir.path().join("existing.db");
+    let source = Connection::open(&path).map_err(|e| e.to_string())?;
+    let mut target = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    schema::migrate(&source)?;
+    schema::migrate(&target)?;
+    write_setting(&source, "theme.darkTheme", &"dark-mocha")?;
+    write_setting(&source, "network.customProxyUrl", &"private")?;
+    write_setting(&source, "general.language", &"en-US")?;
+    write_setting(&target, "general.language", &"zh-CN")?;
+    seed_workspace_appearance(&mut target, &path)?;
+    assert_eq!(read_setting::<String>(&target, "theme.darkTheme")?.as_deref(), Some("dark-mocha"));
+    assert_eq!(read_setting::<String>(&target, "general.language")?.as_deref(), Some("zh-CN"));
+    assert_eq!(read_setting::<String>(&target, "network.customProxyUrl")?, None);
+    write_setting(&source, "terminal.fontSize", &17)?;
+    seed_workspace_appearance(&mut target, &path)?;
+    assert_eq!(read_setting::<i64>(&target, "terminal.fontSize")?, None);
+    Ok(())
 }
 
 fn read_setting<T>(conn: &Connection, key: &str) -> Result<Option<T>, String>

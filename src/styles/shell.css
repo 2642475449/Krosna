@@ -7,6 +7,16 @@
     color: var(--cs-text-secondary);
   }
 
+  .app-statusbar-pet {
+    opacity: 0.48;
+    color: var(--cs-text-tertiary);
+  }
+
+  .app-statusbar-pet[aria-pressed="true"] {
+    opacity: 0.95;
+    color: var(--cs-primary);
+  }
+
   .app-titlebar-brand {
     color: var(--cs-text-secondary);
   }
@@ -90,6 +100,11 @@
     outline-offset: -2px;
   }
 
+  .app-session-spacer {
+    height: calc(attr(data-rows type(<number>), 0) * 48px);
+    pointer-events: none;
+  }
+
   .app-session-list-item {
     min-height: 48px;
     padding: 7px 10px;
@@ -98,6 +113,16 @@
     background: transparent;
   }
 
+  .app-session-list-item[data-gpui-hover] {
+    border-color: var(--cs-border-sidebar);
+  }
+
+  .app-session-list-item[data-gpui-hover="pin"] .app-session-actions button:first-child,
+  .app-session-list-item[data-gpui-hover="archive"] .app-session-actions button:last-child {
+    color: var(--cs-primary) !important;
+  }
+
+  .app-session-list-item[data-gpui-hover],
   .app-session-list-item:hover {
     background: var(--cs-bg-hover);
   }
@@ -126,11 +151,13 @@
     transition: opacity 140ms ease;
   }
 
+  .app-session-list-item[data-gpui-hover] .app-session-summary,
   .app-session-list-item:hover .app-session-summary,
   .app-session-list-item:focus-within .app-session-summary {
     visibility: hidden;
   }
 
+  .app-session-list-item[data-gpui-hover] .app-session-actions,
   .app-session-list-item:hover .app-session-actions,
   .app-session-list-item:focus-within .app-session-actions {
     opacity: 1;
@@ -304,4 +331,18 @@
       transition: none;
     }
   }
+}
+
+/* 仅在对应 GPUI 区域已显示后关闭网页绘制，保留命中测试和无障碍树。 */
+[data-gpui-terminal][data-native-paint] .xterm-screen > :is(.xterm-rows, .xterm-selection, canvas, .app-terminal-text-selection),
+[data-gpui-terminal][data-native-paint] .composition-view {
+  visibility: hidden;
+}
+
+.app-shell-chrome[data-native-paint]:not(.app-titlebar),
+[data-file-document-toolbar][data-native-paint],
+[data-diff-toolbar][data-native-paint],
+.app-titlebar[data-native-paint] > :first-child,
+.app-titlebar[data-native-paint] > :last-child > :not(.app-window-control) {
+  mask-image: linear-gradient(transparent, transparent);
 }

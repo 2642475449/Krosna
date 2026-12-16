@@ -424,36 +424,41 @@ export function isMarkdownFile(path: string): boolean {
   return extension === "md" || extension === "markdown";
 }
 
-export function getFileIconByName(fileName: string): FileIconInfo {
+function fileVisualByName(fileName: string): IconVisual {
   const normalizedName = fileName.trim().toLowerCase();
 
   const exactVisual = EXACT_FILE_MAP[normalizedName];
   if (exactVisual) {
-    return createFileIcon(exactVisual.svg, exactVisual.color, exactVisual.className);
+    return exactVisual;
   }
 
   const prefixVisual = resolvePrefixVisual(normalizedName);
   if (prefixVisual) {
-    return createFileIcon(prefixVisual.svg, prefixVisual.color, prefixVisual.className);
+    return prefixVisual;
   }
 
   const extension = getFileExtension(normalizedName);
   const extVisual = EXTENSION_MAP[extension];
   if (extVisual) {
-    return createFileIcon(extVisual.svg, extVisual.color, extVisual.className);
+    return extVisual;
   }
 
-  return createFileIcon(SVG_DEFAULT_FILE, DEFAULT_FILE_COLOR);
+  return { svg: SVG_DEFAULT_FILE, color: DEFAULT_FILE_COLOR };
 }
 
-export function getFileIcon(
+export function getFileIconByName(fileName: string): FileIconInfo {
+  const visual = fileVisualByName(fileName);
+  return createFileIcon(visual.svg, visual.color, visual.className);
+}
+
+export function getFileVisual(
   fileName: string,
   isDir = false,
   isExpanded = false,
   inheritedTone?: FolderTone,
-): FileIconInfo {
+): IconVisual & { tone?: FolderTone } {
   if (!isDir) {
-    const fileVisual = getFileIconByName(fileName);
+    const fileVisual = fileVisualByName(fileName);
     return inheritedTone ? { ...fileVisual, tone: inheritedTone } : fileVisual;
   }
 
@@ -462,6 +467,20 @@ export function getFileIcon(
   const semanticStyle = isExcluded ? undefined : FOLDER_STYLE_MAP[normalizedName];
   const color = isExcluded ? EXCLUDED_FOLDER_COLOR : (semanticStyle?.color ?? DEFAULT_FOLDER_COLOR);
   const svg = createFolderSvg(isExpanded, isExpanded ? undefined : semanticStyle?.badge);
+  return { svg, color, tone: isExcluded ? "excluded" : undefined };
+}
+
+export function getFileIcon(
+  fileName: string,
+  isDir = false,
+  isExpanded = false,
+  inheritedTone?: FolderTone,
+): FileIconInfo {
+  const { svg, color, className, tone } = getFileVisual(fileName, isDir, isExpanded, inheritedTone);
+  if (!isDir) {
+    const file = createFileIcon(svg, color, className);
+    return tone ? { ...file, tone } : file;
+  }
 
   return {
     icon: (
@@ -472,6 +491,6 @@ export function getFileIcon(
       />
     ),
     color,
-    tone: isExcluded ? "excluded" : undefined,
+    tone,
   };
 }

@@ -3100,6 +3100,11 @@ html, body, #root {
   flex-shrink: 0;
 }
 
+/* GPUI 绘制标题时仍为原有提示框保留文字命中高度。 */
+.app-tabbar-title:empty {
+  min-height: 1.5em;
+}
+
 .app-tabbar-select:focus-visible {
   outline: none;
 }

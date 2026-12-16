@@ -243,7 +243,7 @@ export function DiffViewer({
         move(event.shiftKey ? "previous" : "next");
       }}
     >
-      <div className="@container shrink-0 border-b border-[var(--cs-border-sidebar)]">
+      <div data-diff-toolbar className="@container shrink-0 border-b border-[var(--cs-border-sidebar)]">
         <div role="group" aria-label={originalLabel + " → " + modifiedLabel}
           className="grid h-[31px] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center overflow-hidden whitespace-nowrap text-xs text-[var(--cs-text-secondary)] @[420px]:grid-cols-[36%_minmax(0,1fr)_auto] @[620px]:grid-cols-[50%_minmax(0,1fr)_auto]">
           <div className="flex min-w-0 items-center gap-2 pl-2 pr-1 @[420px]:px-3" title={filePath}>
