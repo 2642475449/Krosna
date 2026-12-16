@@ -78,9 +78,37 @@ fn failure(code: &str) -> Value {
     json!({ "protocolVersion": 1, "ok": false, "error": { "code": code } })
 }
 
+// 试用包与开发预览使用不同的单实例标识，避免双击新包却唤醒旧开发进程。
+pub(crate) const GPUI_PACKAGE_ID: &str = "com.krosna.gpui.preview";
+
+fn gpui_profile(debug: bool, smoke: Option<&str>) -> &'static str {
+    match (debug, smoke) {
+        (false, _) => GPUI_PACKAGE_ID,
+        (true, Some("1")) => "com.krosna.gpui.smoke",
+        (true, Some("2")) => "com.krosna.gpui.scene",
+        (true, Some("3")) => "com.krosna.gpui.terminal",
+        (true, _) => "com.krosna.gpui",
+    }
+}
+
+pub(crate) fn gpui_identifier() -> &'static str {
+    gpui_profile(
+        cfg!(debug_assertions),
+        std::env::var("KROSNA_GPUI_SMOKE").ok().as_deref(),
+    )
+}
+
+static RUNTIME_DIRECTORY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// 在处理 CLI 参数之前选择配置目录，避免覆盖正式版命令行和运行时描述文件。
+#[cfg(windows)]
+pub fn use_gpui_profile() {
+    let _ = RUNTIME_DIRECTORY.set(gpui_identifier());
+}
+
 pub(crate) fn data_dir() -> Result<PathBuf, String> {
     dirs_next::data_local_dir()
-        .map(|path| path.join("com.krosna.desktop"))
+        .map(|path| path.join(*RUNTIME_DIRECTORY.get().unwrap_or(&"com.krosna.desktop")))
         .ok_or_else(|| "data_dir_unavailable".into())
 }
 
@@ -641,6 +669,16 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn packaged_workspace_is_separate_from_desktop_and_debug_profiles() {
+        for smoke in [None, Some("1"), Some("2"), Some("3")] {
+            assert_eq!(gpui_profile(false, smoke), GPUI_PACKAGE_ID);
+            assert_ne!(gpui_profile(true, smoke), GPUI_PACKAGE_ID);
+        }
+        assert_ne!(GPUI_PACKAGE_ID, crate::brand_migration::APP_ID);
+        assert_eq!(gpui_profile(true, None), "com.krosna.gpui");
     }
 
     #[test]

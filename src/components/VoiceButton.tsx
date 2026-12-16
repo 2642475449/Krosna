@@ -171,6 +171,7 @@ const Equalizer: React.FC<{
 };
 
 const CompactStatusLabel: React.FC<{ phase: AsrPhase }> = ({ phase }) => {
+  const { t } = useTranslation();
   if (phase !== "transcribing") {
     return null;
   }
@@ -185,7 +186,7 @@ const CompactStatusLabel: React.FC<{ phase: AsrPhase }> = ({ phase }) => {
         whiteSpace: "nowrap",
       }}
     >
-      识别中
+      {t("settings.voice.compactTranscribing")}
     </span>
   );
 };
@@ -511,6 +512,7 @@ export const VoiceTrigger: React.FC<{
       <button
         type="button"
         aria-label={tooltip}
+        data-voice-trigger
         onClick={onClick}
         style={{
           position: "absolute",

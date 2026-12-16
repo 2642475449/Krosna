@@ -43,12 +43,12 @@ enum LiveAsrCommand {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct LiveAsrEvent {
+pub(super) struct LiveAsrEvent {
     session_id: String,
-    kind: String,
-    text: Option<String>,
-    sentence_end: Option<bool>,
-    message: Option<String>,
+    pub(super) kind: String,
+    pub(super) text: Option<String>,
+    pub(super) sentence_end: Option<bool>,
+    pub(super) message: Option<String>,
 }
 
 #[tauri::command]
@@ -60,6 +60,22 @@ pub async fn start_live_asr(
     model: String,
     region: String,
     language_context: Option<String>,
+) -> Result<(), String> {
+    open_live_asr(
+        sessions.inner(), session_id, api_key, model, region, language_context,
+        move |event| { let _ = app.emit("voice-live-asr-event", event); },
+    ).await
+}
+
+// 网页入口和原生服务共用握手、协议和会话表。原生字幕直接写入会话通道。
+pub(super) async fn open_live_asr(
+    sessions: &LiveAsrSessions,
+    session_id: String,
+    api_key: String,
+    model: String,
+    region: String,
+    language_context: Option<String>,
+    publish: impl Fn(LiveAsrEvent) + Send + 'static,
 ) -> Result<(), String> {
     if session_id.trim().is_empty() {
         return Err("实时语音会话 ID 不能为空".into());
@@ -163,13 +179,13 @@ pub async fn start_live_asr(
                     Some(Ok(message)) => match parse_live_asr_event(&session_id, &message) {
                         Ok(Some(event)) => {
                             let finished = event.kind == "finished" || event.kind == "error";
-                            let _ = app.emit("voice-live-asr-event", event);
+                            publish(event);
                             if finished { break; }
                         }
                         Ok(None) => {}
-                        Err(message) => { let _ = emit_live_asr_error(&app, &session_id, message); break; }
+                        Err(message) => { publish(live_asr_error(&session_id, message)); break; }
                     },
-                    Some(Err(error)) => { let _ = emit_live_asr_error(&app, &session_id, format!("实时语音连接错误: {error}")); break; }
+                    Some(Err(error)) => { publish(live_asr_error(&session_id, format!("实时语音连接错误: {error}"))); break; }
                     None => break,
                 }
             }
@@ -339,21 +355,14 @@ fn parse_live_asr_event(
     }
 }
 
-fn emit_live_asr_error(
-    app: &AppHandle,
-    session_id: &str,
-    message: String,
-) -> Result<(), tauri::Error> {
-    app.emit(
-        "voice-live-asr-event",
-        LiveAsrEvent {
-            session_id: session_id.into(),
-            kind: "error".into(),
-            text: None,
-            sentence_end: None,
-            message: Some(message),
-        },
-    )
+fn live_asr_error(session_id: &str, message: String) -> LiveAsrEvent {
+    LiveAsrEvent {
+        session_id: session_id.into(),
+        kind: "error".into(),
+        text: None,
+        sentence_end: None,
+        message: Some(message),
+    }
 }
 
 #[tauri::command]
@@ -579,7 +588,7 @@ fn mimo_endpoint(auth_mode: &str) -> &'static str {
     }
 }
 
-fn classify_http_error(status: u16, fallback_message: Option<String>) -> String {
+pub(super) fn classify_http_error(status: u16, fallback_message: Option<String>) -> String {
     match status {
         401 => "API Key 无效或已过期".into(),
         403 => "API Key 没有访问权限".into(),
@@ -590,7 +599,7 @@ fn classify_http_error(status: u16, fallback_message: Option<String>) -> String 
     }
 }
 
-fn extract_api_error_message(body: &str) -> Option<String> {
+pub(super) fn extract_api_error_message(body: &str) -> Option<String> {
     let payload = serde_json::from_str::<Value>(body).ok()?;
     if let Some(message) = payload
         .get("error")
@@ -606,7 +615,7 @@ fn extract_api_error_message(body: &str) -> Option<String> {
         .map(|message| message.trim().to_string())
 }
 
-fn extract_completion_text(payload: &Value) -> String {
+pub(super) fn extract_completion_text(payload: &Value) -> String {
     if let Some(text) = payload.get("text").and_then(Value::as_str) {
         let trimmed = text.trim();
         if !trimmed.is_empty() {

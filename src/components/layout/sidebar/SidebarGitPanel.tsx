@@ -39,6 +39,7 @@ import {
 } from "@/store/slices/gitCommitGenerationSlice";
 import { useTranslation } from "react-i18next";
 import { GitCommitComposer } from "./GitCommitComposer";
+import { useGitWidget } from "@/hooks/useWorkspaceRows";
 import { GitFileList } from "./GitFileList";
 import { GitGraphSection } from "./GitGraphSection";
 import { GitBranchPanel } from "./GitBranchPanel";
@@ -254,6 +255,17 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
   const [untrackedCollapsed, setUntrackedCollapsed] = useState(false);
   const [discardConfirmVisible, setDiscardConfirmVisible] = useState(false);
   const [discardConfirmFiles, setDiscardConfirmFiles] = useState<GitFileStatus[]>([]);
+  const effectiveView = fileHistoryPath ? "graph" : activeView;
+  const branchWidget = useGitWidget<HTMLButtonElement>(() => ({
+    kind: "branch", name: branchName, ahead: branchInfo?.ahead ?? 0, behind: branchInfo?.behind ?? 0,
+    open: showBranchPanel,
+  }));
+  const viewWidget = useGitWidget((element) => ({
+    kind: "views", changes: t("sidebar.gitChangesPanel"), graph: t("sidebar.gitGraphPanel"),
+    count: fileStatuses.length, graphActive: effectiveView === "graph", history: !!fileHistoryPath,
+    hot: element.firstElementChild?.matches(":hover") ? "changes"
+      : element.lastElementChild?.matches(":hover") ? "graph" : undefined,
+  }));
   const [discardConfirmTitle, setDiscardConfirmTitle] = useState("");
   const [discardSubmitting, setDiscardSubmitting] = useState(false);
   const [initializingRepository, setInitializingRepository] = useState(false);
@@ -845,10 +857,11 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
 
   const aheadCount = branchInfo?.ahead ?? 0;
   const behindCount = branchInfo?.behind ?? 0;
+
   const conflictFiles = unstagedFiles.filter((f) => f.statusType === "conflicted");
   const showConflictPanel =
     !fileHistoryPath && (conflictFiles.length > 0 || operationState !== "clean");
-  const effectiveView = fileHistoryPath ? "graph" : activeView;
+
 
   return (
     <div className="app-sidebar-panel flex h-full min-h-0 flex-col">
@@ -866,11 +879,14 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
           <Tooltip title={t("sidebar.gitBranchSwitchHint")} mouseEnterDelay={0.4}>
             <button
               type="button"
+              ref={branchWidget.ref}
+              aria-label={branchName}
               className="git-branch-trigger"
               data-open={showBranchPanel ? "true" : "false"}
               aria-expanded={showBranchPanel}
             >
-              <BranchesOutlined className="shrink-0 text-[13px] text-[var(--cs-primary)]" />
+              {branchWidget.native ? <span className="w-[13px] shrink-0" /> :
+                <BranchesOutlined className="shrink-0 text-[13px] text-[var(--cs-primary)]" />}
               <span className="git-branch-trigger-name">{branchName}</span>
               {(aheadCount > 0 || behindCount > 0) && (
                 <span className="git-branch-trigger-sync">
@@ -878,7 +894,8 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
                   {behindCount > 0 ? <span className="text-[var(--cs-error)]">↓{behindCount}</span> : null}
                 </span>
               )}
-              <DownOutlined className="git-branch-trigger-chevron shrink-0" />
+              {branchWidget.native ? <span className="w-[9px] shrink-0" /> :
+                <DownOutlined className="git-branch-trigger-chevron shrink-0" />}
             </button>
           </Tooltip>
         </GitBranchPanel>
@@ -910,10 +927,11 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
       </div>
 
       {/* Segmented View Tabs */}
-      <div className="git-view-tabs" role="tablist" aria-label={t("sidebar.gitPanelTitle")}>
+      <div ref={viewWidget.ref} className="git-view-tabs" role="tablist" aria-label={t("sidebar.gitPanelTitle")}>
         <button
           type="button"
           role="tab"
+          aria-label={t("sidebar.gitChangesPanel") + " " + fileStatuses.length}
           aria-selected={effectiveView === "changes"}
           className="git-view-tab"
           data-active={effectiveView === "changes" ? "true" : "false"}
@@ -922,24 +940,27 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
             handleSelectView("changes");
           }}
         >
-          <span>{t("sidebar.gitChangesPanel")}</span>
+          {!viewWidget.native && <>
+            <span>{t("sidebar.gitChangesPanel")}</span>
           <span
             className="git-view-tab-badge"
             data-nonzero={fileStatuses.length > 0 ? "true" : "false"}
           >
             {fileStatuses.length}
           </span>
+          </>}
         </button>
         <button
           type="button"
           role="tab"
+          aria-label={t("sidebar.gitGraphPanel")}
           aria-selected={effectiveView === "graph"}
           className="git-view-tab"
           data-active={effectiveView === "graph" ? "true" : "false"}
           onClick={() => handleSelectView("graph")}
         >
-          <span>{t("sidebar.gitGraphPanel")}</span>
-          {fileHistoryPath ? (
+          {!viewWidget.native && <span>{t("sidebar.gitGraphPanel")}</span>}
+          {!viewWidget.native && fileHistoryPath ? (
             <HistoryOutlined className="text-[11px] text-[var(--cs-primary)]" />
           ) : null}
         </button>
@@ -1003,6 +1024,7 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
 
           <div className="app-project-tree-scroll min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5">
             <GitFileList
+              projectPath={currentProject.path}
               files={stagedFiles}
               staged={true}
               sectionTitle={t("sidebar.gitStagedSection")}
@@ -1019,6 +1041,7 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
             />
 
             <GitFileList
+              projectPath={currentProject.path}
               files={trackedChangesFiles}
               staged={false}
               sectionTitle={t("sidebar.gitChangesSection")}
@@ -1049,6 +1072,7 @@ function SidebarGitPanel({ currentProject }: SidebarGitPanelProps) {
             />
 
             <GitFileList
+              projectPath={currentProject.path}
               files={untrackedFiles}
               staged={false}
               sectionTitle={t("sidebar.gitUntrackedSection")}

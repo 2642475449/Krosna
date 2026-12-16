@@ -1,4 +1,5 @@
 import type { VoicePolishStyle } from "@/lib/voicePolish";
+import type { NativeVoiceSettings, VoiceWorkerAction } from "@/lib/voiceWorker";
 import { invoke } from "@tauri-apps/api/core";
 import type { RunnerOutputSnapshot } from "@/lib/runnerOutputSnapshot";
 
@@ -1357,6 +1358,14 @@ export async function openExternalUrl(url: string): Promise<void> {
   await openUrl(url);
 }
 
+export function configureNativeVoice(settings: NativeVoiceSettings): Promise<void> {
+  return invoke("configure_native_voice", { settings });
+}
+
+export function controlNativeVoice(action: VoiceWorkerAction | "sync"): Promise<void> {
+  return invoke("control_native_voice", { action });
+}
+
 export async function ensureVoiceOverlayWindow(): Promise<void> {
   await invoke("ensure_voice_overlay_window");
 }
@@ -2149,4 +2158,85 @@ export function onAgentUpgradeLog(handler: (event: import("@/types/agentUpgrade"
 }
 export function onAgentUpgradeFinished(handler: (event: import("@/types/agentUpgrade").AgentUpgradeFinishedEvent) => void): Promise<UnlistenFn> {
   return listen<import("@/types/agentUpgrade").AgentUpgradeFinishedEvent>("agent-upgrade:finished", (event) => handler(event.payload));
+}
+
+export type WorkspaceControl = import("@/store/types").SidebarSection | "pet";
+export type WorkspaceControlEvent = { phase: "fallback" } | {
+  action: WorkspaceControl;
+  phase: "click" | "enter" | "leave";
+};
+
+export interface WorkspaceControls {
+  scaleMilli: number;
+  theme: Record<"app" | "header" | "card" | "border" | "sideBorder" | "text" | "secondary" |
+    "hover" | "active" | "accent" | "onAccent" | "closeHover" | "closePressed" | "closeText", number>;
+  maximized?: boolean;
+  rail?: { active: import("@/store/types").SidebarSection; changes: number };
+  pet?: { visible: boolean; rows: readonly string[]; palette: Record<string, number> };
+}
+
+export type WorkspaceRegionKind = "Title" | "Status" | "Tabs" | "Rail" | "Sidebar" |
+  "EditorToolbar" | "DiffToolbar";
+
+export interface WorkspaceRegion {
+  kind: WorkspaceRegionKind;
+  rect: [number, number, number, number];
+  items: import("@/lib/workspaceScene").SceneItem[];
+  lists?: import("@/lib/workspaceRows").SidebarList[];
+  widgets?: import("@/lib/workspaceRows").GitWidgetFrame[];
+}
+
+export function syncWorkspaceChrome(width: number, height: number, controls: WorkspaceControls | null,
+  generation: number, regions: WorkspaceRegion[]) {
+  return invoke<boolean>("sync_workspace_chrome", { frame: { width, height, controls, generation, regions } });
+}
+
+export function syncWorkspaceTerminals(frame: import("@/lib/workspaceTerminal").TerminalFrame) {
+  return invoke<boolean>("sync_workspace_terminals", { frame });
+}
+
+export async function onWorkspaceTerminalsPresented(handler: (generation: number) => void) {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  return getCurrentWebviewWindow().listen<number>("gpui-terminals-presented", ({ payload }) => handler(payload));
+}
+
+export async function onWorkspacePresented(handler: (generation: number) => void) {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  return getCurrentWebviewWindow().listen<number>("gpui-presented", ({ payload }) => handler(payload));
+}
+
+export async function onWorkspaceClientSize(handler: (size: { width: number; height: number }) => void) {
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const current = getCurrentWindow();
+  let resized = false;
+  const off = await current.onResized(({ payload }) => {
+    resized = true;
+    handler(payload);
+  });
+  // 首次查询返回时不要覆盖更晚的原生缩放事件。
+  try {
+    const initial = await current.innerSize();
+    if (!resized) handler(initial);
+    return off;
+  } catch (error) {
+    off();
+    throw error;
+  }
+}
+
+export async function onWorkspaceSidebarInput(handler: (event: import("@/lib/workspaceSidebarInput").SidebarEvent) => void) {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  return getCurrentWebviewWindow().listen<import("@/lib/workspaceSidebarInput").SidebarEvent>(
+    "gpui-sidebar-input", ({ payload }) => handler(payload),
+  );
+}
+
+export async function onWorkspaceControl(handler: (action: WorkspaceControlEvent) => void) {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  return getCurrentWebviewWindow().listen<WorkspaceControlEvent>("gpui-control", ({ payload }) => handler(payload));
+}
+
+export async function reportWorkspaceRender(stage: string) {
+  const { emit } = await import("@tauri-apps/api/event");
+  await emit("gpui-render-diagnostic", stage);
 }

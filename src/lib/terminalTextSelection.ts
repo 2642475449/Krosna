@@ -67,7 +67,7 @@ export function installTerminalTextSelection(term: Terminal): () => void {
     frame = null;
     overlay.replaceChildren();
     const range = term.getSelectionPosition();
-    if (nativeSelection || !range) return;
+    if (nativeSelection || !range || screen.closest("[data-gpui-terminal][data-native-paint]")) return;
     const buffer = term.buffer.active;
     const selectedRows = getTerminalTextSelectionRows(range, buffer.viewportY, term.rows, term.cols, (row) => buffer.getLine(row));
     const bounds = screen.getBoundingClientRect();

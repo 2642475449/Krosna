@@ -11,7 +11,8 @@ import { getAppShortcut } from "@/lib/appShortcuts";
 import { useAppStore, type Language, type SidebarSection, type ThemeCategory } from "@/store";
 import { checkForApplicationUpdate } from "@/lib/applicationUpdater";
 import { useApplicationUpdateStore } from "@/store/slices/applicationUpdate";
-import { isSettingsTab, isWorkspaceSettingsVisible } from "@/lib/workspaceSettings";
+import { activateWorkspaceControl } from "@/lib/workspaceControls";
+import { useWorkspaceChromeStore } from "@/store/slices/workspaceChrome";
 import i18n, { toI18nLanguage } from "@/i18n";
 
 interface RailButtonProps {
@@ -393,9 +394,8 @@ function MenuItem({
 function PrimarySidebarRail() {
   const { t } = useTranslation();
   const activeSidebarSection = useAppStore((s) => s.activeSidebarSection);
-  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
-  const setActiveSidebarSection = useAppStore((s) => s.setActiveSidebarSection);
-  const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
+  const nativeRail = useWorkspaceChromeStore((s) => s.rail);
+  const nativeTooltip = useWorkspaceChromeStore((s) => s.tooltip);
   const gitChangeCount = useAppStore((s) => s.gitChangeCount);
   const [quickSettingsOpen, setQuickSettingsOpen] = useState(false);
   const [quickSettingsTooltipOpen, setQuickSettingsTooltipOpen] = useState(false);
@@ -403,9 +403,6 @@ function PrimarySidebarRail() {
   const quickSettingsButtonRef = useRef<HTMLButtonElement>(null);
   const quickSettingsMenuId = useId();
   const checkingForUpdate = useApplicationUpdateStore((state) => state.phase === "checking");
-  const settingsVisible = useAppStore(isWorkspaceSettingsVisible);
-  const settingsTabId = useAppStore((s) => Object.keys(s.tabsById).find((id) => isSettingsTab(id, s.tabsById)));
-  const closeTab = useAppStore((s) => s.closeTab);
 
   const handleQuickSettingsOpenChange = useCallback((open: boolean) => {
     if (open) {
@@ -462,29 +459,7 @@ function PrimarySidebarRail() {
     });
   }, [checkingForUpdate, handleCloseQuickSettings, t]);
 
-  const handleActivate = useCallback(
-    (section: SidebarSection) => {
-      if (settingsVisible && settingsTabId) {
-        closeTab(settingsTabId);
-      }
-      if (section === activeSidebarSection) {
-        setSidebarCollapsed(!sidebarCollapsed);
-        return;
-      }
-
-      setActiveSidebarSection(section);
-      setSidebarCollapsed(false);
-    },
-    [
-      activeSidebarSection,
-      closeTab,
-      setActiveSidebarSection,
-      setSidebarCollapsed,
-      settingsTabId,
-      settingsVisible,
-      sidebarCollapsed,
-    ]
-  );
+  const handleActivate = (section: SidebarSection) => activateWorkspaceControl(useAppStore.getState(), section);
 
   const gitLabel = t("sidebar.gitSection", "Git");
 
@@ -492,31 +467,34 @@ function PrimarySidebarRail() {
     <aside
       className="app-shell-chrome app-sidebar-rail flex h-full w-12 shrink-0 flex-col items-center justify-between py-2"
     >
-      <div className="flex flex-col items-center gap-1.5">
+      <div className="flex flex-col items-center gap-1.5" data-gpui-control>
         <RailButton
           active={activeSidebarSection === "sessions"}
+          tooltipOpen={nativeRail ? nativeTooltip === "sessions" : undefined}
           title={t("sidebar.sessionsSection")}
           onClick={() => handleActivate("sessions")}
         >
-          <WorkbenchGlyph kind="terminal" />
+          {!nativeRail && <WorkbenchGlyph kind="terminal" />}
         </RailButton>
         <RailButton
           active={activeSidebarSection === "project"}
+          tooltipOpen={nativeRail ? nativeTooltip === "project" : undefined}
           title={t("common.file")}
           onClick={() => handleActivate("project")}
         >
-          <WorkbenchGlyph kind="folder" />
+          {!nativeRail && <WorkbenchGlyph kind="folder" />}
         </RailButton>
         <div className="relative">
           <RailButton
             active={activeSidebarSection === "git"}
+            tooltipOpen={nativeRail ? nativeTooltip === "git" : undefined}
             title={gitLabel}
             label={gitLabel}
             onClick={() => handleActivate("git")}
           >
-            <WorkbenchGlyph kind="git" />
+            {!nativeRail && <WorkbenchGlyph kind="git" />}
           </RailButton>
-          {gitChangeCount > 0 && (
+          {!nativeRail && gitChangeCount > 0 && (
             <span
               aria-hidden="true"
               className="app-rail-badge-count pointer-events-none absolute bottom-0 right-0 flex h-5 min-w-5 items-center justify-center rounded-full px-1"

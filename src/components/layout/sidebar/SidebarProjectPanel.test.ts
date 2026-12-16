@@ -34,6 +34,8 @@ vi.mock("react-i18next", () => {
   return { useTranslation: () => ({ t }) };
 });
 import SidebarProjectPanel from "./SidebarProjectPanel";
+import { sidebarSources } from "@/lib/workspaceRows";
+import { useWorkspaceChromeStore } from "@/store/slices/workspaceChrome";
 import {
   computeMarqueeRect,
   getRenameSelectionRange,
@@ -52,7 +54,10 @@ const file = entry("package.json");
 const child = entry("index.ts", "file", folder.path);
 const listing = (path: string, entries: FileTreeEntry[]) => ({ rootPath: project.path, directoryPath: path, entries });
 const tree = () => host.querySelector<HTMLElement>('[role="tree"]')!;
-const activePath = () => document.getElementById(tree().getAttribute("aria-activedescendant") ?? "")?.querySelector<HTMLElement>("[data-path]")?.dataset.path;
+const activePath = () => {
+  const item = document.getElementById(tree().getAttribute("aria-activedescendant") ?? "");
+  return item?.dataset.path ?? item?.querySelector<HTMLElement>("[data-path]")?.dataset.path;
+};
 async function press(key: string, options: KeyboardEventInit = {}) {
   await act(async () => { tree().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options })); });
 }
@@ -101,6 +106,69 @@ afterEach(async () => {
   host.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("waits for native tree confirmation, preserves keyboard access and restores visuals on fallback", async () => {
+  Object.defineProperty(window, "__KROSNA_GPUI__", { value: true, configurable: true });
+  const { setLists } = useWorkspaceChromeStore.getState();
+  try {
+    await mount();
+    const group = tree().querySelector('[role="treeitem"]')!.parentElement!;
+    const source = sidebarSources.get(group);
+    expect(source?.count).toBe(2);
+    expect(source?.action).toBeUndefined();
+    await act(async () => setLists([source!.id], true));
+    expect(group.querySelectorAll(".app-file-tree-name")).toHaveLength(2);
+    await act(async () => setLists([source!.id]));
+    expect(group.querySelectorAll(".app-file-tree-name")).toHaveLength(0);
+    expect(sidebarSources.get(group)?.action).toBeDefined();
+    await act(async () => setLists([source!.id], false, [source!.id]));
+    expect(group.querySelectorAll("button")).toHaveLength(0);
+    expect(group.querySelector('[role="treeitem"]')?.getAttribute("aria-label")).toBe(folder.name);
+    await press("ArrowDown");
+    expect(activePath()).toBe(file.path);
+    await press("Enter");
+    expect(mocks.open).toHaveBeenCalledExactlyOnceWith(file.path, { preview: false });
+    await act(async () => setLists([], true));
+    expect(group.querySelectorAll(".app-file-tree-name")).toHaveLength(2);
+  } finally {
+    Reflect.deleteProperty(window, "__KROSNA_GPUI__");
+    await act(async () => setLists([]));
+  }
+});
+
+it("routes native shift-selection, right-click and marquee cancellation to the displayed files", async () => {
+  Object.defineProperty(window, "__KROSNA_GPUI__", { value: true, configurable: true });
+  const { setLists } = useWorkspaceChromeStore.getState();
+  try {
+    await mount();
+    const group = tree().querySelector('[role="treeitem"]')!.parentElement!;
+    const { id } = sidebarSources.get(group)!;
+    await act(async () => setLists([id], false, [id]));
+    const native = () => sidebarSources.get(group)!.action!;
+    const click = {
+      phase: "click" as const, part: "file" as const, route: 1, slot: 1, view: 1, top: 0, serial: 0,
+      ctrl: false, shift: true, double: false, clientX: 10, clientY: 30, x: 15, y: 45,
+    };
+    await act(async () => { native()(1, click); });
+    expect(group.querySelectorAll('[aria-selected="true"]')).toHaveLength(2);
+    expect(mocks.open).not.toHaveBeenCalled();
+    await act(async () => {
+      const gesture = native()(1, { ...click, phase: "marquee", shift: false });
+      gesture?.move({ clientX: 120, clientY: 52 });
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      gesture?.move({ clientX: 130, clientY: 60 });
+      gesture?.drop({ clientX: 130, clientY: 60 });
+    });
+    expect(mocks.drag).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="explorer-marquee-box"]')).toBeNull();
+    expect(group.querySelectorAll('[aria-selected="true"]')).toHaveLength(2);
+    await openContextMenu(group.querySelector<HTMLElement>('[data-gpui-index="1"]')!);
+    expect(document.querySelector('[role="menu"]')?.textContent).toContain("sidebar.gitFileHistory");
+  } finally {
+    Reflect.deleteProperty(window, "__KROSNA_GPUI__");
+    await act(async () => setLists([]));
+  }
 });
 
 it("navigates visible parent/child rows without opening files and opens only on Enter", async () => {
@@ -408,6 +476,12 @@ it("computes rename selection range without extension and triggers rename on F2"
   expect(renameInput!.value).toBe("package.json");
   expect(renameInput!.selectionStart).toBe(0);
   expect(renameInput!.selectionEnd).toBe(7);
+  await act(async () => {
+    renameInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+  });
+  expect(mocks.rename).not.toHaveBeenCalled();
+  expect(activePath()).toBe(file.path);
+  expect(document.activeElement).toBe(tree());
 });
 
 it("previews file and toggles folder on Space, and retries failed directory load", async () => {

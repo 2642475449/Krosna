@@ -84,10 +84,6 @@ impl VoiceOverlayState {
         }
         false
     }
-
-    fn owner_matches(&self, owner_label: &str) -> bool {
-        self.owner_label.lock().as_deref() == Some(owner_label)
-    }
 }
 
 impl WindowRegistry {
@@ -656,7 +652,7 @@ pub fn ensure_voice_overlay_window(
     // 工作窗口在录音期间会周期性重声明可见性以自愈丢失的 show 调用。
     // 已可见时跳过尺寸与位置计算，避免胶囊在用户切换前台窗口时跳屏。
     if !overlay_window.is_visible().unwrap_or(false) {
-        let (x, y) = voice_overlay_position(&app, &window)?;
+        let (x, y) = voice_overlay_position(&app, Some(&window))?;
         overlay_window
             .set_size(Size::Physical(PhysicalSize::new(
                 VOICE_OVERLAY_WIDTH,
@@ -686,14 +682,7 @@ pub fn hide_voice_overlay_window(
     window: WebviewWindow,
     overlay_state: State<'_, Arc<VoiceOverlayState>>,
 ) {
-    if !overlay_state.owner_matches(window.label()) {
-        return;
-    }
-
-    overlay_state.clear_owner_if_matches(window.label());
-    if let Some(overlay_window) = app.get_webview_window(VOICE_OVERLAY_LABEL) {
-        let _ = overlay_window.hide();
-    }
+    cleanup_voice_overlay_owner(&app, window.label(), &overlay_state);
 }
 
 fn launcher_context(window_label: &str) -> WindowProjectContext {
@@ -711,11 +700,24 @@ fn project_window_label(project_path: &str) -> String {
     format!("project:{:x}", hasher.finish())
 }
 
+#[cfg(windows)]
+pub(super) fn native_voice_center(app: &tauri::AppHandle) -> Result<(i32, i32), String> {
+    let (x, y) = voice_overlay_position(app, None)?;
+    Ok((
+        x + VOICE_OVERLAY_WIDTH as i32 / 2,
+        y + VOICE_OVERLAY_HEIGHT as i32 / 2,
+    ))
+}
+
 fn voice_overlay_position(
     app: &tauri::AppHandle,
-    window: &WebviewWindow,
+    window: Option<&WebviewWindow>,
 ) -> Result<(i32, i32), String> {
-    let monitor = if window.label() == VOICE_WORKER_LABEL {
+    let monitor = if let Some(owner) = window.filter(|w| w.label() != VOICE_WORKER_LABEL) {
+        owner
+            .current_monitor()
+            .map_err(|e| format!("获取显示器信息失败: {e}"))?
+    } else {
         let foreground_monitor = foreground_window_center()
             .and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten());
         if foreground_monitor.is_some() {
@@ -723,12 +725,8 @@ fn voice_overlay_position(
         } else {
             app.primary_monitor()
                 .map_err(|e| format!("获取主显示器信息失败: {e}"))?
-                .or_else(|| window.current_monitor().ok().flatten())
+                .or_else(|| window.and_then(|w| w.current_monitor().ok().flatten()))
         }
-    } else {
-        window
-            .current_monitor()
-            .map_err(|e| format!("获取显示器信息失败: {e}"))?
     };
 
     let Some(monitor) = monitor else {

@@ -7,6 +7,11 @@ import {
   PushpinFilled,
 } from "@ant-design/icons";
 import { Dropdown, Empty, Tooltip } from "antd";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useWorkspaceRows } from "@/hooks/useWorkspaceRows";
+import type { SidebarHover, SidebarPart } from "@/lib/workspaceSidebarInput";
+import { SIDEBAR_ROWS_CHANGED, visibleRows } from "@/lib/workspaceRows";
+import { getSessionFeedback } from "@/lib/sessionFeedback";
 import { WorkbenchEmptyArtwork } from "@/components/ui/WorkbenchGlyph";
 import type { MenuProps } from "antd";
 import dayjs from "dayjs";
@@ -57,9 +62,158 @@ interface SidebarSessionsPanelProps {
   getSessionMenuItems: (session: Session) => MenuProps["items"];
 }
 
+const SESSION_ROW_HEIGHT = 48;
+
+function relativeTimeLabel(timestamp: number, locale: string) {
+  return dayjs(timestamp)
+    .locale(locale.startsWith("zh") ? "zh-cn" : locale.startsWith("ja") ? "ja" : "en")
+    .fromNow();
+}
+
+interface SessionSlot {
+  index: number;
+  compact: boolean;
+  live: boolean;
+  input: boolean;
+  part?: SidebarPart;
+  tooltip?: SidebarPart;
+  enter?: () => void;
+  leave?: () => void;
+}
+
+function SessionRows({ sessions, collapsed, activeId, locale, attention, renderItem, activate }: {
+  activate: (session: Session, part: SidebarPart) => void;
+  sessions: Session[];
+  collapsed: boolean;
+  activeId: string | null;
+  locale: string;
+  attention: Map<string, AttentionItem>;
+  renderItem: (session: Session, slot: SessionSlot) => ReactNode;
+}) {
+  const preview = typeof window !== "undefined" && "__KROSNA_GPUI__" in window;
+  // 键盘进入组内时保留完整 Tab 顺序，滚动不能卸载仍有焦点的操作按钮。
+  const [focusWithin, setFocusWithin] = useState(false);
+  const virtual = preview && !focusWithin && sessions.length > 40 &&
+    window.CSS?.supports?.("height", "calc(attr(data-rows type(<number>), 0) * 48px)");
+  const [range, setRange] = useState({ start: 0, end: 32 });
+  const [hover, setHover] = useState<string | null>(null);
+  const pendingFocus = useRef<{ row: HTMLElement; reverse: boolean } | null>(null);
+  const [tooltip, setTooltip] = useState<SidebarHover>();
+  const { ref, native, interactive, hover: pointer } = useWorkspaceRows(collapsed || focusWithin ? null : {
+    keyAt: (index) => sessions[index]?.id,
+    action(index, event) {
+      if (event.phase === "click") activate(sessions[index], event.part);
+    },
+    count: sessions.length,
+    rowHeight: SESSION_ROW_HEIGHT,
+    read(index) {
+      const session = sessions[index];
+      const status = getSessionFeedback(session, attention.get(session.id))?.state;
+      return {
+        kind: "session", name: session.name, agent: session.agentId ?? "claude",
+        active: session.id === activeId, time: relativeTimeLabel(getSessionTime(session).timestamp, locale),
+        status: status === "unknown" ? undefined : status,
+      };
+    },
+  });
+  const hovered = interactive ? pointer?.key : hover;
+  useEffect(() => {
+    if (!pointer || pointer.part === "session") return;
+    const timer = window.setTimeout(() => setTooltip(pointer), 500);
+    return () => window.clearTimeout(timer);
+  }, [pointer]);
+  useLayoutEffect(() => {
+    const focus = pendingFocus.current;
+    if (!focus || !focusWithin) return;
+    pendingFocus.current = null;
+    const buttons = focus.row.querySelectorAll("button");
+    buttons[focus.reverse ? buttons.length - 1 : 0]?.focus({ preventScroll: true });
+  }, [focusWithin]);
+  const start = virtual ? Math.min(range.start, sessions.length) : 0;
+  const end = virtual ? Math.min(range.end, sessions.length) : sessions.length;
+  useLayoutEffect(() => {
+    const node = ref.current;
+    const viewport = node?.closest<HTMLElement>(".app-project-tree-scroll");
+    if (!node || !viewport || !virtual || collapsed) return;
+    const measure = () => {
+      const view = viewport.getBoundingClientRect();
+      const top = node.getBoundingClientRect().top;
+      const next = visibleRows(sessions.length, view.top - top, view.bottom - top, SESSION_ROW_HEIGHT, 6);
+      setRange((prev) => prev.start === next.start && prev.end === next.end ? prev : next);
+    };
+    measure();
+    const sizing = new ResizeObserver(measure);
+    sizing.observe(viewport);
+    sizing.observe(node.closest(".app-sidebar-panel") ?? node);
+    viewport.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      sizing.disconnect();
+      viewport.removeEventListener("scroll", measure);
+    };
+  }, [collapsed, ref, sessions.length, virtual]);
+
+  useEffect(() => {
+    const node = ref.current;
+    if (!native || !node) return;
+    // 前台刚读过的完成标记会自行过期。每组只维护一个最近的刷新计时器。
+    let timer: number | undefined;
+    const schedule = () => {
+      let expires = Infinity;
+      for (let i = start; i < end; i++) {
+        const session = sessions[i];
+        const feedback = getSessionFeedback(session, attention.get(session.id));
+        if (feedback?.expiresAt) expires = Math.min(expires, feedback.expiresAt);
+      }
+      if (Number.isFinite(expires)) {
+        timer = window.setTimeout(() => {
+          node.dispatchEvent(new Event(SIDEBAR_ROWS_CHANGED, { bubbles: true }));
+          schedule();
+        }, Math.max(1, expires - Date.now()));
+      }
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, [attention, end, native, ref, sessions, start]);
+
+  return (
+    <div
+      ref={ref}
+      className="app-accordion__inner"
+      onFocusCapture={preview ? (event) => {
+        const row = event.target;
+        if (row.hasAttribute("data-gpui-focus")) {
+          const reverse = event.relatedTarget instanceof Node &&
+            !!(row.compareDocumentPosition(event.relatedTarget) & Node.DOCUMENT_POSITION_FOLLOWING);
+          pendingFocus.current = { row, reverse };
+        }
+        setFocusWithin(true);
+      } : undefined}
+      onBlurCapture={preview ? (event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusWithin(false);
+      } : undefined}
+    >
+      {(!preview || !collapsed) && <>
+        {start > 0 && <div aria-hidden="true" className="app-session-spacer" data-rows={start} />}
+        {sessions.slice(start, end).map((session, offset) => renderItem(session, {
+          index: start + offset,
+          compact: native && hovered !== session.id,
+          live: native && hovered === session.id,
+          input: interactive,
+          part: pointer?.key === session.id ? pointer.part : undefined,
+          tooltip: pointer && tooltip === pointer && pointer.key === session.id ? pointer.part : undefined,
+          enter: preview && !interactive ? () => setHover(session.id) : undefined,
+          leave: preview && !interactive ? () => setHover(null) : undefined,
+        }))}
+        {end < sessions.length && <div aria-hidden="true" className="app-session-spacer" data-rows={sessions.length - end} />}
+      </>}
+    </div>
+  );
+}
+
 function SidebarSessionsPanel({
   currentProject,
   sessions,
+  attentionItems,
   activeSessionId,
   locale,
   noProjectText,
@@ -86,6 +240,13 @@ function SidebarSessionsPanel({
   getSessionMenuItems,
 }: SidebarSessionsPanelProps) {
   const { t } = useTranslation();
+  const attention = useMemo(() => {
+    const items = new Map<string, AttentionItem>();
+    for (const item of attentionItems) {
+      if (!items.has(item.sessionId)) items.set(item.sessionId, item);
+    }
+    return items;
+  }, [attentionItems]);
   if (!currentProject) {
     return (
       <Empty
@@ -113,15 +274,20 @@ function SidebarSessionsPanel({
     getStaleSessionThresholdMs(staleSessionDays),
   );
 
-  function renderSessionItem(session: Session) {
+  function activate(session: Session, part: SidebarPart) {
+    if (part === "pin") onTogglePinSession(session.id);
+    else if (part === "archive") onArchiveSession(session.id);
+    else onOpenSession(session.id);
+  }
+
+  function renderSessionItem(session: Session, slot: SessionSlot) {
     const isActive = activeSessionId === session.id;
     const titleColor = isActive ? "var(--cs-text-primary)" : "var(--cs-text-secondary)";
     const { timestamp, kind } = getSessionTime(session);
-    const relative = dayjs(timestamp)
-      .locale(locale.startsWith("zh") ? "zh-cn" : locale.startsWith("ja") ? "ja" : "en")
-      .fromNow();
-    const timeLabel = relative;
-    const timeTooltip = kind === "activity"
+    const timeLabel = relativeTimeLabel(timestamp, locale);
+    const pointerTooltip = slot.tooltip === "pin" ? (session.pinned ? unpinSessionText : pinSessionText)
+      : slot.tooltip === "archive" ? archiveSessionText : slot.tooltip === "title" ? session.name : undefined;
+    const timeTooltip = slot.compact ? "" : kind === "activity"
       ? `${t("sidebar.sessionLastActivity", { time: dayjs(timestamp).format("YYYY-MM-DD HH:mm:ss") })}\n${t("sidebar.sessionCreatedAt", { time: dayjs(session.createdAt).format("YYYY-MM-DD HH:mm:ss") })}`
       : t("sidebar.sessionCreatedAt", { time: dayjs(timestamp).format("YYYY-MM-DD HH:mm:ss") });
 
@@ -133,37 +299,53 @@ function SidebarSessionsPanel({
       >
         <div
           data-active={isActive ? "true" : "false"}
-          className="app-sidebar-list-item app-session-list-item group flex items-center gap-2 cursor-pointer"
+          data-gpui-index={slot.index}
+          data-gpui-live={slot.live ? "" : undefined}
+          data-gpui-hover={slot.part}
+          data-gpui-focus={slot.input && slot.compact ? "" : undefined}
+          tabIndex={slot.input && slot.compact ? 0 : undefined}
+          role={slot.input && slot.compact ? "group" : undefined}
+          aria-label={slot.compact ? [session.name, timeLabel].join(" ") : undefined}
+          onMouseEnter={slot.enter}
+          onMouseLeave={slot.leave}
+          className="app-sidebar-list-item app-session-list-item group relative flex items-center gap-2 cursor-pointer"
           onClick={() => onOpenSession(session.id)}
         >
-          <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
-            <AgentActivityIcon
-              agentId={session.agentId ?? "claude"}
-              active={session.active}
-              status={session.status}
-              size={17}
-            />
-          </span>
-          <div className="flex-1 min-w-0">
-            <div
-              className="flex min-w-0 items-center text-[13px] font-medium"
-              style={{ color: titleColor }}
-            >
-              <Tooltip title={session.name} mouseEnterDelay={0.5}>
-                <span className="min-w-0 flex-1 truncate">{session.name}</span>
-              </Tooltip>
+          {/* 原生悬停提示放在侧栏外，避免浮层与命中区域互相遮挡。 */}
+          {pointerTooltip && (
+            <Tooltip open trigger={[]} title={pointerTooltip} placement="right" align={{ offset: [24, 0] }} autoAdjustOverflow={false}>
+              <span className="absolute right-0 h-1 w-1 pointer-events-none" aria-hidden="true" />
+            </Tooltip>
+          )}
+          {!slot.compact && <>
+            <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+              <AgentActivityIcon
+                agentId={session.agentId ?? "claude"}
+                active={session.active}
+                status={session.status}
+                size={17}
+              />
+            </span>
+            <div className="flex-1 min-w-0">
+              <div
+                className="flex min-w-0 items-center text-[13px] font-medium"
+                style={{ color: titleColor }}
+              >
+                <Tooltip title={session.name} mouseEnterDelay={0.5}>
+                  <span className="min-w-0 flex-1 truncate">{session.name}</span>
+                </Tooltip>
+              </div>
             </div>
-          </div>
-
-          <div className="app-session-trailing ml-auto grid shrink-0 items-center">
-            <div className="app-session-summary flex items-center justify-end gap-2">
+          </>}
+          {(!slot.input || !slot.compact) && <div className="app-session-trailing ml-auto grid shrink-0 items-center">
+            {!slot.compact && <div className="app-session-summary flex items-center justify-end gap-2">
               <Tooltip title={<span className="whitespace-pre-line">{timeTooltip}</span>} mouseEnterDelay={0.5}>
                 <span className="app-session-time whitespace-nowrap text-xs">
                   {timeLabel}
                 </span>
               </Tooltip>
               <AgentSessionStatus session={session} />
-            </div>
+            </div>}
             <div className="app-session-actions flex items-center justify-end">
               <Tooltip title={session.pinned ? unpinSessionText : pinSessionText} mouseEnterDelay={0.5}>
                 <button
@@ -178,7 +360,7 @@ function SidebarSessionsPanel({
                   onMouseEnter={(e) => (e.currentTarget.style.color = "var(--cs-primary)")}
                   onMouseLeave={(e) => (e.currentTarget.style.color = "var(--cs-text-tertiary)")}
                 >
-                  {session.pinned ? <PushpinFilled className="text-sm" /> : <PushpinOutlined className="text-sm" />}
+                  {!slot.compact && (session.pinned ? <PushpinFilled className="text-sm" /> : <PushpinOutlined className="text-sm" />)}
                 </button>
               </Tooltip>
               <Tooltip title={archiveSessionText} mouseEnterDelay={0.5}>
@@ -194,11 +376,11 @@ function SidebarSessionsPanel({
                   onMouseEnter={(e) => (e.currentTarget.style.color = "var(--cs-primary)")}
                   onMouseLeave={(e) => (e.currentTarget.style.color = "var(--cs-text-tertiary)")}
                 >
-                  <InboxOutlined className="text-sm" />
+                  {!slot.compact && <InboxOutlined className="text-sm" />}
                 </button>
               </Tooltip>
             </div>
-          </div>
+          </div>}
         </div>
       </Dropdown>
     );
@@ -237,9 +419,10 @@ function SidebarSessionsPanel({
             <DownOutlined className="app-disclosure-chevron text-[9px]" data-open={!pinnedCollapsed} />
           </div>
           <div className="app-accordion" data-open={!pinnedCollapsed ? "true" : "false"} aria-hidden={pinnedCollapsed}>
-            <div className="app-accordion__inner">
-              {pinnedSessions.map(renderSessionItem)}
-            </div>
+            <SessionRows
+              sessions={pinnedSessions} collapsed={pinnedCollapsed} activeId={activeSessionId}
+              locale={locale} attention={attention} renderItem={renderSessionItem} activate={activate}
+            />
           </div>
         </>
       )}
@@ -272,9 +455,10 @@ function SidebarSessionsPanel({
             <DownOutlined className="app-disclosure-chevron text-[9px]" data-open={!sessionsCollapsed} />
           </div>
           <div className="app-accordion" data-open={!sessionsCollapsed ? "true" : "false"} aria-hidden={sessionsCollapsed}>
-            <div className="app-accordion__inner">
-              {recentSessions.map(renderSessionItem)}
-            </div>
+            <SessionRows
+              sessions={recentSessions} collapsed={sessionsCollapsed} activeId={activeSessionId}
+              locale={locale} attention={attention} renderItem={renderSessionItem} activate={activate}
+            />
           </div>
         </>
       )}
@@ -323,9 +507,10 @@ function SidebarSessionsPanel({
             <DownOutlined className="app-disclosure-chevron text-[9px]" data-open={!staleCollapsed} />
           </div>
           <div className="app-accordion" data-open={!staleCollapsed ? "true" : "false"} aria-hidden={staleCollapsed}>
-            <div className="app-accordion__inner">
-              {staleSessions.map(renderSessionItem)}
-            </div>
+            <SessionRows
+              sessions={staleSessions} collapsed={staleCollapsed} activeId={activeSessionId}
+              locale={locale} attention={attention} renderItem={renderSessionItem} activate={activate}
+            />
           </div>
         </>
       )}

@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next";
 import type { GitCommitMessageProfile, GitRepositoryOperationState } from "@/types";
 import { getGitOperationLabelKey, isGitOperationInProgress } from "@/lib/gitOperationState";
 
+import { useGitWidget } from "@/hooks/useWorkspaceRows";
 import { getGitPrimaryAction } from "@/lib/gitPrimaryAction";
 
 interface GitCommitComposerProps {
@@ -110,7 +111,7 @@ export function GitCommitComposer({
   const commitDisabledReason = operationInProgress
     ? operationBlockedReason
     : committing
-    ? "Git 操作进行中，请稍候"
+    ? t("sidebar.gitBusy")
     : !hasLocalChanges
       ? t("sidebar.gitNoChanges")
       : !trimmedMessage
@@ -120,9 +121,9 @@ export function GitCommitComposer({
   const syncDisabledReason = operationInProgress
     ? operationBlockedReason
     : committing
-    ? "Git 操作进行中，请稍候"
+    ? t("sidebar.gitBusy")
     : !hasSyncChanges
-      ? "当前没有可同步的远程变更"
+      ? t("sidebar.gitNoSyncChanges")
       : null;
 
   const primaryActionDisabledReason = primaryAction === "commit" ? commitDisabledReason : operationInProgress ? operationBlockedReason : committing ? t("sidebar.gitBusy") : t("sidebar.gitNoChanges");
@@ -349,20 +350,38 @@ export function GitCommitComposer({
         ? t("sidebar.gitCommitScopeAll", { count: unstagedChangeCount })
         : t("sidebar.gitCommitShortcut", { defaultValue: "Ctrl+Enter" });
 
+  const placeholder = t("sidebar.gitCommitPlaceholderShort", { branch: branchName });
+  const aiLabel = t("sidebar.gitGenerateShort");
+  const composer = useGitWidget((el) => ({
+    kind: "composer", text: commitMessage || placeholder, placeholder: !commitMessage,
+    scroll: Math.round(el.querySelector("textarea")?.scrollTop ?? 0),
+    scope: commitScopeText, mixed: hasMixedChanges, ai: aiLabel,
+    enabled: canGenerateCommitMessage, loading: generatingCommitMessage,
+    hot: el.querySelector(".git-commit-ai-btn:hover") ? "generate"
+      : el.querySelector(".git-commit-ai-menu-btn:hover") ? "profiles" : undefined,
+  }));
+  const actions = useGitWidget((el) => ({
+    kind: "actions", name: primaryActionText, action: primaryAction, ready: canPrimaryAction,
+    menu: canOpenCommitMenu, loading: committing,
+    hot: el.querySelector(".git-commit-primary-btn:hover") ? "primary"
+      : el.querySelector(".git-commit-menu-btn:hover") ? "menu" : undefined,
+  }));
+
   return (
     <div className="git-composer-shell">
-      <div className={`git-commit-composer mb-2 ${composerShake ? "app-error-shake" : ""}`}>
+      {/* 超长草稿留在原始输入框，避免超出宿主的单控件字节上限。 */}
+      <div ref={composer.ref} data-gpui-web={commitMessage.length > 16_384 || undefined} className={`git-commit-composer mb-2 ${composerShake ? "app-error-shake" : ""}`}>
         <div className="git-commit-composer-body">
           <Input.TextArea
             className="git-commit-composer-input"
-            aria-label={t("sidebar.gitCommitPlaceholderShort", { branch: branchName })}
+            aria-label={placeholder}
             value={commitMessage}
             onChange={(e) => onCommitMessageChange(e.target.value)}
-            placeholder={t("sidebar.gitCommitPlaceholderShort", { branch: branchName })}
+            placeholder={placeholder}
             autoSize={{ minRows: 2, maxRows: 8 }}
             variant="borderless"
             onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && canCommit) {
+              if (!e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter" && canCommit) {
                 e.preventDefault();
                 void handleCommit();
               }
@@ -404,7 +423,7 @@ export function GitCommitComposer({
                 onClick={() => void handleGenerateCommitMessage()}
                 disabled={!canGenerateCommitMessage}
               >
-                {generatingCommitMessage ? <LoadingOutlined /> : "AI"}
+                {generatingCommitMessage && !composer.native ? <LoadingOutlined /> : aiLabel}
               </Button>
             </Tooltip>
             <Dropdown
@@ -421,21 +440,22 @@ export function GitCommitComposer({
                 size="small"
                 className="git-commit-ai-menu-btn"
                 aria-label={t("sidebar.gitChooseCommitMessageProfile")}
-                icon={<DownOutlined className="text-[10px]" />}
+                icon={composer.native ? undefined : <DownOutlined className="text-[10px]" />}
               />
             </Dropdown>
           </div>
         </div>
       </div>
 
-      <div className="git-commit-actions">
+      <div ref={actions.ref} className="git-commit-actions">
         <Tooltip title={canPrimaryAction ? primaryActionText : primaryActionDisabledReason} mouseEnterDelay={0.4}>
-          <span className="flex-1">
+          <span className="flex min-w-0 flex-1">
             <Button
               className="git-commit-primary-btn"
               data-ready={canPrimaryAction ? "true" : "false"}
               size="middle"
-              icon={primaryAction === "commit" || primaryAction === "none" ? <CheckOutlined /> : primaryAction === "sync" ? <SyncOutlined /> : undefined}
+              aria-label={primaryActionText}
+              icon={actions.native ? undefined : primaryAction === "commit" || primaryAction === "none" ? <CheckOutlined /> : primaryAction === "sync" ? <SyncOutlined /> : undefined}
               loading={committing}
               disabled={!canPrimaryAction}
               onClick={() => {
@@ -445,7 +465,7 @@ export function GitCommitComposer({
                 else void (primaryAction === "push" ? onPush() : onSyncChanges()).catch(() => undefined);
               }}
             >
-              <span key={primaryAction} className="app-text-swap">{primaryActionText}</span>
+              {!actions.native && <span key={primaryAction} className="app-text-swap">{primaryActionText}</span>}
             </Button>
           </span>
         </Tooltip>
@@ -462,7 +482,7 @@ export function GitCommitComposer({
             size="middle"
             disabled={!canOpenCommitMenu}
           >
-            <DownOutlined className="text-[10px]" />
+            {!actions.native && <DownOutlined className="text-[10px]" />}
           </Button>
         </Dropdown>
       </div>

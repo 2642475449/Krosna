@@ -15,6 +15,8 @@ import { useAuxiliaryDockStore } from "@/store/auxiliaryDock";
 import { Tooltip, message } from "antd";
 import { useTranslation } from "react-i18next";
 import { ApplicationUpdateBadge } from "@/components/updater/ApplicationUpdateBadge";
+import { useWorkspaceChrome } from "@/hooks/useWorkspaceChrome";
+import { useWorkspaceChromeStore } from "@/store/slices/workspaceChrome";
 
 function AuxiliaryPanelGlyph() {
   return (
@@ -40,6 +42,8 @@ function TitleBar() {
   const auxiliaryOpen = useAuxiliaryDockStore((state) => state.open);
   const toggleAuxiliary = useAuxiliaryDockStore((state) => state.toggle);
   const [isMaximized, setIsMaximized] = useState(false);
+  useWorkspaceChrome(isMaximized);
+  const nativeTitle = useWorkspaceChromeStore((state) => state.title);
 
   const titleText =
     windowMode === "project" && windowProject?.name
@@ -173,25 +177,32 @@ function TitleBar() {
         </div>
         <button
           className="app-window-control"
+          data-gpui-control
+          aria-label={t("titleBar.minimize")}
           onClick={handleMinimize}
         >
-          <MinusOutlined className="text-xs" />
+          {!nativeTitle && <MinusOutlined className="text-xs" />}
         </button>
         <button
           className="app-window-control"
+          data-maximized={isMaximized}
+          data-gpui-control
+          aria-label={isMaximized ? t("titleBar.restore") : t("titleBar.maximize")}
           onClick={handleMaximize}
         >
-          {isMaximized ? (
+          {!nativeTitle && (isMaximized ? (
             <SwitcherOutlined className="text-xs" />
           ) : (
             <BorderOutlined className="text-xs" />
-          )}
+          ))}
         </button>
         <button
           className="app-window-control app-window-control-close"
+          data-gpui-control
+          aria-label={t("common.close")}
           onClick={handleClose}
         >
-          <CloseOutlined className="text-xs" />
+          {!nativeTitle && <CloseOutlined className="text-xs" />}
         </button>
       </div>
     </div>

@@ -134,3 +134,18 @@ describe("sidebar conversation time", () => {
     expect(markup).toContain('data-open="false" aria-hidden="true"');
   });
 });
+
+it("keeps all original sessions outside GPUI and bounds the initial preview window", () => {
+  const sessions = Array.from({ length: 240 }, (_, i) => session({ id: String(i), name: "task-" + i }));
+  const count = () => (render(sessions[0], { sessions }).match(/class="app-sidebar-list-item/g) ?? []).length;
+  expect(count()).toBe(240);
+  try {
+    vi.stubGlobal("window", { __KROSNA_GPUI__: true, CSS: { supports: () => true } });
+    expect(count()).toBe(32);
+    expect(render(sessions[0], { sessions, sessionsCollapsed: true })).not.toContain("app-session-list-item");
+    vi.stubGlobal("window", { __KROSNA_GPUI__: true, CSS: { supports: () => false } });
+    expect(count()).toBe(240);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

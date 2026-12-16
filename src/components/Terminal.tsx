@@ -79,6 +79,7 @@ import { getAgentTerminalBehavior, isAiAgentId } from "@/lib/agents";
 import { isSessionTurnRunning } from "@/lib/sessions";
 import { canRestoreTerminalInputCursor, createTerminalAgentInterrupt } from "@/lib/terminalAgentInterrupt";
 import { getTerminalTheme, TERMINAL_FONT_FAMILY } from "@/lib/terminalTheme";
+import { registerWorkspaceTerminal } from "@/lib/workspaceTerminal";
 import {
   createTerminalAgentUserResponse,
   getAgentSubmitResponseBaseline,
@@ -1087,6 +1088,7 @@ function Terminal({ sessionId, onExit, onClose, allowIndependentFocus = false, r
     const filePathDisposable = term.registerLinkProvider(filePathProvider);
     // FitAddon 读取 parentElement 尺寸，必须挂载到无内边距、无边框的宿主节点。
     term.open(terminalHost);
+    if ("__KROSNA_GPUI__" in window) registerWorkspaceTerminal(terminalHost, term, lifetime.signal);
     const disposeLinkMouseSuppression = installTerminalLinkMouseSuppression(term);
     const detachScrollbar = attachTerminalScrollbar(container, term);
     const disposeTextSelection = installTerminalTextSelection(term);

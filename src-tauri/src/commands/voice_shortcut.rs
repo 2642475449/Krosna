@@ -107,6 +107,11 @@ pub fn handle_voice_shortcut_event(
         return;
     }
 
+    #[cfg(windows)]
+    if super::native_voice::handle_shortcut(app, event) {
+        return;
+    }
+
     let action = match event {
         ShortcutState::Pressed => "press",
         ShortcutState::Released => "release",

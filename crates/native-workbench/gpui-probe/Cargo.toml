@@ -1,0 +1,22 @@
+[package]
+name = "krosna-gpui-probe"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+gpui = { version="0.3", default-features=false, features=["windows-manifest"] }
+gpui_platform = { version="0.3", default-features=false }
+git2 = { version="0.19", default-features=false }
+tempfile = "3"
+portable-pty = "0.9"
+vt100 = "0.16"
+async-channel = "2"
+krosna-native-editor = { path="../../native-editor" }
+
+[profile.dev]
+debug = 0

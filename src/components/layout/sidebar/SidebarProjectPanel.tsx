@@ -25,7 +25,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, useId } from "react"
 import { createPortal } from "react-dom";
 import type {
   KeyboardEvent as ReactKeyboardEvent,
-  MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
   ReactNode,
 } from "react";
@@ -47,7 +46,9 @@ import {
   takePendingExplorerRevealPath,
 } from "@/lib/explorer";
 import type { ExplorerRevealPathDetail } from "@/lib/explorer";
-import { getFileIcon, type FolderTone } from "@/lib/fileIcon";
+import { getFileIcon, getFileVisual, type FolderTone } from "@/lib/fileIcon";
+import { useWorkspaceRows } from "@/hooks/useWorkspaceRows";
+import { chromeColor } from "@/lib/workspaceColor";
 import { showWorkbenchFeedback } from "@/lib/workbenchFeedback";
 import {
   computeMarqueeRect,
@@ -860,8 +861,7 @@ function SidebarProjectPanel({
       for (const node of nodes) {
         const { entry, isExpanded, children } = node;
         const isDirectory = entry.kind === "directory";
-        const visual = getFileIcon(entry.name, isDirectory, isExpanded, inheritedTone);
-        const rowTone = visual.tone ?? inheritedTone;
+        const rowTone = isDirectory ? getFileVisual(entry.name, true, isExpanded, inheritedTone).tone ?? inheritedTone : inheritedTone;
         const rowIgnored = !!entry.ignored || inheritedIgnored;
         result.push({
           kind: "node",
@@ -1028,7 +1028,7 @@ function SidebarProjectPanel({
     && !renameSubmitting;
 
   const handleSelectEntry = useCallback(
-    (entry: FileTreeEntry, event: ReactMouseEvent<HTMLButtonElement>) => {
+    (entry: FileTreeEntry, event: Pick<MouseEvent, "ctrlKey" | "metaKey" | "shiftKey">) => {
       const hasPrimaryModifier = event.ctrlKey || event.metaKey;
       const hasRangeModifier = event.shiftKey;
       const targetPath = entry.path;
@@ -1241,7 +1241,8 @@ function SidebarProjectPanel({
 
   const handleCancelRename = useCallback(() => {
     if (renameSubmitting) return;
-    renameCommitInFlightRef.current = false;
+    // 转移焦点会同步触发 onBlur。取消期间禁止提交，输入框卸载后由 effect 复位。
+    renameCommitInFlightRef.current = true;
     setRenamingEntry(null);
     setRenameValue("");
     treeContainerRef.current?.focus({ preventScroll: true });
@@ -1298,7 +1299,8 @@ function SidebarProjectPanel({
   );
 
   const handleStartResourceDrag = useCallback(
-    (event: ReactPointerEvent<HTMLElement>, entry: FileTreeEntry) => {
+    (event: Pick<ReactPointerEvent<HTMLElement>, "clientX" | "clientY" | "currentTarget" | "altKey" | "button"> &
+      { pointerId?: number }, entry: FileTreeEntry) => {
       if (event.button !== 0 || event.altKey || !currentProject || renamingEntry) return;
 
       const dragEntries =
@@ -1336,7 +1338,7 @@ function SidebarProjectPanel({
 
       const releaseCapture = () => {
         try {
-          if (sourceElement.hasPointerCapture?.(pointerId)) {
+          if (pointerId !== undefined && sourceElement.hasPointerCapture?.(pointerId)) {
             sourceElement.releasePointerCapture(pointerId);
           }
         } catch {
@@ -1364,6 +1366,7 @@ function SidebarProjectPanel({
         isDraggingResourceRef.current = true;
         previousUserSelect = document.body.style.userSelect;
         document.body.style.userSelect = "none";
+        if (pointerId === undefined) return;
         suppressNextClickPathRef.current = entry.path;
         try {
           sourceElement.setPointerCapture?.(pointerId);
@@ -1387,7 +1390,7 @@ function SidebarProjectPanel({
           });
       };
 
-      const handleMove = (moveEvent: PointerEvent) => {
+      const handleMove = (moveEvent: Pick<PointerEvent, "clientX" | "clientY"> & { preventDefault?: () => void }) => {
         if (externalDragTriggered) return;
         lastX = moveEvent.clientX;
         lastY = moveEvent.clientY;
@@ -1395,7 +1398,7 @@ function SidebarProjectPanel({
         if (!dragging && distance < 6) return;
 
         beginDragging();
-        moveEvent.preventDefault();
+        moveEvent.preventDefault?.();
 
         if (isPointOutsideViewport(lastX, lastY, window.innerWidth, window.innerHeight, 2)) {
           triggerExternalDrag();
@@ -1450,7 +1453,7 @@ function SidebarProjectPanel({
         setResourceDragState(nextState(lastX, lastY, "dragging"));
       };
 
-      const handleUp = (upEvent: PointerEvent) => {
+      const handleUp = (upEvent: Pick<PointerEvent, "clientX" | "clientY">) => {
         const dropTargetDir = internalDropTargetDir;
         cleanup();
         if (!dragging || externalDragTriggered) return;
@@ -1486,6 +1489,8 @@ function SidebarProjectPanel({
         }
       };
 
+      // GPUI 捕获的拖动由宿主传回坐标，和网页手势共用移动、放下及取消逻辑。
+      if (pointerId === undefined) return { move: handleMove, drop: handleUp, cancel: handleCancel };
       window.addEventListener("pointermove", handleMove, { passive: false });
       window.addEventListener("pointerup", handleUp);
       window.addEventListener("pointercancel", handleCancel);
@@ -1495,7 +1500,8 @@ function SidebarProjectPanel({
   );
 
   const handleTreeMarqueePointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
+    (event: Pick<ReactPointerEvent<HTMLDivElement>, "button" | "target" | "altKey" | "ctrlKey" | "metaKey" |
+      "shiftKey" | "clientX" | "clientY"> & { nativeMarquee?: boolean }) => {
       if (
         event.button !== 0 ||
         !currentProject ||
@@ -1533,6 +1539,7 @@ function SidebarProjectPanel({
       const previousAnchorPath = selectionAnchorPath;
 
       let marqueeActive = false;
+      let finished = false;
       let lastClientX = downClientX;
       let lastClientY = downClientY;
       let autoScrollRaf = 0;
@@ -1601,6 +1608,7 @@ function SidebarProjectPanel({
         window.removeEventListener("pointerup", handleUp);
         window.removeEventListener("pointercancel", handleCancel);
         window.removeEventListener("keydown", handleEscape, true);
+        finished = true;
         if (autoScrollRaf) {
           window.cancelAnimationFrame(autoScrollRaf);
           autoScrollRaf = 0;
@@ -1612,7 +1620,8 @@ function SidebarProjectPanel({
         setMarqueeRect(null);
       };
 
-      const handleMove = (moveEvent: PointerEvent) => {
+      const handleMove = (moveEvent: Pick<PointerEvent, "clientX" | "clientY"> & { preventDefault?: () => void }) => {
+        if (finished) return;
         lastClientX = moveEvent.clientX;
         lastClientY = moveEvent.clientY;
         if (!marqueeActive) {
@@ -1625,7 +1634,7 @@ function SidebarProjectPanel({
           document.body.style.userSelect = "none";
           container.focus({ preventScroll: true });
         }
-        moveEvent.preventDefault();
+        moveEvent.preventDefault?.();
         updateSelectionFromClient(lastClientX, lastClientY);
         if (!autoScrollRaf) {
           const rect = container.getBoundingClientRect();
@@ -1650,7 +1659,7 @@ function SidebarProjectPanel({
       const handleUp = () => {
         const wasActive = marqueeActive;
         cleanup();
-        if (wasActive) {
+        if (wasActive && !event.nativeMarquee) {
           suppressOneClickIfNeeded();
         }
       };
@@ -1669,10 +1678,11 @@ function SidebarProjectPanel({
         setSelectionAnchorPath(previousAnchorPath);
       };
 
+      window.addEventListener("keydown", handleEscape, true);
+      if (event.nativeMarquee) return { move: handleMove, drop: handleUp, cancel: handleCancel };
       window.addEventListener("pointermove", handleMove, { passive: false });
       window.addEventListener("pointerup", handleUp);
       window.addEventListener("pointercancel", handleCancel);
-      window.addEventListener("keydown", handleEscape, true);
     },
     [currentProject, error, inlineCreate, loadingRoot, projectRootPath, renamingEntry, selectedPath, selectedPaths, selectionAnchorPath]
   );
@@ -2283,33 +2293,96 @@ function SidebarProjectPanel({
     t,
   ]);
 
+  const describeRow = useCallback((item: Extract<FlatTreeRow, { kind: "node" }>, index: number) => {
+    const { entry } = item.node;
+    const rowTone = item.rowTone;
+    const path = normalizePath(entry.path);
+    const gitStatus = getTreeEntryGitStatus(gitStatusIndex, entry.path, entry.kind === "directory");
+    return {
+      rowTone,
+      isActive: selectedPath === entry.path,
+      isSelected: normalizedSelectedPaths.has(path),
+      isGitIgnored: !!item.inheritedIgnored && rowTone !== "excluded",
+      isCut: clipboardOperation === "cut" && clipboardPaths.some((key) => normalizePath(key) === path),
+      excludedPrev: rowTone === "excluded" && flatRows[index - 1]?.rowTone === "excluded",
+      excludedNext: rowTone === "excluded" && flatRows[index + 1]?.rowTone === "excluded",
+      gitBadge: gitStatus ? getTreeGitBadge(gitStatus) : null,
+    };
+  }, [clipboardOperation, clipboardPaths, flatRows, gitStatusIndex, normalizedSelectedPaths, selectedPath]);
+
+  const openTreeEntry = useCallback((entry: FileTreeEntry, event: Pick<MouseEvent, "ctrlKey" | "metaKey" | "shiftKey">) => {
+    if (handleSelectEntry(entry, event)) return;
+    if (entry.kind === "directory") void handleToggleDirectory(entry);
+    else onOpenFile(entry.path);
+  }, [handleSelectEntry, handleToggleDirectory, onOpenFile]);
+
+  // 原生画布只接管稳定行。重命名、新建、框选和拖放期间保留原编辑与命中层。
+  const canPaintTree = !inlineCreate && !renamingEntry && !dragPreview && !marqueeRect && !dragOverPath &&
+    !isExternalDragOver && !loadingRoot && !error && !contextMenuPath &&
+    !visibleFlatRows.some((row) => row.kind !== "node" || row.node.isLoadingChildren);
+  const treeRows = useWorkspaceRows(canPaintTree ? {
+    count: flatRows.length,
+    rowHeight: TREE_ROW_HEIGHT,
+    keyAt(index) {
+      const row = flatRows[index];
+      return row?.kind === "node" ? row.node.entry.path : undefined;
+    },
+    action(index, event) {
+      const item = flatRows[index];
+      const tree = treeContainerRef.current;
+      if (!tree || item?.kind !== "node") return;
+      const { entry } = item.node;
+      tree.focus({ preventScroll: true });
+      if (event.phase === "marquee") {
+        return handleTreeMarqueePointerDown({
+          ...event, nativeMarquee: true, target: tree, button: 0, altKey: true, ctrlKey: event.ctrl,
+          shiftKey: event.shift, metaKey: false,
+        });
+      }
+      if (event.phase === "drag") {
+        return handleStartResourceDrag({ ...event, currentTarget: tree, button: 0, altKey: false }, entry);
+      }
+      if (event.double && entry.kind !== "directory" && !event.ctrl && !event.shift) {
+        onOpenFile(entry.path, { preview: false });
+        return;
+      }
+      openTreeEntry(entry, { ctrlKey: event.ctrl, metaKey: false, shiftKey: event.shift });
+    },
+    read(index, theme) {
+      const item = flatRows[index];
+      if (item.kind !== "node") throw new Error("Transient file row");
+      const { entry, isExpanded } = item.node;
+      const directory = entry.kind === "directory";
+      const visual = getFileVisual(entry.name, directory, isExpanded, item.inheritedTone);
+      const state = describeRow(item, index);
+      return {
+        kind: "file", name: entry.name, depth: item.depth, directory, expanded: isExpanded,
+        active: state.isActive, selected: state.isSelected, cut: state.isCut, ignored: state.isGitIgnored,
+        excluded: item.rowTone === "excluded", before: state.excludedPrev, after: state.excludedNext,
+        icon: visual.svg, tint: chromeColor(visual.color) ?? theme.folder,
+        tone: state.gitBadge?.tone, badge: directory ? undefined : state.gitBadge?.label,
+      };
+    },
+  } : null);
+  const nativeTree = treeRows.native;
+  const nativeInput = treeRows.interactive;
+
   const renderFlatRows = useCallback(
     () =>
       visibleFlatRows.map((item, visibleIndex) => {
         const flatIndex = virtualWindow.startIndex + visibleIndex;
-        const prevRowTone = flatRows[flatIndex - 1]?.rowTone;
-        const nextRowTone = flatRows[flatIndex + 1]?.rowTone;
-        const excludedPrev = item.rowTone === "excluded" && prevRowTone === "excluded";
-        const excludedNext = item.rowTone === "excluded" && nextRowTone === "excluded";
-
         if (item.kind === "inline-create") {
           return renderInlineCreateRow(item.depth, item.inheritedTone);
         }
 
-        const { node, depth, inheritedTone, inheritedIgnored } = item;
+        const { node, depth, inheritedTone } = item;
         const { entry, isExpanded, isLoadingChildren } = node;
         const isDirectory = entry.kind === "directory";
-        const isActive = selectedPath === entry.path;
-        const isSelected = normalizedSelectedPaths.has(normalizePath(entry.path));
-        const selectionCount = actionableSelectedEntries.length;
         const isRenaming =
           !!renamingEntry && normalizePath(renamingEntry.path) === normalizePath(entry.path);
-        const visual = getFileIcon(entry.name, isDirectory, isExpanded, inheritedTone);
-        const rowTone = visual.tone ?? inheritedTone;
-        const isGitIgnored = (!!entry.ignored || !!inheritedIgnored) && rowTone !== "excluded";
-        const gitStatus = getTreeEntryGitStatus(gitStatusIndex, entry.path, isDirectory);
-        const gitBadge = gitStatus ? getTreeGitBadge(gitStatus) : null;
-
+        const visual = nativeTree ? null : getFileIcon(entry.name, isDirectory, isExpanded, inheritedTone);
+        const { isActive, isSelected, rowTone, isGitIgnored, gitBadge, excludedPrev, excludedNext, isCut } =
+          describeRow(item, flatIndex);
         return (
           <div
             key={item.key}
@@ -2320,8 +2393,12 @@ function SidebarProjectPanel({
             aria-selected={isSelected}
             aria-expanded={isDirectory ? isExpanded : undefined}
             aria-busy={isLoadingChildren || undefined}
+            className={nativeInput ? "app-file-tree-row" : undefined}
+            data-gpui-index={nativeInput ? flatIndex : undefined}
+            data-path={nativeInput ? entry.path : undefined}
+            data-tree-index={flatIndex}
           >
-            {isRenaming ? (
+            {nativeInput ? null : isRenaming && visual ? (
               <div
                 className="app-file-tree-row w-full text-left"
                 data-active={isActive ? "true" : "false"}
@@ -2378,12 +2455,9 @@ function SidebarProjectPanel({
                 data-excluded-next={excludedNext ? "true" : undefined}
                 data-git-ignored={isGitIgnored ? "true" : undefined}
                 data-git-tone={gitBadge?.tone}
-                data-cut={
-                  clipboardOperation === "cut" &&
-                  clipboardPaths.some((path) => normalizePath(path) === normalizePath(entry.path))
-                    ? "true"
-                    : "false"
-                }
+                data-cut={isCut ? "true" : "false"}
+                data-gpui-index={flatIndex}
+                aria-label={entry.name}
                 data-path={entry.path}
                 data-drag-over={isDirectory && dragOverPath === entry.path ? "true" : "false"}
                 style={{ paddingLeft: 4 + depth * 16 }}
@@ -2391,28 +2465,13 @@ function SidebarProjectPanel({
                   event.preventDefault();
                   treeContainerRef.current?.focus({ preventScroll: true });
                 }}
-                onContextMenu={() => {
-                  if (!(isSelected && selectionCount > 1)) {
-                    selectOnlyPath(entry.path);
-                  }
-                  setContextMenuEntry(entry);
-                  setContextMenuPath(entry.path);
-                }}
                 onPointerDown={(event) => handleStartResourceDrag(event, entry)}
                 onClick={(event) => {
                   if (suppressNextClickPathRef.current === entry.path) {
                     suppressNextClickPathRef.current = null;
                     return;
                   }
-                  const isMultiSelectGesture = handleSelectEntry(entry, event);
-                  if (isMultiSelectGesture) {
-                    return;
-                  }
-                  if (isDirectory) {
-                    void handleToggleDirectory(entry);
-                    return;
-                  }
-                  onOpenFile(entry.path);
+                  openTreeEntry(entry, event);
                 }}
                 onDoubleClick={() => {
                   if (!isDirectory) {
@@ -2420,44 +2479,41 @@ function SidebarProjectPanel({
                   }
                 }}
               >
-                {isDirectory ? (
-                  <TreeDisclosure expanded={isExpanded} loading={isLoadingChildren} />
-                ) : (
-                  <span className="app-file-tree-arrow" aria-hidden="true" />
-                )}
-                <span className="app-file-tree-icon" style={{ color: visual.color }}>
-                  {visual.icon}
-                </span>
-                <span className="app-file-tree-name truncate min-w-0 flex-1">{entry.name}</span>
-                {gitBadge && !isDirectory ? (
-                  <span className="app-file-tree-git-badge" aria-hidden="true">
-                    {gitBadge.label}
+                {visual && <>
+                  {isDirectory ? (
+                    <TreeDisclosure expanded={isExpanded} loading={isLoadingChildren} />
+                  ) : (
+                    <span className="app-file-tree-arrow" aria-hidden="true" />
+                  )}
+                  <span className="app-file-tree-icon" style={{ color: visual.color }}>
+                    {visual.icon}
                   </span>
-                ) : null}
+                  <span className="app-file-tree-name truncate min-w-0 flex-1">{entry.name}</span>
+                  {gitBadge && !isDirectory ? (
+                    <span className="app-file-tree-git-badge" aria-hidden="true">
+                      {gitBadge.label}
+                    </span>
+                  ) : null}
+                </>}
               </button>
             )}
           </div>
         );
       }),
     [
-      actionableSelectedEntries.length,
-      clipboardOperation,
-      clipboardPaths,
+      describeRow,
       dragOverPath,
-      flatRows,
-      gitStatusIndex,
+      nativeTree,
       handleCancelRename,
       handleConfirmRename,
-      handleSelectEntry,
+      nativeInput,
+      openTreeEntry,
       handleStartResourceDrag,
-      handleToggleDirectory,
-      normalizedSelectedPaths,
       onOpenFile,
       renameSubmitting,
       renameValue,
       renamingEntry,
       renderInlineCreateRow,
-      selectedPath,
       selectOnlyPath,
       setContextMenuPath,
       treeId,
@@ -2700,9 +2756,21 @@ function SidebarProjectPanel({
             }}
             onContextMenu={(event) => {
               const target = event.target as HTMLElement | null;
-              if (target?.closest(".app-file-tree-row")) {
+              // 菜单打开会把原生行交还网页，外层树节点在此期间保持稳定。
+              const row = target?.closest<HTMLElement>("[data-tree-index]");
+              if (row) {
+                const item = flatRows[Number(row.dataset.treeIndex)];
+                if (item?.kind !== "node" || renamingEntry) return;
+                const entry = item.node.entry;
+                treeContainerRef.current?.focus({ preventScroll: true });
+                if (!normalizedSelectedPaths.has(normalizePath(entry.path)) || actionableSelectedEntries.length <= 1) {
+                  selectOnlyPath(entry.path);
+                }
+                setContextMenuEntry(entry);
+                setContextMenuPath(entry.path);
                 return;
               }
+              if (target?.closest(".app-file-tree-row")) return;
               selectOnlyPath(projectRootPath);
               setContextMenuEntry(null);
               setContextMenuPath("__background__");
@@ -2728,6 +2796,7 @@ function SidebarProjectPanel({
               </div>
             ) : flatRows.length > 0 ? (
               <div
+                ref={treeRows.ref}
                 className="min-w-0"
                 style={{
                   paddingTop: virtualWindow.paddingTop,

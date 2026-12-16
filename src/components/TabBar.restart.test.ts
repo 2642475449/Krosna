@@ -1,12 +1,16 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Session } from "@/types";
+import type { DragState } from "@/store/types";
+import { sidebarPalette, type RowSource } from "@/lib/workspaceRows";
 
 interface TestTab {
   id: string;
   kind: string;
   title: string;
   resourceId: string;
+  dirty?: boolean;
+  preview?: boolean;
 }
 
 interface TestState {
@@ -14,7 +18,9 @@ interface TestState {
   tabsById: Record<string, TestTab>;
   panesById: Record<string, { tabIds: string[] }>;
   currentProject: { path: string } | null;
-  dragState: null;
+  dragState: DragState | null;
+  moveTab: ReturnType<typeof vi.fn>;
+  reorderTabs: ReturnType<typeof vi.fn>;
   defaultTerminalShell: string;
   setActiveSession: ReturnType<typeof vi.fn>;
   closeTab: ReturnType<typeof vi.fn>;
@@ -28,6 +34,9 @@ interface TestState {
 
 const mocks = vi.hoisted(() => ({
   state: {} as TestState,
+  source: null as RowSource | null,
+  native: false,
+  dragEffect: null as (() => () => void) | null,
   restart: vi.fn(),
   archiveRuntime: vi.fn(),
   slots: [] as unknown[],
@@ -40,7 +49,9 @@ vi.mock("react", async (importOriginal) => ({
   useCallback: (callback: unknown) => callback,
   useMemo: (factory: () => unknown) => factory(),
   useRef: (value: unknown) => ({ current: value }),
-  useEffect: () => {},
+  useEffect: (effect: () => () => void, dependencies?: unknown[]) => {
+    if (dependencies?.includes(mocks.state.setDragState)) mocks.dragEffect = effect;
+  },
   useLayoutEffect: () => {},
   useState: (initial: unknown) => {
     const index = mocks.cursor++;
@@ -65,6 +76,12 @@ vi.mock("@/store", () => ({ useAppStore: Object.assign(
   (select: (state: TestState) => unknown) => select(mocks.state),
   { getState: () => mocks.state },
 ) }));
+vi.mock("@/hooks/useWorkspaceRows", () => ({
+  useWorkspaceRows: (source: RowSource | null) => {
+    mocks.source = source;
+    return { native: mocks.native && source !== null };
+  },
+}));
 vi.mock("@/hooks/useResumeSession", () => ({ useResumeSession: () => mocks.restart }));
 vi.mock("@/store/slices/shortcutSlice", () => ({ useShortcutStore: () => null }));
 vi.mock("@/store/slices/pdfViewerToolbar", () => ({ usePdfViewerToolbarStore: () => undefined }));
@@ -75,7 +92,10 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/tabClose", () => ({
   archiveSessionRuntime: mocks.archiveRuntime, closeTabRuntime: vi.fn(), confirmCloseTab: vi.fn(),
 }));
-vi.mock("@/lib/fileIcon", () => ({ getFileIconByName: () => ({ color: "", icon: null }) }));
+vi.mock("@/lib/fileIcon", () => ({
+  getFileIconByName: () => ({ color: "", icon: null }),
+  getFileVisual: () => ({ color: "#abc", svg: "<svg/>" }),
+}));
 vi.mock("@/lib/scheduledTasks", () => ({ SCHEDULED_TASKS_TAB_ID: "scheduled" }));
 vi.mock("@/components/ui/ShortcutHint", () => ({ ShortcutHint: "test-shortcut" }));
 vi.mock("@/components/AgentIcon", () => ({ AgentIcon: "test-agent-icon" }));
@@ -126,6 +146,9 @@ function selectRestart() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.native = false;
+  mocks.dragEffect = null;
+  mocks.source = null;
   mocks.slots = [];
   mocks.cursor = 0;
   mocks.restart.mockResolvedValue(undefined);
@@ -136,7 +159,8 @@ beforeEach(() => {
     tabsById: { agent: { id: "agent", kind: "session", title: "Original name", resourceId: "agent" } },
     panesById: { main: { tabIds: ["agent"] } },
     currentProject: { path: "D:/project" }, dragState: null, defaultTerminalShell: "powershell",
-    setActiveSession: vi.fn(), closeTab: vi.fn(), splitTab: vi.fn(), setDragState: vi.fn(), promoteTab: vi.fn(),
+    setActiveSession: vi.fn(), closeTab: vi.fn(), splitTab: vi.fn(), promoteTab: vi.fn(),
+    moveTab: vi.fn(), reorderTabs: vi.fn(), setDragState: vi.fn((next) => { mocks.state.dragState = next; }),
     updateSession: vi.fn(), togglePinSession: vi.fn(), archiveSession: vi.fn(),
   };
 });
@@ -261,4 +285,69 @@ it("suppresses tab bar tooltips while a tab context menu is open and restores th
   whileOpen.menus[0].props.onOpenChange(false);
   const afterClose = render();
   expect(afterClose.tooltips.every((tip) => tip.props.open === undefined)).toBe(true);
+});
+
+it("keeps session activity, file suffixes, dirty and preview states in native tab order", () => {
+  mocks.native = true;
+  const state = mocks.state;
+  state.tabsById.file = { id: "file", kind: "file", resourceId: "folder/入口.ts", title: "入口.ts", dirty: true };
+  state.tabsById.hidden = { id: "hidden", kind: "file", resourceId: ".env", title: ".env", preview: true };
+  state.tabsById.diff = { id: "diff", kind: "diff", resourceId: "file.ts", title: "file.ts (index)", preview: true };
+  state.panesById.main.tabIds.push("closed", "file", "hidden", "diff");
+  const { menus } = render();
+  const source = mocks.source;
+  expect(menus).toHaveLength(4);
+  expect(source).toMatchObject({ rowHeight: 36, count: 4 });
+  const theme = sidebarPalette({ getPropertyValue: () => "#abc" } as unknown as CSSStyleDeclaration);
+  expect(source?.read(0, theme)).toMatchObject({ kind: "tab", name: "Original name", agent: "codex", active: true, status: "running" });
+  expect(source?.read(1, theme)).toMatchObject({ name: "入口", extension: ".ts", dirty: true, file: true, close: false });
+  expect(source?.read(2, theme)).toMatchObject({ name: ".env", extension: undefined, preview: true });
+  expect(source?.read(3, theme)).toMatchObject({ name: "file.ts (index)", file: false, preview: true });
+});
+
+it.each(["main", "other"])("returns native tabs to the existing long-press gesture for drops into %s", (pane) => {
+  mocks.native = true;
+  const { state } = mocks;
+  state.tabsById.target = { id: "target", kind: "file", title: "target.rs", resourceId: "target.rs" };
+  state.panesById.main.tabIds.push("target");
+  const { menus } = render();
+  expect(mocks.source?.count).toBe(2);
+  const item = elements(menus[0]).find((el) => String(el.props.className).includes("app-tab-chrome"));
+  const events = new Map<string, (point?: { clientX: number; clientY: number }) => void>();
+  const target = {
+    dataset: { tabId: "target" },
+    getBoundingClientRect: () => ({ left: 200, top: 40, right: 400, bottom: 76, width: 200 }),
+  };
+  const bar = { dataset: { tabbarPane: pane }, querySelectorAll: () => [target] };
+  const timers: (() => void)[] = [];
+  vi.stubGlobal("window", {
+    setTimeout: (fn: () => void) => timers.push(fn),
+    addEventListener: events.set.bind(events), removeEventListener: events.delete.bind(events),
+  });
+  vi.stubGlobal("document", {
+    body: { style: {} }, elementFromPoint: () => ({ closest: () => bar }),
+  });
+  try {
+    const down = item?.props.onPointerDown as (point: { button: number; clientX: number; clientY: number }) => void;
+    down({ button: 0, clientX: 80, clientY: 56 });
+    expect(state.dragState).toBeNull();
+    timers[0]();
+    expect(state.dragState).toMatchObject({ phase: "dragging", sourceTabId: "agent" });
+    render();
+    expect(mocks.source).toBeNull();
+    const cleanup = mocks.dragEffect?.();
+    events.get("pointermove")?.({ clientX: 364, clientY: 57 });
+    events.get("pointerup")?.();
+    if (pane === "main") {
+      expect(state.reorderTabs).toHaveBeenCalledExactlyOnceWith("agent", "target", "after", "main");
+    } else {
+      expect(state.moveTab).toHaveBeenCalledExactlyOnceWith("agent", "main", "other", "target", "after");
+    }
+    cleanup?.();
+    expect(state.dragState).toBeNull();
+    render();
+    expect(mocks.source?.count).toBe(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

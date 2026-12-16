@@ -890,7 +890,7 @@ pub(crate) mod platform {
         }
         let label = window.label().to_owned();
         let reservation = (label.clone(), id.clone());
-        let parent = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let parent = crate::workspace_surface::parent(&window)?;
         {
             let mut registry = REGISTRY.lock();
             if lookup(&registry, &label, &id).is_some()

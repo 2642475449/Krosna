@@ -1,9 +1,7 @@
-import type { VoicePolishConfig } from "@/lib/voicePolish";
+import type { VoiceWorkerAction, VoiceWorkerConfigPayload } from "@/lib/voiceWorker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { useVoiceRecognition, type AsrPhase } from "@/hooks/useVoiceRecognition";
-import type { MimoAuthMode } from "@/lib/mimoAsr";
-import type { AsrLanguage } from "@/lib/asrLanguage";
 import { publishVoiceWindowState, sendVoiceOverlayState, type VoiceOverlayState } from "@/lib/voiceWindowState";
 import {
   ensureVoiceOverlayWindow,
@@ -13,26 +11,7 @@ import {
 import { useAppStore } from "@/store";
 import i18n from "@/i18n";
 
-type VoiceWorkerAction = "press" | "release" | "toggle" | "cancel";
-type VoiceInputTarget = "terminal" | "system";
-
 const VOICE_OVERLAY_REASSERT_INTERVAL_MS = 600;
-
-interface VoiceWorkerConfigPayload {
-  apiKey: string;
-  authMode: MimoAuthMode;
-  model: string;
-  region?: "beijing" | "singapore" | "us";
-  baseUrl?: string;
-  language: AsrLanguage;
-  polishEnabled: boolean;
-  polishModel: string;
-  polishApiKey: VoicePolishConfig["apiKey"];
-  polishStyle: VoicePolishConfig["style"];
-  polishInstructions: string;
-  shortcut: string;
-  inputTarget: VoiceInputTarget;
-}
 
 interface VoiceWorkerControlPayload {
   action: VoiceWorkerAction;
