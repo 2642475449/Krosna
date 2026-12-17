@@ -36,5 +36,6 @@ if (voicePreview) {
   process.env.KROSNA_GPUI_VOICE_DEMO = "1";
   run("cargo", ["+1.100.1", "test", ...manifest, "voice::native_voice_popup_lifecycle", "--", "--exact", "--ignored"]);
 } else {
-  run("cargo", ["+1.100.1", "run", ...manifest, "--", project]);
+  // 与试用包保持一致，始终打开沿用现有页面的完整工作台。
+  run("cargo", ["+1.100.1", "run", ...manifest, "--bin", "krosna-gpui-workspace", "--", project]);
 }

@@ -190,14 +190,8 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
     }
 
     if version < 9 {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS workspace_recovery (
-                project_path TEXT PRIMARY KEY NOT NULL,
-                payload_json TEXT NOT NULL,
-                updated_at_ms INTEGER NOT NULL
-            ) WITHOUT ROWID;",
-        )
-        .map_err(|error| format!("创建工作区恢复表失败: {error}"))?;
+        super::workspace_store::ensure_table(conn)
+            .map_err(|error| format!("创建工作区恢复表失败: {error}"))?;
         conn.pragma_update(None, "user_version", 9)
             .map_err(|error| format!("更新 SQLite schema 版本失败: {error}"))?;
     }

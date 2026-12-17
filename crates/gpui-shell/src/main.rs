@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chrome;
+mod icons;
 mod overlay;
 mod presentation;
 mod scene;

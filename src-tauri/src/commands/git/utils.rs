@@ -155,15 +155,7 @@ where
 }
 
 /// Create a `git` CLI command with `CREATE_NO_WINDOW` on Windows to prevent console flash.
-pub fn git_command() -> StdCommand {
-    let mut cmd = StdCommand::new("git");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd
-}
+pub use super::process::git_command;
 
 pub fn git_command_with_proxy(proxy: &crate::network_proxy::ResolvedNetworkProxy) -> StdCommand {
     let mut command = git_command();

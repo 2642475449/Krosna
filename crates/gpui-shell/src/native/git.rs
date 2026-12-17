@@ -1,0 +1,361 @@
+pub mod conflict;
+mod details;
+#[path = "../../../../src-tauri/src/commands/git/process.rs"]
+mod process;
+#[cfg(test)]
+mod tests;
+use git2::{BranchType, Repository, RepositoryState, Status, StatusOptions};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub path: String,
+    pub staged: bool,
+    pub code: char,
+}
+#[derive(Clone, Debug)]
+pub enum Action {
+    Resolve(String, String, Vec<conflict::Choice>),
+    Refresh,
+    Diff(Change),
+    Show(String),
+    Toggle(Change),
+    Commit(String),
+    Create(String),
+    Switch(String),
+    Fetch,
+    Pull,
+    Push,
+}
+impl Action {
+    pub fn writes(&self) -> bool {
+        !matches!(self, Self::Refresh | Self::Diff(_) | Self::Show(_))
+    }
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Resolve(..) => "resolveFile",
+            Self::Refresh => "refresh",
+            Self::Diff(_) | Self::Show(_) => "diff",
+            Self::Toggle(c) => {
+                if c.staged {
+                    "unstage"
+                } else {
+                    "stage"
+                }
+            }
+            Self::Commit(_) => "commit",
+            Self::Create(_) => "createBranch",
+            Self::Switch(_) => "switchBranch",
+            Self::Fetch => "fetch",
+            Self::Pull => "pull",
+            Self::Push => "push",
+        }
+    }
+}
+#[derive(Default)]
+pub struct Snapshot {
+    pub root: PathBuf,
+    pub branch: String,
+    pub branches: Vec<String>,
+    pub history: Vec<(String, String)>,
+    pub changes: Vec<Change>,
+    pub stats: std::collections::HashMap<(bool, String), (usize, usize)>,
+    pub graph: Vec<details::Node>,
+    pub changed_files: usize,
+    pub upstream: Option<String>,
+    pub blocked: bool,
+    pub finish_merge: bool,
+    target: Option<(String, String)>,
+    pub stamp: String,
+}
+fn error(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = process::git_command();
+    command
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "Never")
+        .args(["--no-pager", "--literal-pathspecs", "-c", "color.ui=false"])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in [
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+    ] {
+        command.env_remove(key);
+    }
+    let mut child = command.spawn().map_err(error)?;
+    // 限制预览体积，同时持续排空两个管道。
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        let mut bytes = vec![];
+        let _ = pipe.by_ref().take(256 * 1024).read_to_end(&mut bytes);
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let err = child.stderr.take().ok_or("stderr")?;
+    let stderr = std::thread::spawn(move || read(Box::new(err)));
+    let out = read(Box::new(child.stdout.take().ok_or("stdout")?));
+    let status = child.wait().map_err(error)?;
+    let err = stderr.join().map_err(|_| "stderr")?;
+    if status.success() {
+        Ok(out)
+    } else {
+        Err(format!("{err}{out}").trim().to_owned())
+    }
+}
+pub fn inspect(path: &Path) -> Result<Snapshot, String> {
+    inspect_inner(path, false)
+}
+pub fn inspect_sidebar(path: &Path) -> Result<Snapshot, String> {
+    inspect_inner(path, true)
+}
+fn inspect_inner(path: &Path, details: bool) -> Result<Snapshot, String> {
+    let repo = Repository::discover(path).map_err(|e| {
+        if e.code() == git2::ErrorCode::NotFound {
+            "noRepo".into()
+        } else {
+            error(e)
+        }
+    })?;
+    let root = repo.workdir().ok_or("bare")?.to_owned();
+    let head = repo.head().ok();
+    let branch = head
+        .as_ref()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .or_else(|| {
+            repo.find_reference("HEAD")
+                .ok()?
+                .symbolic_target()?
+                .strip_prefix("refs/heads/")
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let mut s = Snapshot {
+        root,
+        branch,
+        blocked: repo.state() != RepositoryState::Clean,
+        ..Default::default()
+    };
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(false);
+    for entry in repo.statuses(Some(&mut opts)).map_err(error)?.iter() {
+        let status = entry.status();
+        let path = entry.path().ok_or("UTF-8")?.to_owned();
+        s.changed_files += 1;
+        if status.is_conflicted() {
+            s.blocked = true;
+            s.changes.push(Change {
+                path,
+                staged: false,
+                code: 'U',
+            });
+            continue;
+        }
+        for (staged, flags) in [
+            (
+                true,
+                [
+                    Status::INDEX_NEW,
+                    Status::INDEX_DELETED,
+                    Status::INDEX_MODIFIED,
+                    Status::INDEX_TYPECHANGE,
+                ],
+            ),
+            (
+                false,
+                [
+                    Status::WT_NEW,
+                    Status::WT_DELETED,
+                    Status::WT_MODIFIED,
+                    Status::WT_TYPECHANGE,
+                ],
+            ),
+        ] {
+            if let Some(i) = flags.iter().position(|flag| status.intersects(*flag)) {
+                s.changes.push(Change {
+                    path: path.clone(),
+                    staged,
+                    code: ['A', 'D', 'M', 'T'][i],
+                });
+            }
+        }
+    }
+    for branch in repo.branches(Some(BranchType::Local)).map_err(error)? {
+        let (b, _) = branch.map_err(error)?;
+        if b.is_head() {
+            s.upstream = b
+                .upstream()
+                .ok()
+                .and_then(|u| u.name().ok().flatten().map(str::to_owned));
+        }
+        if let Some(name) = b.name().map_err(error)? {
+            s.branches.push(name.into())
+        }
+    }
+    s.branches.sort();
+    if head.is_some() {
+        let mut walk = repo.revwalk().map_err(error)?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+            .map_err(error)?;
+        let mut lanes = Vec::new();
+        walk.push_head().map_err(error)?;
+        for oid in walk.take(60) {
+            let commit = repo.find_commit(oid.map_err(error)?).map_err(error)?;
+            s.graph.push(details::node(&mut lanes, &commit));
+            s.history.push((
+                commit.id().to_string(),
+                commit.summary().unwrap_or_default().to_owned(),
+            ));
+        }
+    }
+    if details {
+        details::counts(&mut s);
+    }
+    let index = repo.index().map_err(error)?;
+    if s.upstream.is_some() {
+        let config = repo.config().map_err(error)?;
+        let key = format!("branch.{}", s.branch);
+        let remote = config.get_string(&format!("{key}.remote")).map_err(error)?;
+        let merge = config.get_string(&format!("{key}.merge")).map_err(error)?;
+        if remote != "." && merge.starts_with("refs/heads/") && repo.find_remote(&remote).is_ok() {
+            s.target = Some((remote, merge));
+        }
+    }
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut stamp = DefaultHasher::new();
+    if repo.state() == RepositoryState::Merge {
+        std::fs::read(repo.path().join("MERGE_HEAD"))
+            .map_err(error)?
+            .hash(&mut stamp);
+        s.finish_merge = !s.changes.iter().any(|change| change.code == 'U');
+    }
+    (&s.root, &s.branch, &s.target, head.and_then(|h| h.target())).hash(&mut stamp);
+    for entry in index.iter() {
+        (entry.path, entry.mode, entry.id).hash(&mut stamp);
+    }
+    s.stamp = format!("{:016x}", stamp.finish());
+    Ok(s)
+}
+pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, String> {
+    let repo = Repository::discover(path).map_err(|e| {
+        if e.code() == git2::ErrorCode::NotFound {
+            "noRepo".into()
+        } else {
+            error(e)
+        }
+    })?;
+    let dir = repo.workdir().ok_or("bare")?;
+    let mut target = None;
+    if action.writes() {
+        let now = inspect(path)?;
+        if now.stamp != expected {
+            return Err("stale".into());
+        }
+        if let Action::Resolve(file, source, choices) = action {
+            if !now.changes.iter().any(|c| c.code == 'U' && c.path == *file) {
+                return Err("stale".into());
+            }
+            return conflict::apply(dir, file, source, choices);
+        }
+        if now.blocked && !(now.finish_merge && matches!(action, Action::Commit(_))) {
+            return Err("conflicts".into());
+        }
+        if matches!(action, Action::Create(_) | Action::Switch(_) | Action::Pull)
+            && !now.changes.is_empty()
+        {
+            return Err("dirty".into());
+        }
+        if let Action::Toggle(c) = action {
+            if !now.changes.contains(c) {
+                return Err("stale".into());
+            }
+        }
+        target = now.target;
+    }
+    match action {
+        Action::Resolve(..) => Err("stale".into()),
+        Action::Refresh => Ok(String::new()),
+        Action::Toggle(c) => {
+            if c.staged {
+                run(dir, &["reset", "--quiet", "--", &c.path])
+            } else {
+                run(dir, &["add", "--", &c.path])
+            }
+        }
+        Action::Commit(msg) => {
+            if msg.trim().is_empty() {
+                return Err("message".into());
+            }
+            run(dir, &["commit", "-m", msg.trim()])
+        }
+        Action::Create(name) => {
+            run(dir, &["check-ref-format", "--branch", name])?;
+            run(dir, &["switch", "-c", name])
+        }
+        Action::Switch(name) => run(dir, &["switch", "--", name]),
+        Action::Fetch => run(dir, &["fetch"]),
+        Action::Pull | Action::Push => {
+            let (remote, reference) = target.ok_or("noUpstream")?;
+            if matches!(action, Action::Push) {
+                run(
+                    dir,
+                    &[
+                        "push",
+                        "--no-follow-tags",
+                        "--",
+                        &remote,
+                        &format!("HEAD:{reference}"),
+                    ],
+                )
+            } else {
+                run(dir, &["pull", "--ff-only", "--", &remote, &reference])
+            }
+        }
+        Action::Show(hash) => {
+            git2::Oid::from_str(hash).map_err(error)?;
+            run(
+                dir,
+                &[
+                    "show",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--format=medium",
+                    hash,
+                    "--",
+                ],
+            )
+        }
+        Action::Diff(c) => {
+            if c.code == 'U' {
+                return conflict::read(dir, &c.path);
+            }
+            if !c.staged && c.code == 'A' {
+                let root = dunce::canonicalize(dir).map_err(error)?;
+                let source = super::model::inside(&root, &root.join(&c.path)).map_err(error)?;
+                return match super::model::read(&source).map_err(error)? {
+                    super::model::Preview::Text(s) => {
+                        Ok(s.lines().map(|l| format!("+{l}\n")).collect())
+                    }
+                    _ => Err("unsupported".into()),
+                };
+            }
+            let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--unified=18"];
+            if c.staged {
+                args.push("--cached")
+            }
+            args.extend(["--", &c.path]);
+            run(dir, &args)
+        }
+    }
+}

@@ -11,6 +11,7 @@ pub mod ignore;
 #[cfg(windows)]
 pub(crate) mod line_blame;
 mod preview;
+mod process;
 pub mod remote;
 pub mod status;
 pub mod types;

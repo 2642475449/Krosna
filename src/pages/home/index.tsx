@@ -1,3 +1,4 @@
+import usageFormat from "./usageFormat.json";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { ExclamationCircleOutlined, ReloadOutlined } from "@ant-design/icons";
@@ -157,29 +158,10 @@ function getCompactTokenUnit(value: number, language: string): { divisor: number
   const safeValue = Math.max(0, value);
   const isCjkLocale = language === "zh-CN" || language === "ja-JP" || language === "ja";
 
-  if (isCjkLocale) {
-    if (safeValue >= 100_000_000) {
-      return {
-        divisor: 100_000_000,
-        suffix: language === "ja-JP" || language === "ja" ? "億" : "亿",
-      };
-    }
-    if (safeValue >= 10_000) {
-      return { divisor: 10_000, suffix: "万" };
-    }
-    return null;
-  }
-
-  if (safeValue >= 1_000_000_000) {
-    return { divisor: 1_000_000_000, suffix: "B" };
-  }
-  if (safeValue >= 1_000_000) {
-    return { divisor: 1_000_000, suffix: "M" };
-  }
-  if (safeValue >= 1_000) {
-    return { divisor: 1_000, suffix: "K" };
-  }
-  return null;
+  const divisors = isCjkLocale ? usageFormat.cjk : usageFormat.english;
+  const suffixes = isCjkLocale ? [language === "zh-CN" ? "亿" : "億", "万"] : ["B", "M", "K"];
+  const index = divisors.findIndex((unit) => safeValue >= unit);
+  return index < 0 ? null : { divisor: divisors[index], suffix: suffixes[index] };
 }
 
 function formatTokenCountWithUnit(value: number, unit: { divisor: number; suffix: string }): string {
@@ -234,7 +216,7 @@ function formatModelChartDateLabel(date: string, language: string): string {
 }
 
 // 热力图显示的周数（26 周 ≈ 182 天 ≈ 180 天，保持周对齐的视觉节奏）
-const HEATMAP_WEEK_COUNT = 26;
+const HEATMAP_WEEK_COUNT = usageFormat.weeks;
 
 // 星期标签（顺序与 cells 的 rowIndex 一致：周一 → 周日）
 const WEEK_LABELS_ZH = ["一", "二", "三", "四", "五", "六", "日"];
@@ -318,22 +300,10 @@ function buildHeatmapColumns(
   return columns;
 }
 
-const HEATMAP_TOKEN_THRESHOLDS = [
-  0,
-  1,
-  1_000_000,
-  5_000_000,
-  10_000_000,
-  25_000_000,
-] as const;
+const HEATMAP_TOKEN_THRESHOLDS = usageFormat.thresholds;
 
 function getHeatLevel(value: number): number {
-  if (value <= 0) return 0;
-  if (value < 1_000_000) return 1;
-  if (value < 5_000_000) return 2;
-  if (value < 10_000_000) return 3;
-  if (value < 25_000_000) return 4;
-  return 5;
+  return Math.max(0, HEATMAP_TOKEN_THRESHOLDS.filter((threshold) => value >= threshold).length - 1);
 }
 
 function getHeatLevelLabel(value: number, language: string, translate: TFunction): string {
@@ -785,9 +755,7 @@ function HomePage() {
         "#7b61ff",
         "#d92d2d",
       ];
-  const tokenDistributionColors = isDark
-    ? ["#77a7ff", "#3ee58f", "#ffca3a", "#ff8a3d", "#b78cff", "#a8b3c7"]
-    : ["#3f7cff", "#16b978", "#f5a900", "#ff6b35", "#8057d8", "#667085"];
+  const tokenDistributionColors = isDark ? usageFormat.dark : usageFormat.light;
   const tokenDistributionItems: TokenDistributionItem[] = tokenBreakdown
     ? [
         {
@@ -804,13 +772,13 @@ function HomePage() {
         },
         {
           key: "cacheRead",
-          label: homeCopy(i18n.language, "缓存读取", "Cache read", "キャッシュ読み取り"),
+          label: t("home.overview.tokenCacheRead"),
           value: cacheReadTokens,
           color: tokenDistributionColors[2],
         },
         {
           key: "cacheWrite",
-          label: homeCopy(i18n.language, "缓存写入", "Cache write", "キャッシュ書き込み"),
+          label: t("home.overview.tokenCacheWrite"),
           value: cacheCreationTokens,
           color: tokenDistributionColors[3],
         },
@@ -1034,7 +1002,7 @@ function HomePage() {
                 >
                   <div className="mb-5 flex items-center">
                     <h2 className="m-0 text-[15px] font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                      {homeCopy(i18n.language, "使用规模", "Usage", "使用状況")}
+                      {t("home.overview.volume")}
                     </h2>
                   </div>
                   <div className="grid grid-cols-[0.88fr_1.24fr_0.88fr] divide-x divide-[var(--cs-border-card)]" style={{ borderColor: "var(--cs-border-card)" }}>
@@ -1065,13 +1033,13 @@ function HomePage() {
                       className="text-[16px] font-semibold"
                       style={{ color: "var(--cs-text-primary)" }}
                     >
-                      {homeCopy(i18n.language, "Token 构成", "Token composition", "トークン構成")}
+                      {t("home.overview.composition")}
                     </div>
                     <div
                       className="mt-1 text-[12px]"
                       style={{ color: "var(--cs-text-tertiary)" }}
                     >
-                      {homeCopy(i18n.language, "累计", "Total", "合計")} {formatTokenCount(tokenDistributionTotal)} {t("home.overview.tokenUnit")}
+                      {t("home.overview.compositionTotal")} {formatTokenCount(tokenDistributionTotal)} {t("home.overview.tokenUnit")}
                     </div>
                   </div>
                   {cacheReadTokens > 0 && (
@@ -1082,7 +1050,7 @@ function HomePage() {
                         background: "color-mix(in srgb, var(--cs-primary) 8%, transparent)",
                       }}
                     >
-                      {homeCopy(i18n.language, "缓存读取为主要构成", "Cache read is the largest share", "キャッシュ読み取りが最大の割合です")}
+                      {t("home.overview.cacheMajor")}
                     </span>
                   )}
                 </div>
@@ -1180,7 +1148,7 @@ function HomePage() {
                       style={{ color: "var(--cs-text-tertiary)" }}
                       aria-label={homeCopy(i18n.language, "固定单日 Token 档位", "Fixed daily token levels", "1 日あたりの固定トークン区分")}
                     >
-                      <span>{homeCopy(i18n.language, "少", "Less", "少")}</span>
+                      <span>{t("home.overview.less")}</span>
                       <div className="flex items-center gap-[3px]">
                         {HEATMAP_TOKEN_THRESHOLDS.map((value, index) => {
                           const labels = i18n.language === "zh-CN"
@@ -1201,7 +1169,7 @@ function HomePage() {
                           );
                         })}
                       </div>
-                      <span>{homeCopy(i18n.language, "多", "More", "多")}</span>
+                      <span>{t("home.overview.more")}</span>
                     </div>
                   </div>
 
