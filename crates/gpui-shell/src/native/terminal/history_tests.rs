@@ -2,6 +2,39 @@ use super::grid::{find, selection_text};
 use vt100::Parser;
 
 #[test]
+fn one_row_wrap_moves_the_previous_line_into_history() {
+    let mut p = Parser::new(4, 4, 10);
+    p.screen_mut().set_size(1, 4);
+    p.process("中文abcde".as_bytes());
+    assert_eq!(p.screen().contents(), "e");
+    assert!(!p.screen().row_wrapped(0));
+    for (offset, line) in [(1, "abcd"), (2, "中文")] {
+        p.screen_mut().set_scrollback(offset);
+        assert_eq!(p.screen().contents(), line);
+        assert!(p.screen().row_wrapped(0));
+    }
+}
+
+#[test]
+fn resize_across_wide_character_then_redraw() {
+    for cols in [140, 141] {
+        let mut p = Parser::new(3, cols + 2, 0);
+        p.process(format!("\x1b[1;{}H中\x1b[2;{cols}H文", cols - 1).as_bytes());
+        p.screen_mut().set_size(3, cols);
+        let clipped = p.screen().cell(1, cols - 1).expect("last column").clone();
+        p.process(b"\x1b[2;1H\x1b[Kok");
+        assert!(!clipped.has_contents() && !clipped.is_wide());
+        assert_eq!(p.screen().cell(0, cols - 2).expect("wide").contents(), "中");
+        assert!(p
+            .screen()
+            .cell(0, cols - 1)
+            .expect("tail")
+            .is_wide_continuation());
+        assert_eq!(p.screen().rows(0, cols).nth(1).as_deref(), Some("ok"));
+    }
+}
+
+#[test]
 fn paged_roundtrip() {
     let mut p = Parser::new(5, 40, 100_000);
     let mut reference = Parser::new(5, 40, 0);

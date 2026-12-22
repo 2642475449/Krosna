@@ -48,6 +48,7 @@ impl Notice {
 #[derive(Default)]
 pub(crate) struct Toasts {
     items: Vec<Notice>,
+    paste_progress: Option<String>,
     next: usize,
     timer: Option<Task<()>>,
     theme: Option<Theme>,
@@ -128,13 +129,17 @@ impl Workbench {
     }
 
     pub(crate) fn toast_layer(&self, cx: &mut Context<Self>) -> gpui::Entity<Toasts> {
-        if self
-            .toasts
-            .read(cx)
-            .theme
-            .is_some_and(|t| t.panel != self.theme.panel)
+        // 跟随当前终端的实际处理状态，切换会话时不会留下过期通知。
+        let progress = self
+            .active_terminal()
+            .filter(|term| term.read(cx).preparing_image())
+            .and_then(|_| self.labels["links"]["clipboardImagePreparing"].as_str());
+        let stack = self.toasts.read(cx);
+        if stack.paste_progress.as_deref() != progress
+            || stack.theme.is_some_and(|t| t.panel != self.theme.panel)
         {
             self.toasts.update(cx, |stack, cx| {
+                stack.paste_progress = progress.map(str::to_owned);
                 stack.theme = Some(self.theme);
                 cx.notify();
             });
@@ -255,6 +260,24 @@ impl Render for Toasts {
                                     .child(item.text.clone()),
                             )
                             .child(close),
+                    ),
+            );
+        }
+        if let Some(text) = &self.paste_progress {
+            layer = layer.child(
+                popup_surface(t)
+                    .relative()
+                    .rounded(px(12.))
+                    .shadow_md()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        row()
+                            .gap(px(10.))
+                            .text_size(px(tokens::TEXT_BODY))
+                            .line_height(px(24.))
+                            .child(div().text_color(t.accent).child(symbol("info", 16.)))
+                            .child(text.clone()),
                     ),
             );
         }

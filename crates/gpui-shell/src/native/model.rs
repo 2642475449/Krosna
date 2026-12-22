@@ -616,6 +616,39 @@ impl Model {
             p.tabs[0].preview = Preview::Empty;
         }
     }
+    // slot 是移除源标签之前的插入位置，移动过程不关闭会话。
+    pub fn move_tab(&mut self, source: usize, tab: usize, target: usize, slot: usize) -> bool {
+        let Some(from) = self.panes.iter().position(|p| p.id == source) else {
+            return false;
+        };
+        let Some(index) = self.panes[from].tabs.iter().position(|t| t.id == tab) else {
+            return false;
+        };
+        let Some(to) = self.panes.iter().position(|p| p.id == target && slot <= p.tabs.len()) else {
+            return false;
+        };
+        let slot = slot - usize::from(source == target && index < slot);
+        if source == target && index == slot {
+            return false;
+        }
+        let pane = &mut self.panes[from];
+        let moved = pane.tabs.remove(index);
+        let empty = pane.tabs.is_empty();
+        if source != target && !empty {
+            if index < pane.selected || pane.selected == pane.tabs.len() {
+                pane.selected -= 1;
+            }
+            pane.strip.scroll_to_item(pane.selected);
+        }
+        self.panes[to].tabs.insert(slot, moved);
+        if empty && source != target {
+            self.tree.remove(source);
+            self.panes.remove(from);
+        }
+        self.select_tab(target, slot, true);
+        true
+    }
+
     // 右键拆分移动原标签，保留标签 ID 和编辑器状态。快捷键拆分仍可复制视图。
     pub fn move_to_split(&mut self, pane: usize, index: usize, axis: Axis) {
         if self.panes.len() >= MAX_PANES
@@ -728,6 +761,46 @@ mod tests {
         assert_eq!(m.pane(m.active).tabs.len(), 1);
         assert_eq!(m.pane(1).tab().path.as_deref(), Some(Path::new("four")));
     }
+    #[test]
+    fn dragging_a_session_keeps_its_identity_and_other_selection() {
+        let mut m = Model::default();
+        let session = m.create_session(Agent::Codex, PathBuf::new());
+        let tab = m.pane(1).tab().id;
+        m.open(Some("one".into()));
+        m.open(Some("two".into()));
+        m.move_to_split(1, 2, Axis::Y);
+        let target = m.active;
+        m.select(1, 1);
+        assert!(m.move_tab(1, tab, target, 1));
+        assert_eq!(m.pane(1).tab().path.as_deref(), Some(Path::new("one")));
+        assert_eq!(m.pane(target).tab().id, tab);
+        assert_eq!(m.pane(target).tab().session, Some(session));
+        assert_eq!(m.sessions.len(), 1);
+        assert!(!m.sessions[0].archived);
+    }
+
+    #[test]
+    fn drag_reorders_moves_and_collapses_the_empty_pane() {
+        let mut m = Model::default();
+        m.open(Some("one".into()));
+        let first = m.pane(1).tab().id;
+        m.open(Some("two".into()));
+        let second = m.pane(1).tab().id;
+        assert!(m.move_tab(1, first, 1, 2));
+        assert_eq!(m.pane(1).tabs[0].id, second);
+        assert_eq!(m.pane(1).tab().id, first);
+        assert!(!m.move_tab(1, first, 1, 1));
+        m.move_to_split(1, 1, Axis::X);
+        let split = m.active;
+        assert!(!m.move_tab(split, first, 999, 0));
+        assert!(m.move_tab(split, first, 1, 0));
+        assert_eq!(m.active, 1);
+        assert_eq!(m.pane(1).tab().id, first);
+        assert_eq!(m.pane(1).tabs[1].id, second);
+        assert_eq!(m.panes.len(), 1);
+        assert_eq!(m.tree.frame(900., 700., None).panes.len(), 1);
+    }
+
     #[test]
     fn split_tabs_keep_independent_selection() {
         let mut m = Model::default();

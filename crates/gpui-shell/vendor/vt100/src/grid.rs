@@ -627,17 +627,11 @@ impl Grid {
 
     pub fn col_wrap(&mut self, width: u16, wrap: bool) {
         if self.pos.col > self.size.cols - width {
-            let mut prev_pos = self.pos;
+            // 先标记原行。只有一行时，滚动后原行已经进入历史区。
+            let advances = self.in_scroll_region() || self.pos.row < self.size.rows - 1;
+            self.current_row_mut().wrap(wrap && advances);
             self.pos.col = 0;
-            let scrolled = self.row_inc_scroll(1);
-            prev_pos.row -= scrolled;
-            let new_pos = self.pos;
-            self.drawing_row_mut(prev_pos.row)
-                // we assume self.pos.row is always valid, and so prev_pos.row
-                // must be valid because it is always less than or equal to
-                // self.pos.row
-                .unwrap()
-                .wrap(wrap && prev_pos.row + 1 == new_pos.row);
+            self.row_inc_scroll(1);
         }
     }
 

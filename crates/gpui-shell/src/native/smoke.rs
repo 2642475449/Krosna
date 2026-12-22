@@ -51,6 +51,45 @@ pub(crate) static ABOUT_PAINTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub fn run(w: &Window, view: Entity<Workbench>) {
+    if std::env::var_os("KROSNA_SMOKE_TAB_DRAG").is_some() {
+        w.on_next_frame(move |w, cx| {
+            let first = view.update(cx, |this, cx| {
+                let m = &mut this.project.model;
+                m.sidebar = false;
+                m.open(Some("first.rs".into()));
+                let first = m.pane(m.active).tab().id;
+                m.open(Some("second.rs".into()));
+                m.open(Some("third.rs".into()));
+                m.move_to_split(m.active, 2, super::layout::Axis::X);
+                cx.notify();
+                first
+            });
+            w.on_next_frame(move |w, cx| {
+                let pane = &view.read(cx).project.model.panes[0];
+                let a = pane.strip.bounds_for_item(0).expect("first tab").center();
+                let b = pane.strip.bounds_for_item(1).expect("second tab").center();
+                drag(w, cx, a.x.into(), a.y.into(), (b.x - a.x + px(20.)).into(), 0.);
+                assert_eq!(view.read(cx).project.model.panes[0].tabs[1].id, first);
+                w.on_next_frame(move |w, cx| {
+                    let m = &view.read(cx).project.model;
+                    let a = m.panes[0].strip.bounds_for_item(1).expect("source").center();
+                    let b = m.panes[1].strip.bounds_for_item(0).expect("target").center();
+                    drag(w, cx, a.x.into(), a.y.into(), (b.x - a.x - px(20.)).into(), 0.);
+                    let m = &view.read(cx).project.model;
+                    assert_eq!(m.panes[1].tabs[0].id, first);
+                    let size = w.viewport_size();
+                    let (width, height) = (f32::from(size.width), f32::from(size.height));
+                    let bar = m.tree.frame(width, height, None).handles[0].bar;
+                    drag(w, cx, bar.x + 0.5, bar.y + 100., 35., 0.);
+                    let m = &view.read(cx).project.model;
+                    assert_eq!(m.tree.frame(width, height, None).handles[0].bar.x, bar.x + 35.);
+                    println!("TAB_DRAG_OK reorder move resize");
+                    cx.quit();
+                });
+            });
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_WATCH_RETRY").is_some() {
         w.on_next_frame(move |_, cx| {
             let root = view.read(cx).project.root.clone();
@@ -563,7 +602,7 @@ fn run_workspace(w: &Window, view: Entity<Workbench>) {
             };
             let before = frame(this);
             let bar = before.handles[2].bar;
-            drag(w, cx, bar.x + 40., bar.y + 3., 0., 35.);
+            drag(w, cx, bar.x + 40., bar.y + bar.h / 2., 0., 35.);
             assert_eq!(frame(view.read(cx)).handles[2].bar.y, bar.y + 35.);
             drag(w, cx, 22., 68., 0., 0.);
             assert!(!view.read(cx).project.model.sidebar);

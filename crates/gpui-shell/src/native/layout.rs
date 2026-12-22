@@ -1,3 +1,4 @@
+pub const DIVIDER: f32 = 1.;
 pub const GAP: f32 = 6.;
 pub const TITLE: f32 = 40.;
 pub const RAIL: f32 = 48.;
@@ -49,11 +50,19 @@ pub struct Handle {
     pub bar: Rect,
 }
 impl Handle {
+    pub fn hit_bounds(self) -> Rect {
+        if self.id == 0 {
+            return self.bar;
+        }
+        // 分隔线两侧各扩展 4px，拖拽区不占用窗格空间。
+        self.bar.slice(self.axis, -4., DIVIDER + 8.)
+    }
+
     pub fn offset(self, x: f32, y: f32) -> f32 {
         (match self.axis {
             Axis::X => x - self.bounds.x,
             Axis::Y => y - self.bounds.y,
-        }) - if self.id == 0 { 0. } else { GAP / 2. }
+        }) - if self.id == 0 { 0. } else { DIVIDER / 2. }
     }
 }
 
@@ -120,7 +129,7 @@ impl Node {
             Self::Pair { axis, children, .. } => {
                 let (l, r) = (children[0].min(a), children[1].min(a));
                 if *axis == a {
-                    l + GAP + r
+                    l + DIVIDER + r
                 } else {
                     l.max(r)
                 }
@@ -140,7 +149,7 @@ impl Node {
         if *id != h.id {
             return children.iter_mut().any(|c| c.resize(h, offset));
         }
-        let available = h.bounds.span(*axis) - GAP;
+        let available = h.bounds.span(*axis) - DIVIDER;
         if available > 0. {
             *ratio = (offset / available).clamp(0., 1.);
         }
@@ -155,7 +164,7 @@ impl Node {
                 ratio,
                 children,
             } => {
-                let span = (r.span(*axis) - GAP).max(0.);
+                let span = (r.span(*axis) - DIVIDER).max(0.);
                 let (l, b) = (children[0].min(*axis), children[1].min(*axis));
                 let first = if span >= l + b {
                     (span * ratio).round().clamp(l, span - b)
@@ -166,10 +175,10 @@ impl Node {
                     id: *id,
                     axis: *axis,
                     bounds: r,
-                    bar: r.slice(*axis, first, GAP),
+                    bar: r.slice(*axis, first, DIVIDER),
                 });
                 children[0].project(r.slice(*axis, 0., first), out);
-                children[1].project(r.slice(*axis, first + GAP, span - first), out);
+                children[1].project(r.slice(*axis, first + DIVIDER, span - first), out);
             }
         }
     }
@@ -254,15 +263,32 @@ mod tests {
         assert!(!tree.remove(3));
     }
     #[test]
+    fn splits_share_one_line_with_a_wider_drag_target() {
+        let mut tree = Node::Leaf(1);
+        tree.split(1, 2, Axis::X);
+        tree.split(2, 3, Axis::Y);
+        let f = tree.frame(1100., 700., None);
+        let [(_, left), (_, top), (_, bottom)] = f.panes[..] else {
+            panic!("expected three panes");
+        };
+        assert_eq!(left.x + left.w + 1., top.x);
+        assert_eq!(top.y + top.h + 1., bottom.y);
+        for h in f.handles {
+            assert_eq!(h.bar.span(h.axis), 1.);
+            assert_eq!(h.hit_bounds().span(h.axis), 9.);
+        }
+    }
+
+    #[test]
     fn drag_respects_minima_and_restores_ratio() {
         let mut tree = Node::Leaf(1);
         tree.split(1, 2, Axis::X);
-        let h = tree.frame(1066., 600., None).handles[0];
-        tree.resize(h, h.offset(651., 0.));
-        assert_eq!(tree.frame(566., 600., None).panes[1].1.w, 200.);
-        assert_eq!(tree.frame(1066., 600., None).panes[0].1.w, 600.);
+        let h = tree.frame(1061., 600., None).handles[0];
+        tree.resize(h, h.offset(648.5, 0.));
+        assert_eq!(tree.frame(561., 600., None).panes[1].1.w, 200.);
+        assert_eq!(tree.frame(1061., 600., None).panes[0].1.w, 600.);
         tree.resize(h, -500.);
-        assert_eq!(tree.frame(1066., 600., None).panes[0].1.w, MIN_W);
+        assert_eq!(tree.frame(1061., 600., None).panes[0].1.w, MIN_W);
         assert!(tree.frame(500., 600., Some(300.)).sidebar.is_none());
     }
 }

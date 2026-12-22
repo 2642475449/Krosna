@@ -17,6 +17,9 @@ use std::{
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PIXELS: u32 = 16_000_000;
+const LOCAL_BYTES: u64 = 64 * 1024 * 1024;
+const LOCAL_PIXELS: u64 = 48_000_000;
+const MAX_EDGE: u32 = 8192;
 const MODES_H: f32 = 34.;
 
 pub(crate) fn image_name(name: &str) -> bool {
@@ -35,10 +38,38 @@ enum Mode {
     #[default]
     Preview,
 }
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Detail {
+    #[default]
+    Full,
+    Reduced,
+    Loading,
+    Failed,
+}
+
+// JPEG 在反变换时直接缩小，避免为适应窗口先分配整张原图。
+fn jpeg_preview(bytes: &[u8], w: u32, h: u32) -> Option<image::DynamicImage> {
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder.set_max_decoding_buffer_size(40_000_000);
+    let divisor = if w.max(h) > 6144 { 4 } else { 2 };
+    let (width, height) = decoder
+        .scale(w.div_ceil(divisor) as u16, h.div_ceil(divisor) as u16)
+        .ok()?;
+    let pixels = decoder.decode().ok()?;
+    let (w, h) = (width.into(), height.into());
+    match decoder.info()?.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => image::RgbImage::from_raw(w, h, pixels).map(Into::into),
+        jpeg_decoder::PixelFormat::L8 => image::GrayImage::from_raw(w, h, pixels).map(Into::into),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Picture {
     pub(crate) image: Option<Arc<gpui::Image>>,
     pub(crate) rendered: Option<Arc<gpui::RenderImage>>,
+    detail: Detail,
+    error: Option<&'static str>,
     natural: [f32; 2],
     svg: Option<SharedString>,
     transparent: bool,
@@ -49,65 +80,113 @@ pub(crate) struct Picture {
 }
 impl Picture {
     pub(crate) fn load(path: &Path) -> Self {
-        if !path.is_file() {
-            return Self::default();
-        }
         let svg = path
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("svg"));
+        let limit = if svg { MAX_BYTES } else { LOCAL_BYTES };
         std::fs::File::open(path)
-            .ok()
-            .and_then(|f| Self::decode(f, svg, MAX_BYTES))
-            .unwrap_or_default()
+            .map_err(|_| "pictureReadError")
+            .and_then(|f| Self::decode(f, svg, limit))
+            .unwrap_or_else(|error| Self {
+                error: Some(error),
+                ..Self::default()
+            })
     }
-    pub(crate) fn decode(input: impl Read, svg: bool, limit: u64) -> Option<Self> {
+
+    pub(crate) fn decode(input: impl Read, svg: bool, limit: u64) -> Result<Self, &'static str> {
+        const INVALID: &str = "pictureInvalid";
+        const SIZE: &str = "pictureDimensions";
         let mut bytes = Vec::new();
-        input.take(limit + 1).read_to_end(&mut bytes).ok()?;
+        input
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "pictureReadError")?;
         if bytes.len() as u64 > limit {
-            return None;
+            return Err(if svg {
+                "pictureSvgLimit"
+            } else {
+                "pictureByteLimit"
+            });
         }
         let mut pic = Self::default();
         let format = if svg {
-            let text = std::str::from_utf8(&bytes).ok()?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| INVALID)?;
             pic.svg = Some(text.to_owned().into());
             let Ok(tree) = resvg::usvg::Tree::from_data(&bytes, &Default::default()) else {
-                return Some(pic);
+                pic.error = Some(INVALID);
+                return Ok(pic);
             };
             let size = tree.size();
             if size.width().ceil() * size.height().ceil() > MAX_PIXELS as f32 {
-                return Some(pic);
+                pic.error = Some("pictureLegacyLimit");
+                return Ok(pic);
             }
             pic.natural = [size.width(), size.height()];
             pic.transparent = true;
             gpui::ImageFormat::Svg
         } else {
-            use image::ImageFormat as F;
-            let reader = image::ImageReader::new(Cursor::new(&bytes))
-                .with_guessed_format()
-                .ok()?;
-            let kind = reader.format()?;
-            if !matches!(kind, F::Png | F::Jpeg | F::Gif | F::WebP | F::Bmp | F::Ico) {
-                return None;
-            }
-            let (w, h) = reader.into_dimensions().ok()?;
-            if w.checked_mul(h)? > MAX_PIXELS || w == 0 || h == 0 {
-                return None;
-            }
-            pic.natural = [w as f32, h as f32];
-            let decoded = image::load_from_memory_with_format(&bytes, kind).ok()?;
-            pic.transparent = decoded.color().has_alpha();
-            match kind {
+            use image::{metadata::Orientation as O, ImageDecoder, ImageFormat as F};
+            let kind = image::guess_format(&bytes).map_err(|_| INVALID)?;
+            let format = match kind {
                 F::Png => gpui::ImageFormat::Png,
                 F::Jpeg => gpui::ImageFormat::Jpeg,
                 F::Gif => gpui::ImageFormat::Gif,
                 F::WebP => gpui::ImageFormat::Webp,
                 F::Bmp => gpui::ImageFormat::Bmp,
                 F::Ico => gpui::ImageFormat::Ico,
-                _ => return None,
+                _ => return Err(INVALID),
+            };
+            let mut decoder = image::ImageReader::with_format(Cursor::new(&bytes), kind)
+                .into_decoder()
+                .map_err(|_| INVALID)?;
+            let (w, h) = decoder.dimensions();
+            let pixels = u64::from(w) * u64::from(h);
+            if pixels == 0 {
+                return Err(INVALID);
             }
+            let large = pixels > u64::from(MAX_PIXELS);
+            if large && (limit != LOCAL_BYTES || !matches!(kind, F::Jpeg | F::Png | F::Bmp)) {
+                return Err("pictureLegacyLimit");
+            }
+            if pixels > LOCAL_PIXELS || w.max(h) > MAX_EDGE {
+                return Err(SIZE);
+            }
+            let orientation = decoder.orientation().map_err(|_| INVALID)?;
+            pic.natural = if matches!(
+                orientation,
+                O::Rotate90 | O::Rotate270 | O::Rotate90FlipH | O::Rotate270FlipH
+            ) {
+                [h as f32, w as f32]
+            } else {
+                [w as f32, h as f32]
+            };
+            pic.transparent = decoder.color_type().has_alpha();
+            if large {
+                let mut preview = (kind == F::Jpeg)
+                    .then(|| jpeg_preview(&bytes, w, h))
+                    .flatten()
+                    .or_else(|| {
+                        image::DynamicImage::from_decoder(decoder)
+                            .ok()
+                            .map(|img| img.thumbnail(3072, 3072))
+                    })
+                    .ok_or(INVALID)?;
+                preview.apply_orientation(orientation);
+                let mut rgba = preview.into_rgba8();
+                for pixel in rgba.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                pic.rendered = Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+                    rgba,
+                )])));
+                pic.detail = Detail::Reduced;
+            } else {
+                image::DynamicImage::from_decoder(decoder).map_err(|_| INVALID)?;
+            }
+            format
         };
         pic.image = Some(Arc::new(gpui::Image::from_bytes(format, bytes)));
-        Some(pic)
+        Ok(pic)
     }
     pub(crate) fn retain_view(&mut self, old: &Self) {
         if self.svg.is_some() {
@@ -160,25 +239,68 @@ impl Picture {
     }
 }
 impl Workbench {
-    fn change_picture(
-        &mut self,
-        id: usize,
-        cx: &mut Context<Self>,
-        update: impl FnOnce(&mut Picture),
-    ) {
-        if let Some(Tab {
-            preview: Preview::Image(pic),
-            ..
-        }) = self
+    fn picture_mut(&mut self, id: usize) -> Option<&mut Picture> {
+        let tab = self
             .project
             .model
             .panes
             .iter_mut()
             .flat_map(|p| &mut p.tabs)
             .chain(self.chrome.links.side.iter_mut())
-            .find(|t| t.id == id)
-        {
+            .find(|t| t.id == id)?;
+        match &mut tab.preview {
+            Preview::Image(pic) => Some(pic),
+            _ => None,
+        }
+    }
+
+    fn change_picture(
+        &mut self,
+        id: usize,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut Picture),
+    ) {
+        if let Some(pic) = self.picture_mut(id) {
             update(pic);
+            if pic.detail == Detail::Reduced && pic.zoom.is_some_and(|z| z >= 0.5) {
+                if let Some(original) = pic.image.clone() {
+                    pic.detail = Detail::Loading;
+                    let epoch = self.epoch;
+                    let renderer = cx.svg_renderer();
+                    let job = cx.background_spawn(async move {
+                        let rendered = original.to_image_data(renderer).ok();
+                        (original, rendered)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let (original, rendered) = job.await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.epoch != epoch {
+                                return;
+                            }
+                            let Some(pic) = this.picture_mut(id) else {
+                                return;
+                            };
+                            if !pic
+                                .image
+                                .as_ref()
+                                .is_some_and(|img| Arc::ptr_eq(img, &original))
+                            {
+                                return;
+                            }
+                            if let Some(full) = rendered {
+                                pic.detail = Detail::Full;
+                                if let Some(old) = pic.rendered.replace(full) {
+                                    cx.drop_image(old, None);
+                                }
+                            } else {
+                                pic.detail = Detail::Failed;
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
             cx.notify();
         }
     }
@@ -257,7 +379,7 @@ impl Workbench {
                         .items_center()
                         .justify_center()
                         .gap_3()
-                        .child(self.t("openFailed"))
+                        .child(self.t(pic.error.unwrap_or("pictureInvalid")))
                         .child(
                             ui::button(
                                 t,
@@ -398,13 +520,37 @@ impl Workbench {
             .border_1()
             .border_color(t.border)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if width > 360. {
+        if width > 480. || (width > 360. && pic.detail == Detail::Full) {
             controls = controls.child(
                 div()
                     .px_2()
                     .text_size(px(ui::tokens::TEXT_LABEL))
                     .text_color(t.muted)
                     .child(info),
+            );
+        }
+        if pic.detail != Detail::Full {
+            let key = match pic.detail {
+                Detail::Loading => "pictureLoading",
+                Detail::Failed => "pictureFullError",
+                _ => "pictureOriginal",
+            };
+            controls = controls.child(
+                ui::button(
+                    t,
+                    "picture-original",
+                    ui::ButtonVariant::Secondary,
+                    ui::ControlSize::Compact,
+                    self.t(key),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_picture(id, cx, |p| {
+                        if p.detail == Detail::Failed {
+                            p.detail = Detail::Reduced;
+                        }
+                        p.reset(Some(1.));
+                    });
+                })),
             );
         }
         for (key, label, factor) in [
@@ -466,9 +612,51 @@ async fn check_preview(
     cx: &mut gpui::AsyncApp,
 ) {
     let delay = std::time::Duration::from_millis(60);
+    if let Some(name) = std::env::var_os("KROSNA_SMOKE_LARGE_IMAGE") {
+        view.update(cx, |v, cx| {
+            v.tree_preview(v.project.root.join(name), true, cx)
+        });
+        for _ in 0..500 {
+            cx.background_executor().timer(delay).await;
+            let done = view.update(cx, |v, cx| {
+                let m = &v.project.model;
+                let tab = m.pane(m.active).tab();
+                let Preview::Image(pic) = &tab.preview else {
+                    return false;
+                };
+                let size = pic.rendered.as_ref().expect("preview").size(0);
+                match pic.detail {
+                    Detail::Reduced => {
+                        assert!(size.width.0 < pic.natural[0] as i32);
+                        println!("REDUCED {}x{}", size.width.0, size.height.0);
+                        v.change_picture(tab.id, cx, |p| p.reset(Some(1.)));
+                        false
+                    }
+                    Detail::Full => {
+                        assert_eq!([size.width.0 as f32, size.height.0 as f32], pic.natural);
+                        println!("ORIGINAL {}x{}", size.width.0, size.height.0);
+                        true
+                    }
+                    Detail::Loading => false,
+                    Detail::Failed => panic!("full image failed"),
+                }
+            });
+            if done {
+                cx.background_executor().timer(delay * 5).await;
+                println!("LARGE_PICTURE_OK");
+                let _ = cx.update(|cx| cx.quit());
+                return;
+            }
+        }
+        panic!("large image timeout");
+    }
     for file in ["dashscope.ico", "deepseek.ico", "openai.svg"] {
         view.update(cx, |v, cx| {
-            let path = v.project.root.join("src/assets/voice-provider-icons").join(file);
+            let path = v
+                .project
+                .root
+                .join("src/assets/voice-provider-icons")
+                .join(file);
             v.tree_preview(path, true, cx);
         });
         for _ in 0..60 {
@@ -496,7 +684,12 @@ async fn check_preview(
                 let Preview::Image(pic) = &m.pane(m.active).tab().preview else {
                     panic!("image")
                 };
-                assert!(m.pane(m.active).tab().path.as_ref().is_some_and(|p| p.ends_with(file)));
+                assert!(m
+                    .pane(m.active)
+                    .tab()
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| p.ends_with(file)));
                 if file != "dashscope.ico" {
                     assert!(pic.rendered.is_some(), "image ready before tab switch");
                 }
@@ -586,6 +779,34 @@ async fn check_preview(
 mod tests {
     use super::*;
     #[test]
+    fn jpeg_preview_scales_odd_dimensions() {
+        let mut bytes = vec![];
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(101, 201))
+            .expect("encode");
+        let reduced = jpeg_preview(&bytes, 101, 201).expect("preview");
+        assert_eq!((reduced.width(), reduced.height()), (51, 101));
+    }
+    #[test]
+    fn image_errors_distinguish_limits_from_corruption() {
+        assert_eq!(
+            Picture::decode(&b"bad"[..], false, LOCAL_BYTES).err(),
+            Some("pictureInvalid")
+        );
+        assert_eq!(
+            Picture::decode(&b"bad"[..], false, 2).err(),
+            Some("pictureByteLimit")
+        );
+        let mut data = Cursor::new(Vec::new());
+        image::RgbImage::new(MAX_EDGE + 1, 1)
+            .write_to(&mut data, image::ImageFormat::Png)
+            .expect("png");
+        assert_eq!(
+            Picture::decode(&data.into_inner()[..], false, LOCAL_BYTES).err(),
+            Some("pictureDimensions")
+        );
+    }
+    #[test]
     fn real_ico_uses_native_decoder_with_original_size() {
         let root =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/assets/voice-provider-icons");
@@ -648,7 +869,7 @@ mod tests {
         assert_eq!(p.offset(area), [375., -225.]);
         p.reset(None);
         assert_eq!(p.pan, [0.; 2]);
-        assert!(Picture::decode(&b"binary"[..], false, MAX_BYTES).is_none());
-        assert!(Picture::decode(&b"<svg/>"[..], true, 2).is_none());
+        assert!(Picture::decode(&b"binary"[..], false, MAX_BYTES).is_err());
+        assert!(Picture::decode(&b"<svg/>"[..], true, 2).is_err());
     }
 }

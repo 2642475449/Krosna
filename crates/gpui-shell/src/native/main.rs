@@ -495,6 +495,11 @@ impl Workbench {
         self.changed(cx);
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key == "escape" && cx.stop_active_drag(w) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.chrome.close_dialog.is_some() {
             if e.keystroke.key == "escape" {
                 self.chrome.close_dialog = None;

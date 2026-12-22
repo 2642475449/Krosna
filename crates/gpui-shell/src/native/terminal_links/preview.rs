@@ -4,7 +4,8 @@ use std::io::Read;
 const LIMIT: u64 = 8 * 1024 * 1024;
 
 pub(super) fn local(path: &Path) -> Option<Arc<gpui::Image>> {
-    Picture::load(path).image
+    let svg = path.extension().is_some_and(|s| s.eq_ignore_ascii_case("svg"));
+    Picture::decode(std::fs::File::open(path).ok()?, svg, 16 * 1024 * 1024).ok()?.image
 }
 // 悬停只访问公网图片，固定已检查的解析结果，避免跳转到内网服务。
 pub(super) fn remote(raw: &str) -> Option<Arc<gpui::Image>> {
@@ -48,7 +49,7 @@ pub(super) fn remote(raw: &str) -> Option<Arc<gpui::Image>> {
     if !response.status().is_success() {
         return None;
     }
-    Picture::decode(response, url.path().to_lowercase().ends_with(".svg"), LIMIT)?.image
+    Picture::decode(response, url.path().to_lowercase().ends_with(".svg"), LIMIT).ok()?.image
 }
 
 // 在侧栏提取 OOXML 正文，限制累计解压量；复杂格式仍可交给系统程序。

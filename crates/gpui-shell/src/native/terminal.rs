@@ -29,6 +29,7 @@ pub enum Event {
     State,
     Input(activity::Signal),
     Title(crate::session_titles::Submission),
+    PasteProgress,
     PasteError(&'static str),
     Dropped,
     Confirm {
@@ -957,9 +958,7 @@ impl Render for Terminal {
         let selection = self.selection;
         let preedit = self.preedit.clone();
 
-        let status = if self.paste.busy {
-            self.labels["links"]["clipboardImagePreparing"].as_str().map(str::to_owned)
-        } else if self.input_error {
+        let status = if self.input_error {
             Some(
                 self.labels["inputError"]
                     .as_str()

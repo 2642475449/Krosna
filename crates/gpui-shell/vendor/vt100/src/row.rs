@@ -64,13 +64,17 @@ impl Row {
     pub fn truncate(&mut self, len: u16) {
         self.cells.truncate(usize::from(len));
         self.wrapped = false;
-        let last_cell = &mut self.cells[usize::from(len) - 1];
-        if last_cell.is_wide() {
+        if let Some(last_cell) = self.cells.last_mut().filter(|cell| cell.is_wide()) {
             last_cell.clear(*last_cell.attrs());
         }
     }
 
     pub fn resize(&mut self, len: u16, cell: crate::Cell) {
+        // 分屏缩窄可能截掉宽字符的后半格，沿用截断时的行尾清理。
+        if usize::from(len) < self.cells.len() {
+            self.truncate(len);
+            return;
+        }
         self.cells.resize(usize::from(len), cell);
         self.wrapped = false;
     }

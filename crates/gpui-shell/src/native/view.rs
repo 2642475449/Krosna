@@ -9,6 +9,45 @@ use super::{
 };
 use gpui::{div, prelude::*, px, uniform_list, Context, Div, MouseButton, MouseMoveEvent, Window};
 use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+struct TabDrag {
+    root: PathBuf,
+    pane: usize,
+    tab: usize,
+    title: String,
+    agent: Option<super::model::Agent>,
+    theme: Theme,
+}
+
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        row()
+            .w(px(192.))
+            .h(px(35.))
+            .px_2()
+            .bg(t.panel)
+            .text_color(t.text)
+            .text_size(px(13.))
+            .rounded_md()
+            .border_b_2()
+            .border_color(t.accent)
+            .shadow_sm()
+            .gap(px(6.))
+            .when_some(self.agent, |d, agent| d.child(agent_icon(agent)))
+            .child(div().flex_1().truncate().child(self.title.clone()))
+            .child(symbol("close", 12.))
+    }
+}
+
+fn tab_slot(strip: &gpui::ScrollHandle, count: usize, window: &Window) -> usize {
+    let x = window.mouse_position().x - strip.offset().x;
+    (0..count)
+        .find(|&i| strip.bounds_for_item(i).is_some_and(|b| x < b.center().x))
+        .unwrap_or(count)
+}
+
 // 与 TabBar.tsx 的 close/hot 条件对应。选中会话不等于悬停关闭区。
 #[derive(Debug, PartialEq, Eq)]
 enum TabClose {
@@ -691,11 +730,27 @@ impl Workbench {
                     .child(files),
             )
     }
-    fn panel(&self, p: &Pane, r: Rect, joined: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn panel(&self, p: &Pane, r: Rect, workspace: Rect, cx: &Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let id = p.id;
+        let count = p.tabs.len();
         let mut tabs = row()
             .id("tabs")
+            .drag_over::<TabDrag>(move |s, _, _, _| s.bg(t.active))
+            .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
+                if drag.root != this.project.root {
+                    return;
+                }
+                let m = &mut this.project.model;
+                let Some(target) = m.panes.iter().find(|p| p.id == id) else {
+                    return;
+                };
+                let slot = tab_slot(&target.strip, target.tabs.len(), window);
+                if m.move_tab(drag.pane, drag.tab, id, slot) {
+                    this.mark_active_session_read(cx);
+                    this.changed(cx);
+                }
+            }))
             .track_scroll(&p.strip)
             .w_full()
             .overflow_x_scroll()
@@ -707,8 +762,31 @@ impl Workbench {
             let active = p.selected == i;
             let tab_id = tab.id;
             let mut dirty = false;
+            let strip = p.strip.clone();
+            let title = self.label(tab);
+            let session = tab.session.and_then(|s| self.project.model.session(s));
             let mut item = row()
                 .id(("tab", tab.id))
+                .on_drag(
+                    TabDrag {
+                        root: self.project.root.clone(),
+                        pane: id,
+                        tab: tab_id,
+                        title: title.clone(),
+                        agent: session.map(|s| s.agent),
+                        theme: t,
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+                .drag_over::<TabDrag>(move |s, drag, window, _| {
+                    if drag.tab == tab_id {
+                        s.opacity(0.3)
+                    } else if tab_slot(&strip, count, window) == i {
+                        s.border_l_2().border_color(t.accent)
+                    } else {
+                        s.border_r_2().border_color(t.accent)
+                    }
+                })
                 .group("workspace-tab")
                 .w(px(if tab.session.is_some() { 208. } else { 192. }))
                 .h_full()
@@ -719,7 +797,7 @@ impl Workbench {
                 .border_color(if active { t.accent } else { t.panel })
                 .hover(move |s| s.bg(t.hover));
             let mut tab_marker = None;
-            if let Some(session) = tab.session.and_then(|s| self.project.model.session(s)) {
+            if let Some(session) = session {
                 item = item.child(agent_icon(session.agent));
                 tab_marker = self.session_marker(session, ("tab-status", tab_id), cx);
                 if let Some(state) = self.session_feedback(session, cx) {
@@ -773,7 +851,7 @@ impl Workbench {
                             })
                         })
                         .when(tab.temporary, |d| d.italic())
-                        .child(self.label(tab)),
+                        .child(title),
                 )
                 .child(
                     row()
@@ -902,7 +980,14 @@ impl Workbench {
             .border_color(t.card_border)
             .rounded_lg()
             .when(self.chrome.docks.open[1], |d| d.rounded_b(px(0.)))
-            .when(joined, |d| d.rounded_l(px(0.)).border_l(px(0.)))
+            .when(r.x > RAIL, |d| d.rounded_l(px(0.)).border_l(px(0.)))
+            .when(r.y > TITLE, |d| d.rounded_t(px(0.)).border_t(px(0.)))
+            .when(r.x + r.w < workspace.x + workspace.w - 0.01, |d| {
+                d.rounded_r(px(0.)).border_r(px(0.))
+            })
+            .when(r.y + r.h < workspace.y + workspace.h - 0.01, |d| {
+                d.rounded_b(px(0.)).border_b(px(0.))
+            })
             .when(
                 !(self.project.model.panes.len() == 1
                     && p.tabs.len() == 1
@@ -1129,15 +1214,16 @@ impl Render for Workbench {
                 a: 0.72,
                 ..t.tertiary
             };
-            // Keep the 6px hit box for easy grabbing while drawing a thin gray divider.
+            let thickness = if h.id == 0 { 2. } else { DIVIDER };
             let line = div()
-                .when(h.axis == Axis::X, |d| d.w(px(2.)).h_full())
-                .when(h.axis == Axis::Y, |d| d.h(px(2.)).w_full())
+                .when(h.axis == Axis::X, |d| d.w(px(thickness)).h_full())
+                .when(h.axis == Axis::Y, |d| d.h(px(thickness)).w_full())
+                .when(h.id != 0, |d| d.bg(t.card_border))
                 .when(dragging, |d| d.bg(drag_color))
                 .when(!dragging, |d| {
                     d.group_hover(group.clone(), move |s| s.bg(hover_color))
                 });
-            rect(h.bar)
+            rect(h.hit_bounds())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1210,13 +1296,14 @@ impl Render for Workbench {
                     cx,
                 ));
             } else {
+                let workspace = Rect {
+                    x: RAIL,
+                    y: TITLE,
+                    w: main_width - RAIL - INSET,
+                    h: height - bottom - TITLE - STATUS,
+                };
                 for (id, r) in frame.panes {
-                    root = root.child(self.panel(
-                        m.pane(id),
-                        r,
-                        frame.sidebar.is_some_and(|s| s.x + s.w == r.x),
-                        cx,
-                    ));
+                    root = root.child(self.panel(m.pane(id), r, workspace, cx));
                 }
             }
             if !self.tools.inline_diff {

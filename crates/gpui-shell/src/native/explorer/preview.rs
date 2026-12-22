@@ -47,7 +47,7 @@ impl Workbench {
             let mut preview = crate::documents::load(&root, &source, 0, markdown)
                 .unwrap_or_else(|e| Preview::Error(e.to_string()));
             if let Preview::Image(pic) = &mut preview {
-                if let Some(image) = &pic.image {
+                if let (Some(image), None) = (&pic.image, &pic.rendered) {
                     pic.rendered = image.to_image_data(renderer).ok();
                     if pic.rendered.is_none() {
                         pic.image = None;

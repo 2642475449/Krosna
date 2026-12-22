@@ -52,9 +52,22 @@ pub struct Reports(
 );
 impl VersionedGrid {
     pub(super) fn with_activity(&mut self, f: impl FnOnce(&mut super::activity::Tracker, &Screen)) {
-        if let Some(mut tracker) = self.parser.callbacks_mut().3.take() {
-            f(&mut tracker, self.parser.screen());
-            self.parser.callbacks_mut().3 = Some(tracker);
+        let (reports, screen) = self.parser.callbacks_and_screen();
+        if let Some(tracker) = &mut reports.3 {
+            f(tracker, screen);
+        }
+    }
+
+    fn reset_parser(&mut self) {
+        self.reset();
+        self.parser.callbacks_mut().1 = Default::default();
+    }
+
+    // 在持锁期间捕获异常，防止锁中毒。失败块可能已触发回调，不能重放。
+    fn read_output(&mut self, update: impl FnOnce(&mut Self)) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update(self))).is_err() {
+            self.reset_parser();
+            eprintln!("PTY parser reset after an output processing panic");
         }
     }
 }
@@ -509,14 +522,16 @@ try {
                                     break;
                                 }
                                 let Ok(mut parser) = output.lock() else { break };
-                                parser.process(&buffer[..n]);
-                                parser.with_activity(|tracker, screen| tracker.screen(screen));
-                                // 仅设置光标或清屏的启动序列不能替换历史预览。
-                                if !received.load(std::sync::atomic::Ordering::Relaxed)
-                                    && !parser.screen().contents().trim().is_empty()
-                                {
-                                    received.store(true, std::sync::atomic::Ordering::Release);
-                                }
+                                parser.read_output(|parser| {
+                                    parser.process(&buffer[..n]);
+                                    parser.with_activity(|tracker, screen| tracker.screen(screen));
+                                    // 仅设置光标或清屏的启动序列不能替换历史预览。
+                                    if !received.load(std::sync::atomic::Ordering::Relaxed)
+                                        && !parser.screen().contents().trim().is_empty()
+                                    {
+                                        received.store(true, std::sync::atomic::Ordering::Release);
+                                    }
+                                });
                                 drop(parser);
                                 // 隐藏后继续解析全部输出，启动、缩放和退出通知不受限制。
                                 if paint.load(std::sync::atomic::Ordering::Acquire) {
@@ -639,15 +654,7 @@ try {
     }
     pub fn clear(&self) {
         if let Ok(mut parser) = self.grid.lock() {
-            let (rows, cols) = parser.screen().size();
-            let watcher = parser.callbacks_mut().2.take();
-            let activity = parser.callbacks_mut().3.take();
-            **parser = Parser::new_with_callbacks(
-                rows,
-                cols,
-                self.scrollback,
-                Reports(self.input.clone(), Default::default(), watcher, activity),
-            );
+            parser.reset_parser();
         }
     }
     pub fn status(&self) -> Status {
@@ -668,6 +675,31 @@ impl Drop for Process {
             let _ = worker.join();
         }
     }
+}
+
+#[cfg(all(test, panic = "unwind"))]
+#[test]
+fn output_panic_keeps_grid_and_reports_usable() {
+    let (input, replies) = mpsc::sync_channel(1);
+    let (sender, _events) = async_channel::bounded(8);
+    let activity = super::activity::Tracker::new(Agent::Codex, sender);
+    let reports = Reports(input, Default::default(), None, Some(activity));
+    let grid = Mutex::new(VersionedGrid::new(Parser::new_with_callbacks(
+        2, 40, 1, reports,
+    )));
+    grid.lock().expect("reader").read_output(|p| {
+        p.process(b"partial\x1b]0;unfinished");
+        p.with_activity(|_, _| panic!("simulated output failure"));
+    });
+    let mut grid = grid.lock().expect("grid remains usable");
+    assert!(grid.callbacks().3.is_some());
+    assert_eq!(grid.screen().size(), (2, 40));
+    assert!(grid.screen().contents().is_empty());
+    grid.read_output(|p| p.process(b"ok\x1b[6n"));
+    assert_eq!(grid.screen().contents(), "ok");
+    assert_eq!(replies.try_recv().expect("cursor reply"), "\x1b[1;3R");
+    grid.read_output(|p| p.process(b"\r\n1\r\n2\r\n3"));
+    assert_eq!(grid.screen().history_len(), 1);
 }
 
 #[cfg(all(test, windows))]

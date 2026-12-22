@@ -190,6 +190,7 @@ impl Workbench {
             | Event::Title(_)
             | Event::Dropped
             | Event::Confirm { .. } => return,
+            Event::PasteProgress => cx.notify(),
             Event::PasteError(key) => {
                 self.toast(crate::ui::Toast::Warning, self.link_label(key), cx);
             }

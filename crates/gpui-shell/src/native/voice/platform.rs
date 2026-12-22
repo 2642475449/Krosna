@@ -196,6 +196,18 @@ pub fn foreground_window_center() -> Option<(i32, i32)> {
     ))
 }
 
+// GPUI 的 PopUp 在 Windows 上仍是重叠窗口，系统会为整个透明字幕区域绘制窗框和阴影。
+fn overlay_style(style: WINDOW_STYLE) -> WINDOW_STYLE {
+    (style & !WS_OVERLAPPEDWINDOW) | WS_POPUP
+}
+
+#[test]
+fn overlay_removes_system_frame_and_preserves_visibility() {
+    let style = overlay_style(WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPSIBLINGS);
+    assert_eq!(style, WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS);
+    assert_eq!(overlay_style(style), style);
+}
+
 /// 为 GPUI 透明 PopUp 浮窗补充无焦点、置顶、隐藏任务栏图标以及可选的完全鼠标穿透。
 pub fn configure_overlay_hwnd(hwnd: isize, click_through: bool) {
     let hwnd = HWND(hwnd as *mut _);
@@ -203,6 +215,8 @@ pub fn configure_overlay_hwnd(hwnd: isize, click_through: bool) {
         return;
     }
     unsafe {
+        let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
+        SetWindowLongW(hwnd, GWL_STYLE, overlay_style(style).0 as i32);
         let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         ex |= WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0;
         if click_through {

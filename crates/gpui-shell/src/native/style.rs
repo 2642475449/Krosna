@@ -173,7 +173,7 @@ pub fn locale(index: usize) -> serde_json::Value {
         ("tabBar", "restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
         ("sidebar", "renameSession pinSession unpinSession archiveSession sessionArchived gitFileHistory"),
         ("common", "openInExplorer openInAssociatedApp"),
-        ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pdfZoomIn pdfZoomOut openFailed"),
+        ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut openFailed"),
     ] {
         for key in keys.split_whitespace() {
             labels[key] = json[group][key].clone();

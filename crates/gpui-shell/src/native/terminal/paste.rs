@@ -60,6 +60,10 @@ fn save_image(root: &Path, session: &str, image: gpui::Image) -> Result<PathBuf,
     clipboard::save(root, session, &bytes, ext)
 }
 impl Terminal {
+    pub(crate) fn preparing_image(&self) -> bool {
+        self.paste.busy
+    }
+
     pub(super) fn paste_item(
         &mut self,
         item: Option<ClipboardItem>,
@@ -153,7 +157,7 @@ impl Terminal {
                     let session = self.paste.session.clone();
                     let cache = self.paste.cache.clone();
                     self.paste.busy = true;
-                    cx.notify();
+                    cx.emit(Event::PasteProgress);
                     let work = cx.background_spawn(async move {
                         let root = cache.ok_or("clipboardPasteFailed")?;
                         save_image(&root, &session, image)
@@ -162,6 +166,7 @@ impl Terminal {
                         let result = work.await;
                         let _ = this.update(cx, |this, cx| {
                             this.paste.busy = false;
+                            cx.emit(Event::PasteProgress);
                             if this.process.status() != Status::Live {
                                 this.paste.queue.clear();
                                 cx.emit(Event::PasteError("clipboardSessionChanged"));

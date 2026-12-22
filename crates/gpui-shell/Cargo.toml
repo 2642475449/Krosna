@@ -64,6 +64,7 @@ windows-sys = {optional=true,version="0.61",features=["Win32_Foundation","Win32_
 notify = "7"
 trash = "5"
 tempfile = "3"
+jpeg-decoder = { version = "0.3.2", default-features = false }
 
 [build-dependencies]
 windows = { version = "0.58", features = ["Win32_Graphics_Direct3D_Fxc"] }

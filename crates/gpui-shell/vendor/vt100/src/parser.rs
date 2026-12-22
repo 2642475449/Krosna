@@ -40,6 +40,17 @@ impl<CB: crate::callbacks::Callbacks> Parser<CB> {
         self.parser.advance(&mut self.screen, bytes);
     }
 
+    /// Reset the decoder and screen, keeping dimensions, history limit and callbacks.
+    pub fn reset(&mut self) {
+        self.parser = vte::Parser::new();
+        self.screen.screen.ris();
+    }
+
+    /// Borrow callbacks and screen together without detaching the callbacks.
+    pub fn callbacks_and_screen(&mut self) -> (&mut CB, &crate::Screen) {
+        (&mut self.screen.callbacks, &self.screen.screen)
+    }
+
     /// Returns a reference to a [`Screen`](crate::Screen) object containing
     /// the terminal state.
     #[must_use]
