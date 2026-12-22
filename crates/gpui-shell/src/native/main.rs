@@ -708,7 +708,24 @@ fn main() -> std::io::Result<()> {
     }
     .map_err(std::io::Error::other)?;
     gpui_platform::application().run(move |cx| {
-        cx.on_window_closed(|cx, _| {
+        cx.on_window_closed(|cx, closed_id| {
+            let overlay = cx
+                .try_global::<voice::VoiceOverlaySlot>()
+                .and_then(|s| s.0);
+            if let Some(handle) = overlay {
+                if handle.window_id() == closed_id {
+                    cx.set_global(voice::VoiceOverlaySlot(None));
+                } else if cx
+                    .windows()
+                    .iter()
+                    .all(|w| w.window_id() == handle.window_id())
+                {
+                    let _ = handle.update(cx, |_, w, _| w.remove_window());
+                    cx.set_global(voice::VoiceOverlaySlot(None));
+                    cx.quit();
+                    return;
+                }
+            }
             if cx.windows().is_empty() {
                 cx.quit()
             }

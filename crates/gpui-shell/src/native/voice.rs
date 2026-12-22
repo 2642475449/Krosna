@@ -1,8 +1,10 @@
 //! 语音配置独立于工作区。凭据只写入 Windows 凭据管理器。
 mod live;
+mod overlay;
 mod platform;
 mod service;
 mod trigger;
+pub(crate) use overlay::VoiceOverlaySlot;
 use super::{database::Database, input::Input, style::Theme, Workbench};
 use gpui::{AppContext, Context, Entity};
 use serde::{Deserialize, Serialize};
@@ -124,6 +126,7 @@ pub struct Voice {
     pub held: bool,
     pub show_instructions: bool,
     pub local_key: Option<String>,
+    pub overlay: overlay::OverlayController,
 }
 impl Drop for Voice {
     fn drop(&mut self) {
@@ -277,6 +280,7 @@ impl Voice {
             held: false,
             show_instructions: false,
             local_key: None,
+            overlay: overlay::OverlayController::default(),
         };
         for id in [voice.config.provider, 3] {
             voice.reset_key_field(id, cx);
@@ -439,7 +443,9 @@ impl Workbench {
         if let Some(k) = error {
             self.voice.message = self.vt(k);
             if mode == Mode::Record {
-                self.failure = Some(self.voice.message.clone())
+                let msg = self.voice.message.clone();
+                self.failure = Some(msg.clone());
+                self.show_voice_error(msg, cx);
             } else {
                 self.toast(crate::ui::Toast::Warning, self.voice.message.clone(), cx);
             }
@@ -461,26 +467,65 @@ impl Workbench {
         });
         let proxy = self.project.preferences.network_proxy.clone();
         let labels = [
-            self.vt("recording"),
             self.vt("compactTranscribing"),
-            self.vt("polishingLabel"),
             self.vt("polishingTestSample"),
         ];
+        if mode == Mode::Record {
+            self.voice.overlay.next_generation();
+            let wb = cx.entity();
+            let snap = overlay::Snapshot {
+                phase: overlay::Phase::RequestingPermission,
+                level: 0.,
+                elapsed_ms: 0,
+                status: String::new(),
+                live_text: String::new(),
+                theme: self.theme,
+            };
+            self.voice.overlay.show_overlay(snap, wb, cx);
+        }
         let (complete, task) = async_channel::bounded(1);
-        let (progress, phases) = async_channel::bounded(2);
+        let (progress, events) = async_channel::bounded(32);
         std::thread::spawn(move || {
             let _ = complete.send_blocking(run(c, mode, proxy, labels, flag, progress));
         });
         cx.spawn(async move |this, cx| {
-            while let Ok(ready) = phases.recv().await {
-                let _ = this.update(cx, |this, cx| {
-                    if this.voice.recording {
-                        this.voice.mic_ready = ready;
-                        if !ready {
-                            this.voice.recording = false;
-                            this.voice.message = this.vt("transcribing");
+            while let Ok(msg) = events.recv().await {
+                let _ = this.update(cx, |this, cx| match msg {
+                    VoiceEvent::MicReady(ready) => {
+                        if this.voice.recording {
+                            this.voice.mic_ready = ready;
+                            if !ready {
+                                this.voice.recording = false;
+                                this.voice.message = this.vt("transcribing");
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
+                    }
+                    VoiceEvent::Overlay {
+                        phase,
+                        elapsed_ms,
+                        level,
+                        live_text,
+                        status,
+                    } => {
+                        if mode == Mode::Record
+                            && this.epoch == epoch
+                            && this.voice.stop.load(Ordering::Acquire) != 2
+                        {
+                            let wb = cx.entity();
+                            this.voice.overlay.show_overlay(
+                                overlay::Snapshot {
+                                    phase,
+                                    level,
+                                    elapsed_ms,
+                                    status,
+                                    live_text,
+                                    theme: this.theme,
+                                },
+                                wb,
+                                cx,
+                            );
+                        }
                     }
                 });
             }
@@ -543,11 +588,21 @@ impl Workbench {
                     }
                 }
                 this.voice.message = match outcome {
-                    Ok(msg) => msg,
+                    Ok(msg) => {
+                        if mode == Mode::Record {
+                            this.voice.overlay.hide(cx);
+                        }
+                        msg
+                    }
                     Err(e) => {
                         let msg = this.vt(e);
-                        if mode == Mode::Record && e != "cancelled" {
-                            this.failure = Some(msg.clone());
+                        if mode == Mode::Record {
+                            if e == "cancelled" {
+                                this.voice.overlay.hide(cx);
+                            } else {
+                                this.failure = Some(msg.clone());
+                                this.show_voice_error(msg.clone(), cx);
+                            }
                         }
                         msg
                     }
@@ -558,6 +613,41 @@ impl Workbench {
         .detach();
         cx.notify()
     }
+    fn show_voice_error(&mut self, msg: String, cx: &mut Context<Self>) {
+        let err_gen = self.voice.overlay.next_generation();
+        let wb = cx.entity();
+        self.voice.overlay.show_overlay(
+            overlay::Snapshot {
+                phase: overlay::Phase::Error,
+                level: 0.,
+                elapsed_ms: 0,
+                status: msg,
+                live_text: String::new(),
+                theme: self.theme,
+            },
+            wb,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(overlay::ERROR_SETTLE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.voice.overlay.generation() == err_gen {
+                    this.voice.overlay.hide(cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+enum VoiceEvent {
+    MicReady(bool),
+    Overlay {
+        phase: overlay::Phase,
+        elapsed_ms: u64,
+        level: f32,
+        live_text: String,
+        status: String,
+    },
 }
 fn clean_input(text: &str) -> String {
     text.chars()
@@ -570,28 +660,27 @@ fn run(
     c: Config,
     mode: Mode,
     proxy: crate::network_proxy::NetworkProxySettings,
-    labels: [String; 4],
+    labels: [String; 2],
     stop: Arc<AtomicU8>,
-    progress: async_channel::Sender<bool>,
+    progress: async_channel::Sender<VoiceEvent>,
 ) -> ResultCode<(String, bool)> {
     let proxy = crate::network_proxy::resolve_proxy(&proxy).map_err(|_| "networkError")?;
     let client = service::client(&proxy)?;
     if mode == Mode::Polish {
-        return service::polish(&c, &platform::secret(3), &client, &labels[3]).map(|s| (s, false));
+        return service::polish(&c, &platform::secret(3), &client, &labels[1]).map(|s| (s, false));
     }
     let key = platform::secret(c.provider);
     if key.is_empty() {
         return Err("noApiKey");
     }
     let mut pcm = Vec::new();
-    let mut overlay = None;
     let mut stream = None;
     if mode == Mode::Record {
         if stop.load(Ordering::Acquire) == 2 {
             return Err("cancelled");
         }
         let mut mic = platform::Mic::start()?;
-        let _ = progress.try_send(true);
+        let _ = progress.try_send(VoiceEvent::MicReady(true));
         if c.live() {
             stream = Some(live::start(
                 c.clone(),
@@ -601,17 +690,18 @@ fn run(
                 mode,
             ));
         }
-        let hud = platform::Overlay::new(stop.clone());
         let start = Instant::now();
         let mut partial = String::new();
-        let mut frame = 0;
+        let mut peak_level = 0f32;
+        let mut frame = 0u64;
         loop {
             let state = stop.load(Ordering::Acquire);
             if state == 2 {
                 return Err("cancelled");
             }
-            let done = state == 1 || start.elapsed().as_secs() >= 180;
+            let done = state == 1 || start.elapsed().as_secs() >= overlay::MAX_RECORD_SECS;
             mic.drain(done, |chunk| {
+                peak_level = peak_level.max(overlay::pcm_level(chunk));
                 if let Some(s) = &stream {
                     s.tx.send(chunk.to_vec()).map_err(|_| "networkError")?;
                 } else {
@@ -624,34 +714,34 @@ fn run(
                     return Err(result.err().unwrap_or("networkError"));
                 }
                 for text in s.progress.try_iter() {
-                    partial = text
-                        .chars()
-                        .rev()
-                        .take(22)
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect();
+                    partial = overlay::single_line(&text);
                 }
             }
             if done {
                 break;
             }
             if frame % 5 == 0 {
-                hud.show(&format!(
-                    "{}  {}s  {}",
-                    labels[0],
-                    start.elapsed().as_secs(),
-                    partial
-                ))
+                let _ = progress.try_send(VoiceEvent::Overlay {
+                    phase: overlay::Phase::Recording,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    level: peak_level,
+                    live_text: partial.clone(),
+                    status: String::new(),
+                });
+                peak_level = 0.;
             }
             frame += 1;
             std::thread::sleep(Duration::from_millis(20));
         }
         drop(mic);
-        let _ = progress.try_send(false);
-        hud.show(&labels[1]);
-        overlay = Some(hud);
+        let _ = progress.try_send(VoiceEvent::MicReady(false));
+        let _ = progress.try_send(VoiceEvent::Overlay {
+            phase: overlay::Phase::Transcribing,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            level: 0.,
+            live_text: partial,
+            status: labels[0].clone(),
+        });
     } else if c.live() {
         stream = Some(live::start(
             c.clone(),
@@ -688,9 +778,7 @@ fn run(
     if c.polish && stop.load(Ordering::Acquire) != 2 {
         let polish = platform::secret(3);
         if !polish.is_empty() {
-            if let Some(o) = overlay.as_ref() {
-                o.show(&labels[2])
-            }
+            // 与旧版胶囊保持一致：润色期间统一保持「识别中」文案。
             return Ok(match service::polish(&c, &polish, &client, &text) {
                 Ok(s) => (s, false),
                 Err(_) => (text, true),

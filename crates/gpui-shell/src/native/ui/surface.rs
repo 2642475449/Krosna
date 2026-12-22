@@ -104,9 +104,6 @@ pub fn tooltip(label: String, t: Theme) -> impl Fn(&mut Window, &mut App) -> Any
     move |_, cx| cx.new(|_| TooltipView(label.clone(), t)).into()
 }
 
-const SPINNER_TRACK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="none" stroke="black" stroke-width="1.8"/></svg>"#;
-const SPINNER_ARC_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><path d="M7 2 A5 5 0 0 1 11.33 9.5" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round"/></svg>"#;
-
 /// 统一 CLI 会话状态指示器（对齐原版 `AgentSessionStatus`，用于侧栏、标签页和辅助停靠栏）。
 pub fn session_status_indicator(
     t: Theme,
@@ -122,28 +119,12 @@ pub fn session_status_indicator(
         .flex_none()
         .tooltip(tooltip(label, t));
     match activity {
-        CliActivity::Starting | CliActivity::Running => {
-            let track = gpui::Rgba {
-                a: 0.22,
-                ..t.accent
-            };
-            base.child(
-                gpui::svg()
-                    .data(SPINNER_TRACK_SVG)
-                    .absolute()
-                    .inset_0()
-                    .size(px(14.))
-                    .text_color(track),
-            )
-            .child(super::rotating_icon(
-                gpui::svg()
-                    .data(SPINNER_ARC_SVG)
-                    .absolute()
-                    .inset_0()
-                    .size(px(14.))
-                    .text_color(t.accent),
-            ))
-        }
+        CliActivity::Starting | CliActivity::Running => base.child(super::rotating_icon(
+            gpui::svg()
+                .data(include_bytes!("../voice/loading.svg").as_slice())
+                .size(px(13.))
+                .text_color(t.accent),
+        )),
         CliActivity::Permission | CliActivity::WaitingInput => {
             base.child(div().size(px(7.)).rounded_full().bg(t.yellow))
         }

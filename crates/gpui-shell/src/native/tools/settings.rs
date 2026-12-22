@@ -265,6 +265,7 @@ impl Workbench {
                 cx.notify()
             });
         }
+        self.voice.overlay.update_theme(self.theme, cx);
         self.changed(cx);
     }
     fn pref_matches(&self, key: &str, query: &str) -> bool {

@@ -1,9 +1,9 @@
 use super::{Event, ResultCode};
 use std::{sync::mpsc, time::Duration};
 use windows::{
-    core::{w, HSTRING, PWSTR},
+    core::{HSTRING, PWSTR},
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, RECT},
         Media::Audio::*,
         Security::Credentials::*,
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -177,90 +177,47 @@ pub fn listen(rx: mpsc::Receiver<String>, tx: async_channel::Sender<Event>) {
     }
 }
 
-pub struct Overlay(mpsc::Sender<String>);
-impl Overlay {
-    pub fn new(stop: std::sync::Arc<std::sync::atomic::AtomicU8>) -> Self {
-        use std::sync::atomic::Ordering;
-        let (tx, rx) = mpsc::channel::<String>();
-        // 窗口与消息泵独立于阻塞式网络请求，避免长请求造成悬浮提示无响应。
-        std::thread::spawn(move || {
-            let hud = Hud::new();
-            if hud.0.is_invalid() {
-                return;
-            }
-            while stop.load(Ordering::Acquire) != 2 {
-                match rx.recv_timeout(Duration::from_millis(30)) {
-                    Ok(s) => hud.show(&s),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    _ => (),
-                }
-                unsafe {
-                    let mut msg = MSG::default();
-                    while PeekMessageW(&mut msg, hud.0, 0, 0, PM_REMOVE).as_bool() {
-                        match msg.message {
-                            WM_LBUTTONUP => {
-                                let _ = stop.compare_exchange(
-                                    0,
-                                    1,
-                                    Ordering::AcqRel,
-                                    Ordering::Acquire,
-                                );
-                            }
-                            WM_RBUTTONUP => stop.store(2, Ordering::Release),
-                            _ => {
-                                DispatchMessageW(&msg);
-                            }
-                        }
-                    }
-                }
-            }
-        });
-        Self(tx)
+/// 获取当前前台窗口的物理中心点，供 GPUI 语音浮窗选择所在显示器。
+pub fn foreground_window_center() -> Option<(i32, i32)> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return None;
     }
-    pub fn show(&self, s: &str) {
-        let _ = self.0.send(s.to_owned());
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
     }
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return None;
+    }
+    Some((
+        rect.left + (rect.right - rect.left) / 2,
+        rect.top + (rect.bottom - rect.top) / 2,
+    ))
 }
-struct Hud(HWND);
-impl Hud {
-    pub fn new() -> Self {
-        unsafe {
-            let x = GetSystemMetrics(SM_CXSCREEN) / 2 - 190;
-            let y = GetSystemMetrics(SM_CYSCREEN) - 142;
-            let h = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                w!("STATIC"),
-                w!(""),
-                WS_POPUP | WS_BORDER | WINDOW_STYLE(0x301),
-                x,
-                y,
-                380,
-                46,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap_or_default();
-            Self(h)
-        }
+
+/// 为 GPUI 透明 PopUp 浮窗补充无焦点、置顶、隐藏任务栏图标以及可选的完全鼠标穿透。
+pub fn configure_overlay_hwnd(hwnd: isize, click_through: bool) {
+    let hwnd = HWND(hwnd as *mut _);
+    if hwnd.0.is_null() {
+        return;
     }
-    pub fn show(&self, s: &str) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = SetWindowTextW(self.0, &HSTRING::from(s));
-                let _ = ShowWindow(self.0, SW_SHOWNOACTIVATE);
-            }
+    unsafe {
+        let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        ex |= WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0;
+        if click_through {
+            ex |= WS_EX_TRANSPARENT.0;
         }
-    }
-}
-impl Drop for Hud {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = DestroyWindow(self.0);
-            }
-        }
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }
 

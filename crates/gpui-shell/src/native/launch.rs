@@ -4,6 +4,7 @@ use super::{
     input::Input,
     model::Agent,
     shell::{sized_agent_icon, symbol, tip},
+    tools::settings::agent_view::ring,
     ui::{
         self, button, button_state, mix_color, modal_backdrop, modal_footer, modal_header,
         modal_shell, row_gap as row, tokens, ButtonVariant, ControlSize,
@@ -74,6 +75,14 @@ fn compact_version(raw: &str) -> String {
         token.trim_end_matches(|c: char| c == ',' || c == ')').to_owned()
     } else {
         first_line.to_owned()
+    }
+}
+
+fn agent_columns(width: f32) -> (usize, f32, f32) {
+    if width < 480. {
+        (1, 68., 48.)
+    } else {
+        (4, 88., 132.)
     }
 }
 
@@ -241,8 +250,9 @@ impl Workbench {
         self.changed(cx);
     }
 
-    fn launch_agent_label(&self, agent: Agent) -> Div {
+    fn launch_agent_label(&self, agent: Agent, width: f32, trigger: bool) -> Div {
         let t = self.theme;
+        let (max_rings, version_w, quota_w) = agent_columns(width);
         let mut line = ui::row()
             .gap(px(10.))
             .flex_1()
@@ -251,48 +261,71 @@ impl Workbench {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(agent.name()),
             );
         if let Some(i) = ORDER.iter().position(|a| *a == agent) {
-            let mut meta = ui::row().gap(px(6.)).flex_none();
-            let mut has_meta = false;
-            if let Some(version) = self.agent_panel.rows[i]
+            let version_text = self.agent_panel.rows[i]
                 .as_ref()
                 .and_then(|r| r.version.as_ref())
-            {
-                let cleaned = compact_version(version);
-                if !cleaned.is_empty() {
-                    has_meta = true;
-                    meta = meta.child(
+                .map(|v| compact_version(v))
+                .unwrap_or_default();
+            let version_cell = div()
+                .w(px(version_w))
+                .flex_none()
+                .truncate()
+                .text_size(px(tokens::TEXT_LABEL))
+                .text_color(t.tertiary)
+                .child(version_text);
+
+            let quotas = &self.agent_panel.quota[i];
+            let mut quota_cell = ui::row().w(px(quota_w)).flex_none();
+            if !quotas.is_empty() {
+                let template = self.labels["prefs"]["agents"]["quota"]["remainingPercent"]
+                    .as_str()
+                    .unwrap_or("{{value}}%");
+                let gap = if quotas.len() > max_rings { 4. } else { 9. };
+                let mut meters = ui::row()
+                    .id((
+                        if trigger {
+                            "launch-trigger-quota"
+                        } else {
+                            "launch-option-quota"
+                        },
+                        i,
+                    ))
+                    .gap(px(gap))
+                    .flex_none();
+                let mut hints = Vec::with_capacity(quotas.len());
+                for (title, v) in quotas {
+                    hints.push(format!(
+                        "{title} · {}",
+                        template.replace("{{value}}", &v.to_string())
+                    ));
+                }
+                for (_, v) in quotas.iter().take(max_rings) {
+                    meters = meters.child(ring(t, *v));
+                }
+                if quotas.len() > max_rings {
+                    meters = meters.child(
                         div()
-                            .max_w(px(230.))
-                            .truncate()
-                            .text_size(px(tokens::TEXT_LABEL))
-                            .text_color(t.tertiary)
-                            .child(cleaned),
+                            .text_size(px(tokens::TEXT_MICRO))
+                            .text_color(t.muted)
+                            .child(format!("+{}", quotas.len() - max_rings)),
                     );
                 }
+                quota_cell = quota_cell.child(meters.tooltip(tip(hints.join("\n"), t)));
             }
-            if let Some(percent) = self.agent_panel.quota[i].iter().map(|(_, v)| *v).min() {
-                has_meta = true;
-                meta = meta.child(
-                    div()
-                        .text_size(px(tokens::TEXT_LABEL))
-                        .text_color(if percent <= 5 {
-                            t.danger
-                        } else if percent <= 20 {
-                            t.yellow
-                        } else {
-                            t.green
-                        })
-                        .child(format!("· {percent}%")),
-                );
-            }
-            if has_meta {
-                line = line.child(meta);
-            }
+
+            line = line.child(
+                ui::row()
+                    .gap(px(12.))
+                    .flex_none()
+                    .child(version_cell)
+                    .child(quota_cell),
+            );
         }
         line
     }
@@ -434,7 +467,7 @@ impl Workbench {
                         .text_color(t.text)
                         .text_size(px(tokens::TEXT_BODY))
                         .when(available, |d| {
-                            d.child(self.launch_agent_label(l.agent))
+                            d.child(self.launch_agent_label(l.agent, width, true))
                                 .child(crate::ui::select_arrow(open, 13.))
                         })
                         .when(!available, |d| {
@@ -463,7 +496,8 @@ impl Workbench {
                             .rounded_none()
                                 .text_color(t.text)
                             .text_size(px(tokens::TEXT_BODY))
-                            .child(self.launch_agent_label(agent))
+                            .child(self.launch_agent_label(agent, width, false))
+                            .child(div().w(px(13.)).flex_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(l) = &mut this.chrome.launch {
                                     l.choose(agent);
@@ -742,12 +776,18 @@ mod tests {
         );
         assert_eq!(compact_version("codex-cli 0.42.1 (abc)"), "0.42.1");
         assert_eq!(compact_version("v1.2.3\nextra"), "v1.2.3");
+        assert_eq!(agent_columns(580.), (4, 88., 132.));
+        assert_eq!(agent_columns(479.), (1, 68., 48.));
     }
 
     #[test]
     fn launcher_labels_exist_in_all_locales() {
         for i in 0..crate::style::LOCALES.len() {
             let labels = crate::style::locale(i);
+            assert!(
+                labels["prefs"]["agents"]["quota"]["remainingPercent"].is_string(),
+                "{i}: remainingPercent"
+            );
             for key in [
                 "name",
                 "agent",
