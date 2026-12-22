@@ -21,6 +21,9 @@ pub(super) enum Popup {
     Prefs(crate::quick_settings::Menu),
     Projects,
     TaskMonitor,
+    AuxAdd,
+    AuxOverflow,
+    AuxTab(usize),
     New,
     Tab(usize, usize),
 }
@@ -42,6 +45,8 @@ pub(crate) enum MenuTrigger {
     Projects,
     Settings,
     Monitor,
+    AuxAdd(f32),
+    AuxOverflow(f32),
     Commands,
     New(usize, f32),
     Branches(bool),
@@ -335,6 +340,8 @@ impl Workbench {
             }
             Some(MenuTrigger::Projects) => (Popup::Projects, 108., TITLE + 6.),
             Some(MenuTrigger::Monitor) => (Popup::TaskMonitor, (x - 280.).max(8.), 40.),
+            Some(MenuTrigger::AuxAdd(top)) => (Popup::AuxAdd, (x - 160.).max(8.), top),
+            Some(MenuTrigger::AuxOverflow(top)) => (Popup::AuxOverflow, (x - 200.).max(8.), top),
             Some(MenuTrigger::Profiles) => (Popup::CommitProfiles, x - 202., y + 14.),
             Some(MenuTrigger::Branches(above_status)) => {
                 let (x, y) = if above_status {
@@ -712,6 +719,9 @@ impl Workbench {
         if active {
             return root;
         }
+        if let Some(p) = &self.chrome.docks.aux_picker {
+            return self.aux_picker_modal(&p.view, root, w, h, cx);
+        }
         if self.chrome.links.visible() {
             return self.link_overlay(root, w, h, cx);
         }
@@ -753,6 +763,12 @@ impl Workbench {
         }
         let width = if kind == Popup::TaskMonitor {
             320f32.min((w - 12.).max(1.))
+        } else if kind == Popup::AuxAdd {
+            192.
+        } else if kind == Popup::AuxOverflow {
+            240.
+        } else if matches!(kind, Popup::AuxTab(_)) {
+            if self.project.language == 1 { 200. } else { 232. }
         } else if kind == Popup::Voice {
             if self.project.language == 1 { 144. } else { 184. }
         } else if matches!(kind, Popup::Tab(..)) && self.project.language != 1 {
@@ -783,6 +799,16 @@ impl Workbench {
             ),
             Popup::Projects => unreachable!("handled before generic menus"),
             Popup::TaskMonitor => ((h - y - 8.).clamp(120., 440.), None),
+            Popup::AuxAdd => (
+                (MENU_CHROME_VERTICAL + 4. * MENU_ITEM_HEIGHT).min((h - 8.).max(1.)),
+                None,
+            ),
+            Popup::AuxOverflow => (
+                (MENU_CHROME_VERTICAL + self.chrome.docks.aux_tabs.len() as f32 * MENU_ITEM_HEIGHT)
+                    .min((h - 12.).clamp(64., 420.)),
+                None,
+            ),
+            Popup::AuxTab(tab_id) => (self.aux_tab_menu_height(tab_id).min((h - 8.).max(1.)), None),
             Popup::Commit => (MENU_CHROME_VERTICAL + MENU_ITEM_HEIGHT, None),
             Popup::File => (
                 (MENU_CHROME_VERTICAL + self.file_menu_items().len() as f32 * MENU_ITEM_HEIGHT)
@@ -805,6 +831,15 @@ impl Workbench {
             Popup::Prefs(_) | Popup::Projects => unreachable!("handled before generic menus"),
             Popup::TaskMonitor => {
                 menu = menu.p_0().child(self.task_monitor_menu(cx));
+            }
+            Popup::AuxAdd => {
+                menu = self.aux_add_menu(menu, cx);
+            }
+            Popup::AuxOverflow => {
+                menu = self.aux_overflow_menu(menu, cx);
+            }
+            Popup::AuxTab(tab_id) => {
+                menu = self.aux_tab_menu(menu, tab_id, cx);
             }
             Popup::New => {
                 for (i, a) in Agent::ALL[7..]

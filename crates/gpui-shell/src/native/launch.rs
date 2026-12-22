@@ -25,6 +25,7 @@ pub(super) struct Launcher {
     title: Option<String>,
     overrides: [Option<&'static str>; ORDER.len()],
     copied: bool,
+    pub(super) target_aux: bool,
 }
 
 fn task(agent: Agent) -> Option<&'static crate::agent_options::Field> {
@@ -123,6 +124,14 @@ impl Launcher {
 
 impl Workbench {
     pub(super) fn open_launcher(&mut self, cx: &mut Context<Self>) {
+        self.open_launcher_inner(false, cx);
+    }
+
+    pub(super) fn open_launcher_for_aux(&mut self, cx: &mut Context<Self>) {
+        self.open_launcher_inner(true, cx);
+    }
+
+    fn open_launcher_inner(&mut self, target_aux: bool, cx: &mut Context<Self>) {
         let agent = match self
             .agent_panel
             .default_agent()
@@ -150,6 +159,7 @@ impl Workbench {
             stamp: chrono::Local::now().format("%H:%M:%S").to_string(),
             title: None,
             overrides: [None; ORDER.len()],
+            target_aux,
         });
         self.chrome.menu = None;
         let probe = cx.background_spawn(async { crate::terminal::installed() });
@@ -235,17 +245,29 @@ impl Workbench {
             return;
         };
         l.finish_name(true, cx);
-        let id = self
-            .project
-            .model
-            .create_session(l.agent, self.project.root.clone());
+        let target_aux = l.target_aux;
+        let id = if target_aux {
+            self.project
+                .model
+                .register_session(l.agent, self.project.root.clone())
+        } else {
+            self.project
+                .model
+                .create_session(l.agent, self.project.root.clone())
+        };
         if let Some(s) = self.project.model.sessions.iter_mut().find(|s| s.id == id) {
             s.title = l.name();
             s.titles.manual = l.title.is_some();
             (s.options, s.yolo) = resolve(&self.agent_panel, l.agent, l.choice());
         }
         self.tools.page = None;
-        self.chrome.docks.focus = None;
+        if target_aux {
+            self.chrome
+                .docks
+                .open_aux_session(id, crate::docks::AuxKind::Task);
+        } else {
+            self.chrome.docks.focus = None;
+        }
         self.launch(id, cx);
         self.changed(cx);
     }
@@ -402,7 +424,15 @@ impl Workbench {
                     .child(
                         div()
                             .truncate()
-                            .child(if empty_agents { tr("title") } else { l.name() }),
+                            .child(if empty_agents {
+                                if l.target_aux {
+                                    self.aux_label("newSideTask")
+                                } else {
+                                    tr("title")
+                                }
+                            } else {
+                                l.name()
+                            }),
                     )
                     .tooltip(tip(tr("name"), t))
                     .when(!empty_agents, |d| {

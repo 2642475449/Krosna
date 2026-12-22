@@ -492,15 +492,12 @@ impl Workbench {
                 let paths = f.targets(path);
                 let m = &self.project.model;
                 let docks = &self.chrome.docks;
-                let visible = m.panes.iter().filter_map(|p| p.tab().session).chain(
-                    docks.session.into_iter().enumerate().filter_map(|(i, id)| {
-                        if docks.open[i] {
-                            id
-                        } else {
-                            None
-                        }
-                    }),
-                );
+                let visible = m
+                    .panes
+                    .iter()
+                    .filter_map(|p| p.tab().session)
+                    .chain(docks.open[1].then_some(docks.session[1]).flatten())
+                    .chain(docks.open[0].then_some(docks.active_aux_session()).flatten());
                 for id in visible {
                     if let Some(term)=self.terminals.get(&self.project.root).and_then(|registry|registry.get(&id)){
                         if term.read(cx).contains(e.position){

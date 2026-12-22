@@ -354,19 +354,7 @@ impl Workbench {
                 )
                 || (location.is_none() && matches!(preview, Preview::Markdown(..))) =>
             {
-                if self.chrome.docks.focus == self.chrome.docks.session[0] {
-                    self.chrome.docks.focus = None
-                }
-                self.chrome.docks.open[0] = true;
-                self.chrome.links.side = Some(Tab {
-                    id: usize::MAX,
-                    temporary: true,
-                    path: Some(path),
-                    preview,
-                    session: None,
-                    diff: None,
-                });
-                cx.notify();
+                self.open_aux_file_preview(path, preview, true, cx);
             }
             _ => {
                 if let Some((line, column)) = location {

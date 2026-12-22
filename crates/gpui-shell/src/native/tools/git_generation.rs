@@ -173,7 +173,7 @@ impl Workbench {
                     }
                     Ok(message) => {
                         this.commit_input()
-                            .update(cx, |input, cx| input.set(&message, cx));
+                            .update(cx, |input, cx| input.set_at_top(&message, cx));
                         this.toast(
                             Toast::Success,
                             this.t("gitGenerateCommitMessageSuccessWithProfile")

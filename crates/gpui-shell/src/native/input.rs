@@ -11,6 +11,105 @@ use std::{
 };
 
 const LINE_HEIGHT: f32 = 22.;
+const PADDING_Y: f32 = 4.;
+const SCROLLBAR_WIDTH: f32 = 3.;
+const WRAP_RIGHT_GUTTER: f32 = 6.;
+
+fn clamp_rows(content_rows: usize, auto_rows: (usize, usize)) -> usize {
+    let min = auto_rows.0.max(1);
+    let max = auto_rows.1.max(min);
+    content_rows.clamp(min, max)
+}
+
+fn vertical_chrome(borderless: bool) -> f32 {
+    PADDING_Y * 2. + if borderless { 0. } else { 2. }
+}
+
+fn multiline_height(visible_rows: usize, borderless: bool) -> f32 {
+    visible_rows as f32 * LINE_HEIGHT + vertical_chrome(borderless)
+}
+
+fn rows_that_fit(canvas_height: f32) -> usize {
+    // 预留 0.5px 误差，避免分数缩放下整行高度被 floor 少算一行。
+    ((canvas_height + 0.5) / LINE_HEIGHT).floor().max(1.) as usize
+}
+
+fn scroll_step(delta: ScrollDelta) -> isize {
+    match delta {
+        ScrollDelta::Lines(p) => {
+            if p.y.abs() < f32::EPSILON {
+                0
+            } else if p.y > 0. {
+                -(p.y.ceil() as isize)
+            } else {
+                (-p.y).ceil() as isize
+            }
+        }
+        ScrollDelta::Pixels(p) => {
+            let rows = -f32::from(p.y) / LINE_HEIGHT;
+            if rows.abs() < f32::EPSILON {
+                0
+            } else if rows > 0. {
+                rows.ceil() as isize
+            } else {
+                -((-rows).ceil() as isize)
+            }
+        }
+    }
+}
+
+fn scroll_thumb(
+    total_rows: usize,
+    visible_rows: usize,
+    scroll_top: usize,
+    track_height: f32,
+) -> Option<(f32, f32)> {
+    if total_rows <= visible_rows || visible_rows == 0 || track_height <= 0. {
+        return None;
+    }
+    let ratio = visible_rows as f32 / total_rows as f32;
+    let thumb_h = (track_height * ratio).max(16.).min(track_height);
+    let max_scroll = (total_rows - visible_rows) as f32;
+    let progress = (scroll_top.min(total_rows - visible_rows) as f32 / max_scroll).clamp(0., 1.);
+    let thumb_y = (track_height - thumb_h) * progress;
+    Some((thumb_y, thumb_h))
+}
+
+fn shape_wrapped_layout(
+    value: &str,
+    font_size: Pixels,
+    monospace: bool,
+    text_style: &gpui::TextStyle,
+    text_color: gpui::Rgba,
+    wrap_width: Option<Pixels>,
+    window: &Window,
+) -> WrappedLayout {
+    let mut layout = WrappedLayout::default();
+    let mut para_start = 0;
+    for text in value.split('\n') {
+        let mut run = text_style.to_run(text.len());
+        if monospace {
+            run.font.family = CODE.into();
+        }
+        run.color = text_color.into();
+        // 逐段调用 shape_text，避免多段文本在 GPUI 0.3 中段偏移计算偏差。
+        let shaped = window
+            .text_system()
+            .shape_text(
+                text.to_owned().into(),
+                font_size,
+                &[run],
+                wrap_width,
+                None,
+            )
+            .ok()
+            .and_then(|mut lines| lines.drain(..).next())
+            .unwrap_or_default();
+        layout.push_paragraph(para_start, text.len(), shaped);
+        para_start += text.len() + 1;
+    }
+    layout
+}
 
 struct VisualRow {
     start: usize,
@@ -198,12 +297,14 @@ pub struct Input {
     pub monospace: bool,
     pub font_size: f32,
     pub height: Option<f32>,
+    pub auto_rows: Option<(usize, usize)>,
     pub trailing_pad: f32,
     pub placeholder: String,
     pub theme: Theme,
     buffer: Buffer,
     focus: FocusHandle,
     wrapped: Rc<RefCell<WrappedLayout>>,
+    wrap_width: Rc<Cell<Option<Pixels>>>,
     line: ShapedLine,
     origin: Rc<Cell<Point<Pixels>>>,
     scroll_top: Rc<Cell<usize>>,
@@ -223,11 +324,13 @@ impl Input {
             monospace: false,
             font_size: 14.,
             height: None,
+            auto_rows: None,
             trailing_pad: 0.,
             placeholder: String::new(),
             buffer,
             focus: cx.focus_handle(),
             wrapped: Default::default(),
+            wrap_width: Default::default(),
             line: ShapedLine::default(),
             origin: Default::default(),
             scroll_top: Default::default(),
@@ -246,7 +349,7 @@ impl Input {
     pub fn set_max_len(&mut self, limit: Option<usize>) {
         self.buffer.max_len = limit;
     }
-    pub fn set(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn reset_buffer(&mut self, text: &str) {
         self.buffer = Buffer {
             revision: self.buffer.revision,
             multiline: self.buffer.multiline,
@@ -255,7 +358,16 @@ impl Input {
         };
         self.buffer.replace(None, text, false, None);
         self.scroll_top.set(0);
+    }
+    pub fn set(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.reset_buffer(text);
         self.follow_caret.set(true);
+        cx.notify();
+    }
+    pub fn set_at_top(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.reset_buffer(text);
+        self.buffer.selection = 0..0;
+        self.follow_caret.set(false);
         cx.notify();
     }
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -552,16 +664,49 @@ impl Render for Input {
         let range = self.buffer.selection.clone();
         let mark = self.buffer.mark.clone();
         let borderless = self.borderless;
-        let box_h = self.height.unwrap_or(if multiline {
-            122.
-        } else if self.search_icon {
-            30.
+        let auto_rows = if multiline { self.auto_rows } else { None };
+        let cached_wrap_width = self.wrap_width.get();
+        let precomputed_layout = if multiline && auto_rows.is_some() {
+            value.as_deref().map(|v| {
+                shape_wrapped_layout(
+                    v,
+                    font_size,
+                    monospace,
+                    &text_style,
+                    text_color,
+                    cached_wrap_width,
+                    window,
+                )
+            })
         } else {
-            36.
+            None
+        };
+        let rendered_rows = auto_rows.map(|bounds| {
+            let content_rows = precomputed_layout
+                .as_ref()
+                .map_or(1, |layout| layout.rows.len());
+            clamp_rows(content_rows, bounds)
         });
+        let box_h = if let Some(rows) = rendered_rows {
+            multiline_height(rows, borderless)
+        } else {
+            self.height.unwrap_or(if multiline {
+                122.
+            } else if self.search_icon {
+                30.
+            } else {
+                36.
+            })
+        };
         let wrapped = self.wrapped.clone();
+        let wrap_width_cell = self.wrap_width.clone();
         let scroll_top = self.scroll_top.clone();
         let follow_caret = self.follow_caret.clone();
+        let scrollbar_color = gpui::Rgba {
+            a: 0.35,
+            ..muted_color
+        };
+        let view_for_resize = view.clone();
         div()
             .w_full()
             .flex_none()
@@ -570,13 +715,13 @@ impl Render for Input {
             .when(!borderless, |d| {
                 d.pl_3()
                     .pr(px(12. + self.trailing_pad))
-                    .py_1()
+                    .py(px(PADDING_Y))
                     .rounded_md()
                     .border_1()
                     .border_color(if active { accent } else { self.theme.border })
                     .bg(self.theme.panel)
             })
-            .when(borderless, |d| d.px_1().py_1())
+            .when(borderless, |d| d.px_1().py(px(PADDING_Y)))
             .when(self.search_icon, |d| {
                 d.flex()
                     .items_center()
@@ -588,19 +733,16 @@ impl Render for Input {
             .on_key_down(cx.listener(Self::key))
             .when(multiline, |d| {
                 d.on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                    let dy = match event.delta {
-                        ScrollDelta::Lines(p) => p.y,
-                        ScrollDelta::Pixels(p) => f32::from(p.y) / LINE_HEIGHT,
-                    };
+                    let step = scroll_step(event.delta);
+                    if step == 0 {
+                        return;
+                    }
                     let layout = this.wrapped.borrow();
                     let visible_rows = layout.visible_rows.max(1);
                     let max_scroll = layout.rows.len().saturating_sub(visible_rows);
                     let current = this.scroll_top.get();
-                    if dy < 0. {
-                        this.scroll_top.set((current + 1).min(max_scroll));
-                    } else if dy > 0. {
-                        this.scroll_top.set(current.saturating_sub(1));
-                    }
+                    let next = (current as isize + step).clamp(0, max_scroll as isize) as usize;
+                    this.scroll_top.set(next);
                     this.follow_caret.set(false);
                     cx.stop_propagation();
                     cx.notify();
@@ -626,41 +768,42 @@ impl Render for Input {
                     move |bounds, _, window, cx| {
                         window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
                         if let Some(value) = &value {
-                            // 依据当前画布实际宽度实时软换行，并预留光标宽度以免行尾光标被裁切。
-                            let wrap_width = if bounds.size.width > px(4.) {
-                                Some(bounds.size.width - px(3.))
+                            // 依据当前画布实际宽度实时软换行，并预留光标与滚动条宽度。
+                            let wrap_width = if bounds.size.width > px(WRAP_RIGHT_GUTTER + 2.) {
+                                Some(bounds.size.width - px(WRAP_RIGHT_GUTTER))
                             } else {
                                 None
                             };
-                            let rows_fit = ((f32::from(bounds.size.height) / LINE_HEIGHT)
-                                .floor()
-                                .max(1.)) as usize;
-                            let mut layout = WrappedLayout {
-                                visible_rows: rows_fit,
-                                ..Default::default()
+                            let width_changed = match (cached_wrap_width, wrap_width) {
+                                (Some(prev), Some(curr)) => (f32::from(prev - curr)).abs() > 0.5,
+                                (None, None) => false,
+                                _ => true,
                             };
-                            let mut para_start = 0;
-                            for text in value.split('\n') {
-                                let mut run = text_style.to_run(text.len());
-                                if monospace {
-                                    run.font.family = CODE.into();
+                            if width_changed {
+                                wrap_width_cell.set(wrap_width);
+                            }
+                            let rows_fit = rows_that_fit(f32::from(bounds.size.height));
+                            let mut layout = match (width_changed, precomputed_layout) {
+                                (false, Some(layout)) => layout,
+                                _ => shape_wrapped_layout(
+                                    value,
+                                    font_size,
+                                    monospace,
+                                    &text_style,
+                                    text_color,
+                                    wrap_width,
+                                    window,
+                                ),
+                            };
+                            layout.visible_rows = rows_fit;
+                            if let (Some(row_bounds), Some(prev_rows)) = (auto_rows, rendered_rows)
+                            {
+                                let next_rows = clamp_rows(layout.rows.len(), row_bounds);
+                                if width_changed && next_rows != prev_rows {
+                                    window.on_next_frame(move |_, cx| {
+                                        let _ = view_for_resize.update(cx, |_, cx| cx.notify());
+                                    });
                                 }
-                                run.color = text_color.into();
-                                // 逐段调用 shape_text，避免多段文本在 GPUI 0.3 中段偏移计算偏差。
-                                let shaped = window
-                                    .text_system()
-                                    .shape_text(
-                                        text.to_owned().into(),
-                                        font_size,
-                                        &[run],
-                                        wrap_width,
-                                        None,
-                                    )
-                                    .ok()
-                                    .and_then(|mut lines| lines.drain(..).next())
-                                    .unwrap_or_default();
-                                layout.push_paragraph(para_start, text.len(), shaped);
-                                para_start += text.len() + 1;
                             }
                             let caret_row = layout.row_for_index(range.end);
                             let mut top = scroll_top.get();
@@ -768,6 +911,26 @@ impl Render for Input {
                                             None,
                                             window,
                                             cx,
+                                        );
+                                    }
+                                    if let Some((thumb_y, thumb_h)) = scroll_thumb(
+                                        layout.rows.len(),
+                                        rows_fit,
+                                        top,
+                                        f32::from(bounds.size.height),
+                                    ) {
+                                        window.paint_quad(
+                                            fill(
+                                                Bounds::new(
+                                                    point(
+                                                        bounds.right() - px(SCROLLBAR_WIDTH),
+                                                        bounds.origin.y + px(thumb_y),
+                                                    ),
+                                                    size(px(SCROLLBAR_WIDTH), px(thumb_h)),
+                                                ),
+                                                scrollbar_color,
+                                            )
+                                            .corner_radii(px(SCROLLBAR_WIDTH * 0.5)),
                                         );
                                     }
                                 },
@@ -896,5 +1059,49 @@ mod tests {
         assert_eq!(layout.row_for_index(6), 1);
         assert_eq!(layout.row_for_index(12), 1);
         assert_eq!(layout.row_for_index(13), 2);
+    }
+
+    #[test]
+    fn auto_rows_clamps_and_matches_rows_that_fit_with_chrome() {
+        assert_eq!(clamp_rows(0, (2, 8)), 2);
+        assert_eq!(clamp_rows(1, (2, 8)), 2);
+        assert_eq!(clamp_rows(5, (2, 8)), 5);
+        assert_eq!(clamp_rows(12, (2, 8)), 8);
+        assert_eq!(clamp_rows(0, (0, 0)), 1);
+
+        for borderless in [true, false] {
+            for rows in 2..=8 {
+                let h = multiline_height(rows, borderless);
+                let canvas_h = h - vertical_chrome(borderless);
+                assert_eq!(rows_that_fit(canvas_h), rows);
+                assert_eq!(rows_that_fit(canvas_h - 0.2), rows);
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_step_scales_with_delta_direction_and_magnitude() {
+        assert_eq!(scroll_step(ScrollDelta::Lines(point(0., 0.))), 0);
+        assert_eq!(scroll_step(ScrollDelta::Lines(point(0., -1.))), 1);
+        assert_eq!(scroll_step(ScrollDelta::Lines(point(0., -3.))), 3);
+        assert_eq!(scroll_step(ScrollDelta::Lines(point(0., 2.))), -2);
+        assert_eq!(scroll_step(ScrollDelta::Pixels(point(px(0.), px(-6.)))), 1);
+        assert_eq!(scroll_step(ScrollDelta::Pixels(point(px(0.), px(-50.)))), 3);
+        assert_eq!(scroll_step(ScrollDelta::Pixels(point(px(0.), px(44.)))), -2);
+    }
+
+    #[test]
+    fn scroll_thumb_tracks_overflow_and_bounds() {
+        assert_eq!(scroll_thumb(8, 8, 0, 176.), None);
+        assert_eq!(scroll_thumb(5, 8, 0, 176.), None);
+        let (y0, h0) = scroll_thumb(16, 8, 0, 176.).expect("overflow thumb");
+        assert!((y0 - 0.).abs() < 0.01);
+        assert!((h0 - 88.).abs() < 0.01);
+        let (y_mid, _) = scroll_thumb(16, 8, 4, 176.).expect("overflow thumb");
+        assert!((y_mid - 44.).abs() < 0.01);
+        let (y_end, _) = scroll_thumb(16, 8, 8, 176.).expect("overflow thumb");
+        assert!((y_end - 88.).abs() < 0.01);
+        let (_, tiny_h) = scroll_thumb(500, 8, 0, 176.).expect("min thumb");
+        assert!((tiny_h - 16.).abs() < 0.01);
     }
 }

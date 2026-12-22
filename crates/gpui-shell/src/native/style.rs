@@ -166,7 +166,8 @@ pub fn locale(index: usize) -> serde_json::Value {
     labels["runner"] = json["bottomRunner"].clone();
     labels["runnerTitle"] = json["bottomRunner"]["title"].take();
     labels["runnerEmpty"] = json["bottomRunner"]["noActiveRun"].take();
-    labels["toggleDock"] = json["auxiliaryDock"]["toggle"].take();
+    labels["toggleDock"] = json["auxiliaryDock"]["toggle"].clone();
+    labels["auxiliaryDock"] = json["auxiliaryDock"].take();
     labels["notInstalled"] = json["newSessionMenu"]["notInstalled"].take();
     labels["detecting"] = json["newSession"]["detecting"].clone();
     for (group, keys) in [
@@ -356,6 +357,27 @@ fn resources_cover_every_theme_and_command() {
             "resourceDeleteConfirm",
         ] {
             assert!(l[key].is_string(), "{i} {key}");
+        }
+        for key in [
+            "toggle",
+            "add",
+            "collapse",
+            "terminal",
+            "file",
+            "sideTask",
+            "newSideTask",
+            "pin",
+            "openInWorkspace",
+            "closeProcessesTitle",
+            "closeProcessesDescription",
+            "binaryFile",
+            "sessionUnavailable",
+            "openFile",
+            "filePlaceholder",
+            "fileHint",
+            "noFiles",
+        ] {
+            assert!(l["auxiliaryDock"][key].is_string(), "{i} auxiliaryDock.{key}");
         }
         for (_, key, _, _) in COMMANDS {
             assert!(l[key].is_string());

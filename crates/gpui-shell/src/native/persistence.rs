@@ -108,6 +108,7 @@ impl Workbench {
         self.chrome = Default::default();
         self.chrome.docks = self.runners.remove(&self.project.root).unwrap_or_default();
         self.chrome.docks.height = self.project.preferences.runner_height;
+        self.chrome.docks.aux_widths = self.project.preferences.aux_widths.clone();
         self.chrome.docks.shell = Some(super::database::projects::runner_settings(
             &self.project.root,
             &mut self.project.preferences,

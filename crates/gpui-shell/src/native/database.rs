@@ -141,6 +141,8 @@ pub struct Preferences {
     pub commands: Vec<String>,
     pub runner_wrap: bool,
     pub runner_height: Option<f32>,
+    #[serde(default)]
+    pub aux_widths: super::docks::AuxWidths,
     pub selected_command: String,
     pub command_usage: std::collections::BTreeMap<String, u64>,
 }
@@ -171,6 +173,7 @@ impl Default for Preferences {
             commands: vec![],
             runner_wrap: false,
             runner_height: None,
+            aux_widths: Default::default(),
             selected_command: Default::default(),
             command_usage: Default::default(),
         }

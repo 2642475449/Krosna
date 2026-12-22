@@ -334,7 +334,7 @@ impl Workbench {
                             if let Some(pane) = m.panes.iter().find(|p| p.tab().session == Some(id)) {
                                 m.active = pane.id;
                                 this.chrome.docks.focus = None;
-                            } else if this.chrome.docks.session.contains(&Some(id)) {
+                            } else if this.chrome.docks.contains_session(id) {
                                 this.chrome.docks.focus = Some(id);
                             }
                         }
@@ -1105,12 +1105,11 @@ impl Workbench {
             .iter()
             .filter(move |_| workspace)
             .filter_map(|p| p.tab().session);
-        let side = self.chrome.links.side.is_none();
-        let docked = docks.session.iter().enumerate().filter_map(move |(i, id)| {
-            (visible && docks.open[i] && (i != 0 || side))
-                .then_some(*id)
-                .flatten()
-        });
+        let docked = (visible && docks.open[1])
+            .then_some(docks.session[1])
+            .flatten()
+            .into_iter()
+            .chain((visible && docks.open[0]).then_some(docks.active_aux_session()).flatten());
         panes
             .chain(docked)
             .filter_map(|id| model.session(id))

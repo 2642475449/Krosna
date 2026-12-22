@@ -115,6 +115,10 @@ impl Workbench {
             .iter_mut()
             .flat_map(|p| &mut p.tabs)
             .chain(self.chrome.links.side.iter_mut())
+            .chain(self.chrome.docks.aux_tabs.iter_mut().filter_map(|t| match &mut t.content {
+                crate::docks::AuxContent::File(tab) => Some(tab.as_mut()),
+                _ => None,
+            }))
             .find(|t| t.id == id)
         else {
             return;
@@ -136,6 +140,10 @@ impl Workbench {
                         .iter_mut()
                         .flat_map(|p| &mut p.tabs)
                         .chain(this.chrome.links.side.iter_mut())
+                        .chain(this.chrome.docks.aux_tabs.iter_mut().filter_map(|t| match &mut t.content {
+                            crate::docks::AuxContent::File(tab) => Some(tab.as_mut()),
+                            _ => None,
+                        }))
                         .find(|t| {
                             t.id == id
                                 && t.path.as_ref() == Some(&requested_path)

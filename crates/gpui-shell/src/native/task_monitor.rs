@@ -224,6 +224,25 @@ impl Workbench {
                 });
             }
         }
+        for sid in self.chrome.docks.aux_sessions() {
+            if !seen.insert(sid) {
+                continue;
+            }
+            let Some(session) = m.session(sid) else {
+                continue;
+            };
+            if session.archived || matches!(session.agent, Agent::PowerShell | Agent::Cmd) {
+                continue;
+            }
+            let activity = self.session_feedback(session, cx);
+            current_tasks.push(MonitoredTask {
+                session_id: sid,
+                agent: session.agent,
+                label: session.label(),
+                activity,
+                active: active_session == Some(sid),
+            });
+        }
         projects.push(MonitoredProject {
             name: project_display_name(&current_root),
             root: current_root.clone(),
@@ -329,6 +348,10 @@ impl Workbench {
     }
 
     pub(super) fn task_monitor_menu(&self, cx: &Context<Self>) -> Div {
+        self.task_monitor_body(false, cx)
+    }
+
+    pub(super) fn task_monitor_body(&self, embedded: bool, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let projects = self.collect_monitored_projects(cx);
         let summary = summarize(&projects);
@@ -338,8 +361,7 @@ impl Workbench {
             .gap(px(6.))
             .px_3()
             .py_2()
-            .border_b_1()
-            .border_color(t.card_border)
+            .when(!embedded, |d| d.border_b_1().border_color(t.card_border))
             .child(stat_pill(
                 t,
                 None,
@@ -380,7 +402,11 @@ impl Workbench {
         }
 
         let mut body = col()
-            .id("task-monitor-projects")
+            .id(if embedded {
+                "aux-task-monitor-projects"
+            } else {
+                "task-monitor-projects"
+            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -455,13 +481,18 @@ impl Workbench {
                         .justify_center()
                         .flex_none();
 
+                    let group_name: &'static str = if embedded { "aux-tm-row" } else { "tm-row" };
+                    let row_id = if embedded { "aux-tm-row" } else { "tm-row" };
+                    let dot_id = if embedded { "aux-tm-dot" } else { "tm-dot" };
+                    let close_id = if embedded { "aux-tm-close" } else { "tm-close" };
+
                     if let Some(activity) = task.activity {
                         right_slot = right_slot.child(
                             div()
-                                .group_hover("tm-row", |s| s.invisible())
+                                .group_hover(group_name, |s| s.invisible())
                                 .child(ui::session_status_indicator(
                                     t,
-                                    ("tm-dot", pi * 1000 + ti),
+                                    (dot_id, pi * 1000 + ti),
                                     activity,
                                     self.feedback_tip(task.agent, activity, ""),
                                 )),
@@ -476,11 +507,11 @@ impl Workbench {
                             .items_center()
                             .justify_center()
                             .invisible()
-                            .group_hover("tm-row", |s| s.visible())
+                            .group_hover(group_name, |s| s.visible())
                             .child(
                                 ui::icon_button(
                                     t,
-                                    ("tm-close", pi * 1000 + ti),
+                                    (close_id, pi * 1000 + ti),
                                     ControlSize::IconSm,
                                     symbol("close", 12.),
                                 )
@@ -502,12 +533,12 @@ impl Workbench {
 
                     section = section.child(
                         row()
-                            .id(("tm-row", pi * 1000 + ti))
+                            .id((row_id, pi * 1000 + ti))
                             .when_some(task.activity, |d, state| {
                                 d.tooltip(tip(self.feedback_tip(task.agent, state, ""), t))
                             })
                             .join_rows(
-                                "tm-row",
+                                group_name,
                                 ti,
                                 |i| (Some(i) == active_index).then_some(t.hover),
                                 t.hover,
@@ -545,6 +576,11 @@ impl Workbench {
             }
         }
         self.tools.page = None;
+        if self.chrome.docks.activate_session(sid) {
+            self.mark_active_session_read(cx);
+            cx.notify();
+            return;
+        }
         self.chrome.docks.detach(sid);
         self.chrome.docks.focus = None;
         self.project.model.resume(sid);

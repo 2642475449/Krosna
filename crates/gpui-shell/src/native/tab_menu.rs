@@ -270,7 +270,7 @@ impl Workbench {
             .iter()
             .flat_map(|p| &p.tabs)
             .any(|t| t.id != id && t.session == Some(s))
-            || self.chrome.docks.session.contains(&Some(s))
+            || self.chrome.docks.contains_session(s)
     }
     pub(super) fn set_pinned(&mut self, id: usize, pinned: bool, cx: &mut Context<Self>) {
         if let Some(item) = self.project.model.sessions.iter_mut().find(|v| v.id == id) {

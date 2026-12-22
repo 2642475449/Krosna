@@ -847,14 +847,18 @@ async fn check_terminal_link(
     window.update(cx, |_, w, cx| keys(w, cx, &["4"]))?;
     for _ in 0..80 {
         cx.background_executor().timer(delay()).await;
-        if view.update(cx, |v, _| v.chrome.links.side.is_some()) {
+        if view.update(cx, |v, _| !v.chrome.docks.aux_tabs.is_empty()) {
             break;
         }
     }
     view.update(cx, |v, cx| {
-        let tab = v.chrome.links.side.take().expect("side preview");
+        let aux = v.chrome.docks.aux_tabs.pop().expect("side preview");
+        let crate::docks::AuxContent::File(tab) = aux.content else {
+            panic!("expected file tab");
+        };
         assert_eq!(tab.path.as_deref(), Some(file.path()));
         assert!(matches!(tab.preview, crate::model::Preview::Text(_)));
+        v.chrome.docks.aux_active = None;
         v.chrome.docks.open[0] = false;
         cx.notify();
     });

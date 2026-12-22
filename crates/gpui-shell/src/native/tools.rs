@@ -92,7 +92,7 @@ impl Tools {
                     let mut v = Input::multiline(theme, "", cx);
                     v.borderless = true;
                     v.font_size = 13.;
-                    v.height = Some(66.);
+                    v.auto_rows = Some((2, 8));
                     v
                 } else if index == 2 {
                     let mut v = Input::new(theme, "", cx);

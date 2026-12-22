@@ -975,11 +975,15 @@ impl Workbench {
             .id(("pane", id))
             .flex()
             .flex_col()
+            .overflow_hidden()
             .bg(t.panel)
             .border_1()
             .border_color(t.card_border)
             .rounded_lg()
             .when(self.chrome.docks.open[1], |d| d.rounded_b(px(0.)))
+            .when(self.chrome.docks.open[0] && r.x + r.w >= workspace.x + workspace.w - 0.01, |d| {
+                d.rounded_r(px(0.)).border_r(px(0.))
+            })
             .when(r.x > RAIL, |d| d.rounded_l(px(0.)).border_l(px(0.)))
             .when(r.y > TITLE, |d| d.rounded_t(px(0.)).border_t(px(0.)))
             .when(r.x + r.w < workspace.x + workspace.w - 0.01, |d| {
@@ -1155,6 +1159,18 @@ impl Render for Workbench {
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .on_any_mouse_down(cx.listener(Self::side_button))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _w, cx| {
+                if this.chrome.docks.aux_resizing {
+                    if !e.dragging() {
+                        this.chrome.docks.aux_resizing = false;
+                        this.chrome.docks.aux_drag_width = None;
+                        cx.notify();
+                        return;
+                    }
+                    let raw = f32::from(_w.viewport_size().width) - INSET - f32::from(e.position.x);
+                    this.chrome.docks.aux_drag_width = Some(raw);
+                    cx.notify();
+                    return;
+                }
                 if this.chrome.docks.resizing {
                     this.chrome.docks.resizing = e.dragging();
                     this.chrome.docks.height = Some(
@@ -1192,6 +1208,30 @@ impl Render for Workbench {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                    if this.chrome.docks.aux_resizing {
+                        if let Some(raw) = this.chrome.docks.aux_drag_width.take() {
+                            if raw <= crate::docks::COLLAPSE_AUX_THRESHOLD {
+                                this.chrome.docks.open[0] = false;
+                                if this.chrome.docks.focus.is_some_and(|id| {
+                                    this.chrome.docks.aux_sessions().any(|s| s == id)
+                                }) {
+                                    this.chrome.docks.focus = None;
+                                }
+                            } else {
+                                let kind = this.chrome.docks.active_aux_kind();
+                                let clamped = crate::docks::effective_aux_width(
+                                    raw,
+                                    f32::from(window.viewport_size().width),
+                                );
+                                this.chrome.docks.aux_widths.set(kind, Some(clamped));
+                                this.project.preferences.aux_widths =
+                                    this.chrome.docks.aux_widths.clone();
+                                this.changed(cx);
+                            }
+                        }
+                        this.chrome.docks.aux_resizing = false;
+                        cx.notify();
+                    }
                     if this.chrome.docks.resizing {
                         this.project.preferences.runner_height = this.chrome.docks.height;
                         this.changed(cx);
@@ -1257,16 +1297,19 @@ impl Render for Workbench {
             }
         } else {
             if right > 0. {
+                let dock_x = main_width - INSET;
+                let dock_h = height - STATUS - TITLE;
                 root = root.child(self.dock_view(
                     0,
                     Rect {
-                        x: main_width - INSET + GAP,
+                        x: dock_x,
                         y: TITLE,
-                        w: right - GAP,
-                        h: height - STATUS - TITLE,
+                        w: right,
+                        h: dock_h,
                     },
                     cx,
                 ));
+                root = root.child(self.aux_resize_handle(dock_x, TITLE, dock_h, cx));
             }
             if bottom > 0. {
                 let x = frame.sidebar.map_or(RAIL, |r| r.x + r.w);

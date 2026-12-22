@@ -559,6 +559,13 @@ impl Workbench {
             }
             return;
         }
+        if self.chrome.docks.aux_picker.is_some() {
+            if self.aux_picker_key(&k.key, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
         if self.chrome.quick.is_some() {
             if self.quick_key(&k.key, w, cx) {
                 cx.stop_propagation();

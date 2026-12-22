@@ -576,7 +576,7 @@ impl Workbench {
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(div().px(px(8.)).pt(px(6.)).child(self.commit_input().clone()))
+                    .child(div().px(px(6.)).pt(px(4.)).child(self.commit_input().clone()))
                     .child(
                         ui::row()
                             .pl(px(10.))
