@@ -1,0 +1,4 @@
+interface:
+  display_name: Krosna GPUI 原生界面
+  short_description: 设计、实现和验收 Krosna GPUI 原生页面、控件、弹层和主题
+  default_prompt: 请用 $krosna-gpui-ui 处理当前 Krosna 原生工作台任务，并说明实际验证范围。

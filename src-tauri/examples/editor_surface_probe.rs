@@ -40,6 +40,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let check = || -> Result<(), String> {
                 let (tx, rx) = mpsc::channel();
                 let config = NativeConfig {
+                    indent: 0,
+                    hide_numbers: false,
                     locale: "en".into(),
                     font_size: 15.,
                     line: 1,

@@ -3903,30 +3903,42 @@ dependencies = [
  "chrono",
  "dirs-next",
  "dunce",
+ "encoding_rs",
  "git2",
  "gpui",
  "gpui_platform",
+ "html5ever",
  "ignore",
  "image",
  "krosna",
  "krosna-native-editor",
+ "log",
+ "notify",
  "parking_lot",
  "portable-pty",
  "pulldown-cmark",
+ "quick-xml 0.39.2",
+ "rand 0.9.4",
  "raw-window-handle",
  "regex",
+ "reqwest 0.12.28",
  "resvg",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.10.9",
  "tauri",
  "tauri-winres",
  "tempfile",
+ "trash",
  "url",
  "vt100",
  "windows 0.58.0",
+ "windows-registry",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -8733,8 +8745,6 @@ dependencies = [
 [[package]]
 name = "vt100"
 version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "054ff75fb8fa83e609e685106df4faeffdf3a735d3c74ebce97ec557d5d36fd9"
 dependencies = [
  "itoa",
  "unicode-width",

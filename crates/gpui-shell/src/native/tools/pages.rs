@@ -1,542 +1,61 @@
+use crate::ui::JoinRows;
 use super::*;
 use crate::{
-    model::{self, Agent},
-    style::{self, THEMES},
+    file_icons, model,
+    shell::{symbol, tip},
+    style,
+    ui::{
+        self, button as ui_button, keycap, modal_backdrop, modal_footer, modal_header,
+        modal_shell, tokens, ButtonVariant, ControlSize,
+    },
 };
+use gpui::{ClickEvent, FontWeight, MouseButton, Rgba};
+use std::time::Duration;
+
 impl Workbench {
-    pub(super) fn settings_placeholder(&mut self, cx: &mut Context<Self>) {
-        let text = self.labels["prefs"]["menu"]["searchPlaceholder"]
+    pub(super) fn gs(&self, key: &str) -> String {
+        self.labels["globalSearch"][key]
             .as_str()
             .unwrap_or_default()
-            .to_owned();
-        self.tools.fields[4].update(cx, |input, cx| {
-            input.placeholder = text;
-            cx.notify()
-        });
+            .to_owned()
     }
-    pub(crate) fn update_theme(&mut self, cx: &mut Context<Self>) {
-        self.theme = Theme::load(self.project.palette);
-        self.labels = style::locale(self.project.language);
-        self.terminal_appearance(cx);
-        self.settings_placeholder(cx);
-        for input in &self.tools.fields {
-            input.update(cx, |f, cx| {
-                f.theme = self.theme;
-                cx.notify()
-            });
-        }
-        self.changed(cx);
-    }
-    pub(super) fn settings_view(&self, cx: &Context<Self>) -> Div {
-        let t = self.theme;
-        let p = &self.project.preferences;
-        let prefs = &self.labels["prefs"];
-        let menu = &prefs["menu"];
-        let appearance = &prefs["general"]["appearance"];
-        let label = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
-        let section = self.tools.prefs;
-        let query = self.tools.fields[4].read(cx).text().trim().to_lowercase();
-        let mut nav = column()
-            .flex_none()
-            .w(px(192.))
-            .bg(t.app)
-            .p_3()
-            .gap_1()
-            .child(
-                row()
-                    .gap_1()
-                    .child(crate::shell::symbol("search", 14.))
-                    .child(div().flex_1().min_w_0().child(self.tools.fields[4].clone())),
-            );
-        for (group, key, icon) in [
-            ("basic", "general", "settings"),
-            ("", "terminal", "sessions"),
-            ("", "shortcuts", "file"),
-            ("agentExtensions", "agents", "commands"),
-            ("", "git", "git"),
-            ("", "quickCommands", "run"),
-            ("about", "about", "search"),
-        ] {
-            let text = label(&menu[key]);
-            let keywords = match key {
-                "general" => format!(
-                    "{} {} {} {}",
-                    self.t("themeName"),
-                    self.t("languageName"),
-                    self.t("hidden"),
-                    self.t("wrap")
-                ),
-                "terminal" => self.t("fontSize"),
-                "git" => format!(
-                    "{} {} {}",
-                    self.t("diff"),
-                    self.t("sideBySide"),
-                    self.t("unified")
-                ),
-                "agents" => self.t("defaultAgent"),
-                _ => String::new(),
-            };
-            if !format!("{text} {keywords}").to_lowercase().contains(&query) {
-                continue;
-            }
-            if !group.is_empty() && query.is_empty() {
-                nav = nav.child(
-                    div()
-                        .mt_3()
-                        .mb_1()
-                        .pl_2()
-                        .text_size(px(11.))
-                        .text_color(t.muted)
-                        .child(label(&menu["groups"][group])),
-                );
-            }
-            nav = nav.child(
-                row()
-                    .id(key)
-                    .cursor_pointer()
-                    .h(px(34.))
-                    .px_2()
-                    .rounded_md()
-                    .hover(move |d| d.bg(t.hover))
-                    .when(section == key, |d| d.bg(t.active).text_color(t.accent))
-                    .child(crate::shell::symbol(icon, 15.))
-                    .child(text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if key == "quickCommands" {
-                            this.action(Command::Commands, cx)
-                        } else {
-                            this.tools.prefs = key;
-                            cx.notify()
-                        }
-                    })),
-            );
-        }
-        let light = self.project.palette >= 2;
-        let mut modes = row().bg(t.app).rounded_md().p_1();
-        for (name, index) in [("light", 2), ("dark", 0)] {
-            modes = modes.child(
-                button(t, name, label(&appearance[name]), light == (index == 2)).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.project.palette = index + this.project.palette % 2;
-                        this.update_theme(cx)
-                    }),
-                ),
-            );
-        }
-        let mut themes = row().gap_4();
-        for (i, key) in THEMES
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|(i, _)| (*i >= 2) == light)
-        {
-            let swatch = Theme::load(i);
-            let selected = i == self.project.palette;
-            themes = themes.child(
-                column()
-                    .id(key)
-                    .flex_1()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if selected { t.accent } else { t.card_border })
-                    .bg(swatch.app)
-                    .text_color(swatch.text)
-                    .cursor_pointer()
-                    .hover(move |s| s.border_color(t.accent))
-                    .child(
-                        column()
-                            .p_3()
-                            .gap_1()
-                            .child(row().text_size(px(11.)).child("●  ●  ●    Krosna"))
-                            .child(
-                                row()
-                                    .items_start()
-                                    .child(
-                                        column()
-                                            .gap_3()
-                                            .p_1()
-                                            .child(crate::shell::symbol("sessions", 14.))
-                                            .child(crate::shell::symbol("files", 14.))
-                                            .child(crate::shell::symbol("git", 14.)),
-                                    )
-                                    .child(
-                                        column()
-                                            .flex_1()
-                                            .bg(swatch.panel)
-                                            .h(px(108.))
-                                            .child(
-                                                row()
-                                                    .h(px(30.))
-                                                    .px_2()
-                                                    .bg(swatch.active)
-                                                    .border_b_2()
-                                                    .border_color(swatch.accent)
-                                                    .child(crate::shell::symbol("file", 14.))
-                                                    .child("AGENTS.md"),
-                                            )
-                                            .child(div().p_2().child(self.t("workspace")))
-                                            .child(
-                                                div()
-                                                    .px_2()
-                                                    .font_family(style::CODE)
-                                                    .child("> pnpm dev ▌"),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .justify_between()
-                            .px_3()
-                            .h(px(44.))
-                            .when(selected, |d| d.bg(swatch.active))
-                            .child(label(&prefs["theme"][key]["label"]))
-                            .child(row().text_color(swatch.accent).child(if selected {
-                                "●  ●  ✓"
-                            } else {
-                                "●  ●"
-                            })),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.project.palette = i;
-                        this.update_theme(cx)
-                    })),
-            );
-        }
-        let mut languages = row();
-        for (i, name) in ["日本語", "简体中文", "English"].into_iter().enumerate() {
-            languages = languages.child(
-                button(t, ("locale", i), name, self.project.language == i).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.project.language = i;
-                        this.update_theme(cx);
-                    },
-                )),
-            );
-        }
-        let mut fonts = row();
-        for delta in [-1i8, 1] {
-            if delta == 1 {
-                fonts = fonts.child(p.font_size.to_string());
-            }
-            fonts = fonts.child(
-                button(
-                    t,
-                    if delta < 0 { "minus" } else { "plus" },
-                    if delta < 0 { "−" } else { "+" },
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let size = &mut this.project.preferences.font_size;
-                    *size = size.saturating_add_signed(delta).clamp(10, 26);
-                    this.terminal_appearance(cx);
-                    this.changed(cx);
-                })),
-            );
-        }
-        let mut controls = column()
-            .gap_4()
-            .child(
-                row()
-                    .justify_between()
-                    .child(heading(label(&appearance["mode.label"])))
-                    .child(modes),
-            )
-            .child(themes)
-            .child(
-                row()
-                    .justify_between()
-                    .border_t_1()
-                    .border_color(t.card_border)
-                    .py_5()
-                    .child(heading(self.t("languageName")))
-                    .child(languages),
-            );
-        for (key, enabled) in [("hidden", p.hidden), ("wrap", p.wrap)] {
-            controls = controls.child(
-                row()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(t.card_border)
-                    .justify_between()
-                    .child(self.t(key))
-                    .child(
-                        row()
-                            .id(key)
-                            .w(px(44.))
-                            .h(px(22.))
-                            .px(px(2.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .bg(if enabled { t.accent } else { t.muted })
-                            .when(enabled, |d| d.justify_end())
-                            .tooltip(crate::shell::tip(
-                                self.t(if enabled { "on" } else { "off" }),
-                                t,
-                            ))
-                            .child(div().size(px(18.)).rounded_full().bg(t.panel))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if key == "hidden" {
-                                    this.project.preferences.hidden = !enabled;
-                                    this.navigate(this.project.dir.clone(), cx);
-                                } else {
-                                    this.project.preferences.wrap = !enabled;
-                                }
-                                this.changed(cx);
-                            })),
-                    ),
-            );
-        }
-        let mut agents = div().flex().flex_wrap().gap_2();
-        for agent in Agent::ALL {
-            agents = agents.child(
-                button(t, agent.name(), agent.name(), agent == p.agent).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.project.preferences.agent = agent;
-                        this.changed(cx);
-                    },
-                )),
-            );
-        }
-        let mut shortcuts = card(t).flex_1().child(heading(self.t("shortcuts")));
-        for (cmd, key, _, _) in COMMANDS {
-            shortcuts = shortcuts.child(
-                row()
-                    .justify_between()
-                    .child(self.t(key))
-                    .child(div().text_color(t.muted).child(cmd.info().1)),
-            );
-        }
-        let content =
-            match section {
-                "git" => {
-                    let mut modes = row();
-                    for (key, split) in [("sideBySide", true), ("unified", false)] {
-                        modes = modes.child(
-                            button(t, key, self.t(key), split != p.unified_diff).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.tools.split = split;
-                                    this.project.preferences.unified_diff = !split;
-                                    this.tools.hunk = 0;
-                                    this.tools.diff_scroll = gpui::ScrollHandle::new();
-                                    this.changed(cx)
-                                }),
-                            ),
-                        );
-                    }
-                    column()
-                        .gap_4()
-                        .child(
-                            row()
-                                .justify_between()
-                                .child(heading(self.t("diff")))
-                                .child(modes),
-                        )
-                        .child(div().text_color(t.muted).child(self.t("projectScope")))
+    pub(super) fn schedule_search(&mut self, cx: &mut Context<Self>) {
+        self.tools.search_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(280))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.tools.page == Some(Command::Search) {
+                    this.search_now(cx);
                 }
-                "terminal" => row()
-                    .justify_between()
-                    .child(self.t("fontSize"))
-                    .child(fonts),
-                "agents" => column()
-                    .gap_4()
-                    .child(heading(self.t("defaultAgent")))
-                    .child(agents)
-                    .child(div().text_color(t.muted).child(self.t("projectScope")))
-                    .child(button(t, "launch", self.t("newTerminal"), false).on_click(
-                        cx.listener(|this, _, _, cx| this.action(Command::NewTerminal, cx)),
-                    )),
-                "shortcuts" => shortcuts,
-                "about" => column()
-                    .gap_3()
-                    .child(format!("Krosna   v{}", env!("CARGO_PKG_VERSION")))
-                    .child("GPUI"),
-                _ => controls,
-            };
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .child(nav.id("prefs-nav").overflow_y_scroll())
-            .child(
-                div()
-                    .id(section)
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_scroll()
-                    .child(
-                        div().flex().justify_center().p_8().child(
-                            column()
-                                .w_full()
-                                .max_w(px(920.))
-                                .min_w(px(480.))
-                                .gap_5()
-                                .child(
-                                    div()
-                                        .pb_5()
-                                        .border_b_1()
-                                        .border_color(t.card_border)
-                                        .child(heading(label(&menu[section]))),
-                                )
-                                .child(content),
-                        ),
-                    ),
-            )
+            });
+        }));
     }
-    pub(crate) fn run_prompt(&self, text: String, w: &mut Window, cx: &mut Context<Self>) {
-        if text.trim().is_empty() || text.contains(['\r', '\n', '\0']) {
-            return;
-        }
-        let epoch = self.epoch;
-        let cwd = self.project.root.clone();
-        let answer = w.prompt(
-            gpui::PromptLevel::Warning,
-            &self.t("run"),
-            Some(&format!("PowerShell · {}\n{text}", cwd.display())),
-            &[self.t("cancel").as_str(), self.t("run").as_str()],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(1) {
-                let _ = this.update(cx, |this, cx| {
-                    if epoch != this.epoch {
-                        return;
-                    }
-                    this.tools.page = None;
-                    let id = this.dock_start(1, cx);
-                    if let Some(term) = this.terminal(id) {
-                        term.update(cx, |term, cx| term.submit(text, cx));
-                    }
-                    this.changed(cx);
-                });
-            }
-        })
-        .detach();
-    }
-    pub(super) fn commands_view(&self, cx: &Context<Self>) -> Div {
-        let t = self.theme;
-        let input = &self.tools.fields[3];
-        let text = input.read(cx).text();
-        let query = text.trim().to_lowercase();
-        let mut actions = column().id("actions").flex_1().overflow_y_scroll().gap_1();
-        for (cmd, key, _, _) in COMMANDS {
-            let name = self.t(key);
-            if !format!("{} {} {}", key, name, cmd.info().1)
-                .to_lowercase()
-                .contains(&query)
-            {
-                continue;
-            }
-            actions = actions.child(
-                row()
-                    .id(format!("action-{key}"))
-                    .px_2()
-                    .h(px(34.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .justify_between()
-                    .hover(move |s| s.bg(t.hover))
-                    .child(name)
-                    .child(div().text_color(t.muted).child(cmd.info().1))
-                    .on_click(cx.listener(move |this, _, _, cx| this.action(cmd, cx))),
-            );
-        }
-        let mut saved = column()
-            .id("commands-list")
-            .flex_1()
-            .gap_1()
-            .overflow_y_scroll();
-        for (i, command) in self.project.preferences.commands.iter().enumerate() {
-            let value = command.clone();
-            saved = saved.child(
-                row()
-                    .h(px(36.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .id(("load", i))
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(t.hover))
-                            .child(command.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.tools.fields[3].update(cx, |field, cx| field.set(&value, cx))
-                            })),
-                    )
-                    .child(button(t, ("remove", i), self.t("remove"), false).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if i < this.project.preferences.commands.len() {
-                                this.project.preferences.commands.remove(i);
-                                this.changed(cx);
-                            }
-                        }),
-                    )),
-            );
-        }
-        let save = !query.is_empty() && !self.project.preferences.commands.contains(&text);
-        column()
-            .flex_1()
-            .gap_3()
-            .child(heading(self.t("commandHint")))
-            .child(input.clone())
-            .child(
-                row()
-                    .child(button(t, "run", self.t("run"), false).on_click(
-                        cx.listener(move |this, _, w, cx| this.run_prompt(text.clone(), w, cx)),
-                    ))
-                    .child(
-                        button(t, "save", self.t("save"), save)
-                            .when(!save, |d| d.opacity(0.5))
-                            .when(save, |d| {
-                                d.on_click(cx.listener(|this, _, _, cx| {
-                                    let text = this.tools.fields[3].read(cx).text();
-                                    if !text.trim().is_empty()
-                                        && !this.project.preferences.commands.contains(&text)
-                                    {
-                                        this.project.preferences.commands.push(text);
-                                        this.changed(cx);
-                                    }
-                                }))
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_3()
-                    .child(
-                        card(t)
-                            .flex_1()
-                            .child(heading(self.t("filter")))
-                            .child(actions),
-                    )
-                    .child(
-                        card(t)
-                            .flex_1()
-                            .child(heading(self.t("saved")))
-                            .child(saved),
-                    ),
-            )
-    }
-
     pub(crate) fn search_now(&mut self, cx: &mut Context<Self>) {
+        self.tools.search_debounce = None;
         self.tools.cancel.store(true, Ordering::Relaxed);
         self.tools.cancel = Default::default();
         let cancel = self.tools.cancel.clone();
         let root = self.project.root.clone();
         let query = self.tools.fields[2].read(cx).text();
+        let include = self.tools.search_filter.read(cx).text();
         let opts = self.tools.options;
         let hidden = self.project.preferences.hidden;
+        let excludes=self.project.preferences.search_excludes.clone();
         self.tools.hit = None;
         self.tools.preview.clear();
         self.tools.search_message.clear();
         self.tools.results = Default::default();
+        if query.trim().is_empty() {
+            self.tools.searching = false;
+            cx.notify();
+            return;
+        }
         self.tools.searching = true;
         let token = cancel.clone();
-        let task =
-            cx.background_spawn(async move { search::scan(&root, &query, opts, hidden, &token) });
+        let task = cx.background_spawn(async move {
+            search::scan_filtered(&root, &query, &include, &excludes, opts, hidden, &token)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -559,7 +78,7 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    fn select_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn select_hit(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(hit) = self.tools.results.hits.get(index).cloned() else {
             return;
         };
@@ -592,7 +111,7 @@ impl Workbench {
                             )
                         })
                         .collect(),
-                    Ok(_) => this.t("unsupported"),
+                    Ok(_) => this.gs("previewUnavailable"),
                     Err(e) => e.to_string(),
                 };
                 cx.notify();
@@ -601,95 +120,359 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    pub(super) fn search_view(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn open_selected_hit(&mut self, close: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self
+            .tools
+            .hit
+            .and_then(|i| self.tools.results.hits.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        if close {
+            self.tools.page = None;
+        }
+        if hit.line > 0 {
+            self.edit(hit.path, hit.line, w, cx);
+        } else {
+            self.file(hit.path, cx);
+        }
+        cx.notify();
+    }
+    pub(crate) fn search_modal(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let s = &self.tools;
-        let mut options = row().child(
-            button(t, "searchNow", self.t("search"), true)
-                .on_click(cx.listener(|this, _, _, cx| this.search_now(cx))),
-        );
-        for (key, enabled) in [
-            ("content", !s.options.filenames),
-            ("filenames", s.options.filenames),
-            ("sensitive", s.options.sensitive),
-            ("regex", s.options.regex),
-        ] {
-            options = options.child(button(t, key, self.t(key), enabled).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let opts = &mut this.tools.options;
-                    match key {
-                        "sensitive" => opts.sensitive = !enabled,
-                        "regex" => opts.regex = !enabled,
-                        _ => opts.filenames = key == "filenames",
-                    }
-                    this.search_now(cx);
-                },
-            )));
-        }
-        let mut results = column().id("hits").flex_1().overflow_y_scroll().gap_1();
-        for (index, hit) in s.results.hits.iter().enumerate() {
-            let label = hit
-                .path
-                .strip_prefix(&self.project.root)
-                .unwrap_or(&hit.path)
-                .display()
-                .to_string();
-            results = results.child(
-                column()
+        let modal_w = (width * 0.92).min(1280.).max((width - 24.).min(640.));
+        let modal_h = (height * 0.80).min(740.).max((height - 32.).min(420.));
+        let has_error = !s.search_message.is_empty();
+        let query_text = s.fields[2].read(cx).text();
+        let file_count = s
+            .results
+            .hits
+            .iter()
+            .map(|h| &h.path)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let summary = if s.searching {
+            self.gs("searching")
+        } else if has_error {
+            s.search_message.clone()
+        } else if query_text.trim().is_empty() {
+            String::new()
+        } else {
+            self.gs("summary")
+                .replace("{{files}}", &file_count.to_string())
+                .replace("{{matches}}", &s.results.hits.len().to_string())
+        };
+        let header = modal_header(t)
+            .h(px(42.))
+            .px(px(16.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(tokens::TEXT_BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.gs("title")),
+            )
+            .child(
+                ui::mono(t, summary.clone())
+                    .flex_1()
+                    .truncate()
+                    .text_color(if has_error { t.danger } else { t.muted }),
+            )
+            .child(
+                div()
+                    .w(px(236.))
                     .flex_none()
-                    .id(("hit", index))
-                    .p_2()
-                    .rounded_md()
+                    .child(s.search_filter.clone()),
+            )
+            .child(
+                ui::icon_button(
+                    t,
+                    "close-search-modal",
+                    ControlSize::IconSm,
+                    symbol("close", 13.),
+                )
+                .text_color(t.muted)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tools.page = None;
+                    cx.notify();
+                })),
+            );
+        let chip_active_bg = Rgba {
+            a: 0.14,
+            ..t.accent
+        };
+        let chip_active_border = Rgba {
+            a: 0.45,
+            ..t.accent
+        };
+        let mut chips = ui::row().gap(px(3.)).flex_none();
+        for (id, text, enabled, tip_key) in [
+            ("opt-case", "Aa", s.options.sensitive, "caseSensitive"),
+            ("opt-word", "W", s.options.whole_word, "wholeWord"),
+            ("opt-regex", ".*", s.options.regex, "regex"),
+        ] {
+            chips = chips.child(
+                ui::row()
+                    .id(id)
+                    .size(px(24.))
+                    .justify_center()
+                    .rounded(px(tokens::RADIUS_CONTROL))
                     .cursor_pointer()
-                    .hover(move |d| d.bg(t.hover))
-                    .when(s.hit == Some(index), |d| d.bg(t.hover))
-                    .child(div().truncate().child(if hit.line == 0 {
-                        label
+                    .border_1()
+                    .border_color(if enabled {
+                        chip_active_border
                     } else {
-                        format!("{label}:{}", hit.line)
-                    }))
-                    .when(hit.line > 0, |d| {
-                        d.child(
-                            div()
-                                .truncate()
-                                .text_color(t.muted)
-                                .child(hit.excerpt.clone()),
-                        )
+                        t.panel
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_hit(index, cx))),
+                    .bg(if enabled { chip_active_bg } else { t.panel })
+                    .font_family(style::CODE)
+                    .text_size(px(tokens::TEXT_LABEL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if enabled { t.accent } else { t.muted })
+                    .hover(move |d| d.bg(if enabled { chip_active_bg } else { t.hover }))
+                    .tooltip(tip(self.gs(tip_key), t))
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match id {
+                            "opt-case" => this.tools.options.sensitive = !enabled,
+                            "opt-word" => this.tools.options.whole_word = !enabled,
+                            _ => this.tools.options.regex = !enabled,
+                        }
+                        this.search_now(cx);
+                    })),
             );
         }
-        let mut right = card(t).flex_1();
+        let query_bar = div()
+            .px(px(14.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(t.card_border)
+            .child(
+                ui::row()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .gap(px(8.))
+                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.panel)
+                    .child(div().text_color(t.muted).child(symbol("search", 13.)))
+                    .child(div().flex_1().min_w_0().child(s.fields[2].clone()))
+                    .child(chips)
+                    .child(
+                        ui_button(
+                            t,
+                            "searchNow",
+                            ButtonVariant::Primary,
+                            ControlSize::IconSm,
+                            self.t("search"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.search_now(cx))),
+                    ),
+            );
+        let list_h = ((modal_h - 130.) * 0.42).max(110.);
+        let mut results = column()
+            .id("hits")
+            .h(px(list_h))
+            .flex_none()
+            .px(px(8.))
+            .py(px(6.))
+            .track_scroll(&s.search_scroll)
+            .overflow_y_scroll();
+        if s.results.hits.is_empty() && !s.searching {
+            let empty_text = if has_error {
+                s.search_message.clone()
+            } else if query_text.trim().is_empty() {
+                self.gs("placeholder")
+            } else {
+                self.gs("noResults")
+            };
+            results = results.child(
+                ui::col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .py(px(28.))
+                    .child(
+                        div()
+                            .text_size(px(tokens::TEXT_BODY))
+                            .text_color(if has_error { t.danger } else { t.muted })
+                            .child(empty_text),
+                    )
+                    .when(!has_error && !query_text.trim().is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(tokens::TEXT_LABEL))
+                                .text_color(t.tertiary)
+                                .child(self.gs("noResultsHint")),
+                        )
+                    }),
+            );
+        }
+        for (index, hit) in s.results.hits.iter().enumerate() {
+            let rel = hit.path.strip_prefix(&self.project.root).unwrap_or(&hit.path);
+            let file_name = rel
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let dir = rel
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let selected = s.hit == Some(index);
+            results = results.child(
+                ui::row()
+                    .flex_none()
+                    .id(("hit", index))
+                    .h(px(29.))
+                    .px(px(11.))
+                    .gap(px(14.))
+                    .join_rows(
+                        "search-hit",
+                        index,
+                        |i| (s.hit == Some(i) && i < s.results.hits.len()).then_some(t.active),
+                        t.hover,
+                    )
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(t.active))
+                    .hover(move |d| d.bg(if selected { t.active } else { t.hover }))
+                    .child(
+                        ui::mono(
+                            t,
+                            if hit.line > 0 {
+                                hit.excerpt.clone()
+                            } else {
+                                file_name.clone()
+                            },
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text),
+                    )
+                    .child(
+                        ui::row()
+                            .gap(px(6.))
+                            .flex_none()
+                            .max_w(px(modal_w * 0.40))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(tokens::TEXT_LABEL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if selected { t.text } else { t.muted })
+                                    .child(file_name),
+                            )
+                            .when(!dir.is_empty(), |d| {
+                                d.child(
+                                    ui::mono(t, dir)
+                                        .truncate()
+                                        .text_color(t.tertiary),
+                                )
+                            })
+                            .when(hit.line > 0, |d| {
+                                d.child(
+                                    ui::mono(t, hit.line.to_string())
+                                        .min_w(px(32.))
+                                        .text_color(if selected { t.muted } else { t.tertiary }),
+                                )
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                        this.select_hit(index, cx);
+                        if e.click_count() >= 2 {
+                            this.open_selected_hit(true, w, cx);
+                        }
+                    })),
+            );
+        }
+        let mut preview = column()
+            .flex_1()
+            .min_h_0()
+            .border_t_1()
+            .border_color(t.card_border);
         if let Some(hit) = s.hit.and_then(|i| s.results.hits.get(i)) {
             let path = hit.path.clone();
+            let rel = path.strip_prefix(&self.project.root).unwrap_or(&path);
+            let file_name = rel
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let dir = rel
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
             let file = path.clone();
             let edit = path.clone();
             let line = hit.line;
-            right = right
+            let has_dir = !dir.is_empty();
+            preview = preview
                 .child(
-                    row()
+                    ui::row()
+                        .h(px(34.))
+                        .px(px(14.))
+                        .gap(px(8.))
+                        .bg(t.app)
+                        .border_b_1()
+                        .border_color(t.card_border)
+                        .child(file_icons::icon(&path, false, false, t))
                         .child(
-                            div().flex_1().truncate().child(
-                                path.file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            ),
+                            div()
+                                .text_size(px(tokens::TEXT_LABEL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(file_name),
+                        )
+                        .when(has_dir, |d| {
+                            d.child(
+                                ui::mono(t, dir)
+                                    .flex_1()
+                                    .truncate()
+                                    .text_color(t.tertiary),
+                            )
+                        })
+                        .when(!has_dir, |d| d.child(div().flex_1()))
+                        .when(line > 0, |d| {
+                            d.child(ui::mono(t, format!("L{line}")).text_color(t.muted))
+                        })
+                        .child(
+                            ui_button(
+                                t,
+                                "reveal",
+                                ButtonVariant::Secondary,
+                                ControlSize::IconSm,
+                                self.t("folder"),
+                            )
+                            .on_click(move |_, _, cx| cx.reveal_path(&file)),
                         )
                         .child(
-                            button(t, "reveal", self.t("folder"), false)
-                                .on_click(move |_, _, cx| cx.reveal_path(&file)),
+                            ui_button(
+                                t,
+                                "edit-hit",
+                                ButtonVariant::Secondary,
+                                ControlSize::IconSm,
+                                self.t("editFile"),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.tools.page = None;
+                                this.edit(edit.clone(), line, w, cx);
+                            })),
                         )
-                        .child(button(t, "edit-hit", self.t("editFile"), false).on_click(
-                            cx.listener(move |this, _, w, cx| this.edit(edit.clone(), line, w, cx)),
-                        ))
                         .child(
-                            button(t, "open", self.t("open"), false).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.tools.page = None;
-                                    this.file(path.clone(), cx);
-                                },
-                            )),
+                            ui_button(
+                                t,
+                                "open",
+                                ButtonVariant::Primary,
+                                ControlSize::IconSm,
+                                self.gs("open"),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.open_selected_hit(true, w, cx);
+                            })),
                         ),
                 )
                 .child(
@@ -697,49 +480,70 @@ impl Workbench {
                         .id(("excerpt", s.hit.unwrap_or_default()))
                         .flex_1()
                         .min_h_0()
+                        .px(px(14.))
+                        .py(px(8.))
                         .overflow_scroll()
                         .font_family(style::CODE)
+                        .text_size(px(tokens::TEXT_LABEL))
                         .whitespace_nowrap()
                         .child(s.preview.clone()),
                 );
         }
-        let summary = if s.searching {
-            self.t("loading")
-        } else if !s.search_message.is_empty() {
-            s.search_message.clone()
-        } else {
-            format!(
-                "{} {}    {} {}    {}",
-                s.results.hits.len(),
-                self.t("matches"),
-                self.t("skipped"),
-                s.results.skipped,
-                if s.results.limited {
-                    self.t("limited")
-                } else {
-                    String::new()
-                }
-            )
-        };
-        column()
-            .flex_1()
-            .gap_3()
-            .child(heading(self.t("searchHint")))
-            .child(s.fields[2].clone())
-            .child(options)
+        let footer = modal_footer(t)
+            .h(px(32.))
+            .px(px(14.))
+            .justify_between()
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_3()
-                    .child(
-                        card(t)
-                            .w(gpui::relative(0.4))
-                            .child(div().truncate().text_color(t.muted).child(summary))
-                            .child(results),
-                    )
-                    .child(right),
+                ui::mono(
+                    t,
+                    if s.results.limited {
+                        self.gs("truncated")
+                    } else {
+                        String::new()
+                    },
+                )
+                .flex_1()
+                .truncate()
+                .text_color(if s.results.limited { t.yellow } else { t.muted }),
             )
+            .child(
+                ui::row()
+                    .gap(px(10.))
+                    .text_size(px(tokens::TEXT_MICRO))
+                    .text_color(t.muted)
+                    .child(ui::row().gap_1().child(keycap(t, "↑↓")).child(self.gs("navigate")))
+                    .child(ui::row().gap_1().child(keycap(t, "↵")).child(self.gs("open")))
+                    .child(
+                        ui::row()
+                            .gap_1()
+                            .child(keycap(t, "Ctrl+↵"))
+                            .child(self.gs("keepOpen")),
+                    )
+                    .child(ui::row().gap_1().child(keycap(t, "Esc")).child(self.gs("close"))),
+            );
+        let modal = modal_shell(t, modal_w)
+            .id("global-search-modal")
+            .relative()
+            .h(px(modal_h))
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(query_bar)
+            .child(results)
+            .child(preview)
+            .child(footer);
+        modal_backdrop()
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tools.page = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(modal.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
     }
 }

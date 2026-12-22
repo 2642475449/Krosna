@@ -50,7 +50,7 @@ pub(super) fn skill_metadata(content: &str) -> Option<(String, String)> {
     ))
 }
 
-#[tauri::command]
+#[cfg_attr(not(krosna_gpui), tauri::command)]
 pub fn validate_skill_content(content: String, folder_name: String) -> SkillValidation {
     let mut result = SkillValidation {
         issues: Vec::new(),
@@ -111,7 +111,7 @@ pub struct SkillSaveRequest {
     pub expected_resolved_path: String,
 }
 
-#[tauri::command]
+#[cfg_attr(not(krosna_gpui), tauri::command)]
 pub fn save_skill_content(request: SkillSaveRequest) -> Result<SkillDetail, String> {
     let _guard = SAVE_LOCK.lock();
     let validation = validate_skill_content(request.content.clone(), request.folder_name.clone());

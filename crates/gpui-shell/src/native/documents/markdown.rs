@@ -1,0 +1,758 @@
+use super::{model, Workbench};
+use crate::{
+    shell::{symbol, tip},
+    style::CODE,
+    ui::{self, col, row_gap, ControlSize},
+};
+use gpui::{div, img, prelude::*, px, Context, Div, HighlightStyle, SharedString, StyledText};
+use html5ever::tokenizer::{BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer};
+use pulldown_cmark::CodeBlockKind;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Default)]
+pub struct Block {
+    pub(super) level: u8,
+    pub(super) code: bool,
+    frontmatter: Option<SharedString>,
+    language: Option<SharedString>,
+    pub(super) quote: bool,
+    pub(super) centered: bool,
+    pub(super) rule: bool,
+    parts: Vec<Part>,
+}
+
+enum Part {
+    Text(SharedString, Vec<Span>),
+    Image(Arc<gpui::Image>, f32, f32),
+    Badge(SharedString),
+}
+
+struct Span {
+    range: Range<usize>,
+    bold: bool,
+    code: bool,
+    link: Option<Arc<PathBuf>>,
+}
+
+struct Reader<'a> {
+    root: &'a Path,
+    dir: &'a Path,
+    remaining: u64,
+    blocks: Vec<Block>,
+    block: Block,
+    text: String,
+    spans: Vec<Span>,
+    bold: bool,
+    inline_code: bool,
+    link: Option<Arc<PathBuf>>,
+    hidden: bool,
+}
+
+impl Reader<'_> {
+    fn append(&mut self, s: &str) {
+        let start = self.text.len();
+        self.text.push_str(s);
+        if !s.is_empty() && (self.bold || self.inline_code || self.link.is_some()) {
+            self.spans.push(Span {
+                range: start..self.text.len(),
+                bold: self.bold,
+                code: self.inline_code,
+                link: self.link.clone(),
+            });
+        }
+    }
+
+    fn flush_text(&mut self) {
+        if !self.text.is_empty() {
+            self.block.parts.push(Part::Text(
+                std::mem::take(&mut self.text).into(),
+                std::mem::take(&mut self.spans),
+            ));
+        }
+    }
+
+    fn finish(&mut self) {
+        self.flush_text();
+        let block = std::mem::take(&mut self.block);
+        if block.rule || !block.parts.is_empty() {
+            self.blocks.push(block);
+        }
+    }
+
+    // 只允许项目内相对路径，拒绝 UNC、盘符和网络请求。
+    fn local(&self, src: &str) -> Option<PathBuf> {
+        if src.is_empty() || src.contains(':') || src.starts_with(['/', '\\']) {
+            return None;
+        }
+        model::inside(self.root, &self.dir.join(src))
+            .ok()
+            .filter(|p| p.is_file())
+    }
+
+    fn picture(&mut self, src: &str, width: &str) -> Option<Part> {
+        let path = self.local(src)?;
+        let size = path.metadata().ok()?.len();
+        if size == 0 || size > self.remaining.min(8 * 1024 * 1024) {
+            return None;
+        }
+        self.remaining -= size;
+        let bytes = std::fs::read(path).ok()?;
+        let (format, w, h) = if src.to_ascii_lowercase().ends_with(".svg") {
+            let options = resvg::usvg::Options::default();
+            let size = resvg::usvg::Tree::from_data(&bytes, &options).ok()?.size();
+            (gpui::ImageFormat::Svg, size.width(), size.height())
+        } else {
+            let format = match image::guess_format(&bytes).ok()? {
+                image::ImageFormat::Png => gpui::ImageFormat::Png,
+                image::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
+                image::ImageFormat::WebP => gpui::ImageFormat::Webp,
+                _ => return None,
+            };
+            let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()?;
+            (format, w as f32, h as f32)
+        };
+        if w * h > 16_000_000. || w < 1. || h < 1. {
+            return None;
+        }
+        let display = if width == "100%" {
+            f32::MAX
+        } else {
+            width
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map_or(w, |n| n as f32)
+        };
+        Some(Part::Image(
+            Arc::new(gpui::Image::from_bytes(format, bytes)),
+            display,
+            h / w,
+        ))
+    }
+
+    fn image(&mut self, src: &str, alt: &str, width: &str) {
+        self.flush_text();
+        if let Some(part) = self.picture(src, width) {
+            self.block.parts.push(part);
+        } else if !alt.is_empty() {
+            self.block.parts.push(Part::Badge(alt.to_owned().into()));
+        }
+    }
+
+    fn html(&mut self, source: &str) {
+        let input = BufferQueue::default();
+        input.push_back(source.into());
+        let parser = Tokenizer::new(Html(RefCell::new(self)), Default::default());
+        let _ = parser.feed(&input);
+        parser.end();
+    }
+}
+
+struct Html<'a, 'b>(RefCell<&'a mut Reader<'b>>);
+impl TokenSink for Html<'_, '_> {
+    type Handle = ();
+    fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+        let mut r = self.0.borrow_mut();
+        match token {
+            Token::TagToken(tag) => {
+                let start = tag.kind == StartTag;
+                let attr = |key: &str| {
+                    tag.attrs
+                        .iter()
+                        .find(|a| a.name.local.as_ref() == key)
+                        .map_or("", |a| a.value.as_ref())
+                };
+                match tag.name.as_ref() {
+                    "script" | "style" => r.hidden = start,
+                    _ if r.hidden => {}
+                    name @ ("p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
+                        r.finish();
+                        if start {
+                            r.block.centered = attr("align").eq_ignore_ascii_case("center");
+                            r.block.level = name
+                                .strip_prefix('h')
+                                .and_then(|n| n.parse().ok())
+                                .unwrap_or(0);
+                        }
+                    }
+                    "br" if start => r.append("\n"),
+                    "strong" | "b" => r.bold = start,
+                    "code" => r.inline_code = start,
+                    "a" => {
+                        r.link = if start {
+                            r.local(attr("href")).map(Arc::new)
+                        } else {
+                            None
+                        }
+                    }
+                    "img" if start => r.image(attr("src"), attr("alt"), attr("width")),
+                    _ => {}
+                }
+            }
+            Token::CharacterTokens(s) if !r.hidden => {
+                let mut normalized = String::new();
+                let mut space = r.text.is_empty() || r.text.ends_with(char::is_whitespace);
+                for c in s.chars() {
+                    if c.is_whitespace() {
+                        if !space {
+                            normalized.push(' ');
+                        }
+                    } else {
+                        normalized.push(c);
+                    }
+                    space = c.is_whitespace();
+                }
+                r.append(&normalized);
+            }
+            _ => {}
+        }
+        TokenSinkResult::Continue
+    }
+}
+
+// 只识别文档首行的成对分隔符。正文里的水平线和 Setext 标题交给 Markdown 解析器。
+fn frontmatter(text: &str) -> Option<(&str, &str)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split_inclusive('\n');
+    let delimiter = |line: &str| line.trim_end_matches(['\r', '\n']) == "---";
+    let first = lines.next()?;
+    if !delimiter(first) {
+        return None;
+    }
+    let start = first.len();
+    let mut end = start;
+    for line in lines {
+        if delimiter(line) {
+            let yaml = text[start..end]
+                .strip_suffix('\n')
+                .unwrap_or(&text[start..end]);
+            return Some((
+                yaml.strip_suffix('\r').unwrap_or(yaml),
+                &text[end + line.len()..],
+            ));
+        }
+        end += line.len();
+    }
+    None
+}
+
+pub(super) fn markdown(text: &str, root: &Path, dir: &Path) -> Vec<Block> {
+    let mut r = Reader {
+        root,
+        dir,
+        remaining: 24 * 1024 * 1024,
+        blocks: vec![],
+        block: Block::default(),
+        text: String::new(),
+        spans: vec![],
+        bold: false,
+        inline_code: false,
+        link: None,
+        hidden: false,
+    };
+    let text = if let Some((yaml, body)) = frontmatter(text) {
+        r.blocks.push(Block {
+            frontmatter: Some(yaml.into()),
+            ..Default::default()
+        });
+        body
+    } else {
+        text
+    };
+    let mut quote = 0usize;
+    let mut lists = Vec::new();
+    let mut html = String::new();
+    let mut image = None;
+    for event in Parser::new_ext(text, Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES) {
+        if r.blocks.len() > 2000 {
+            break;
+        }
+        match event {
+            Event::Html(s) => html.push_str(&s),
+            Event::End(TagEnd::HtmlBlock) => {
+                r.html(&html);
+                html.clear();
+                r.finish();
+                r.hidden = false;
+            }
+            Event::InlineHtml(s) => r.html(&s),
+            Event::Start(Tag::Heading { level, .. }) => r.block.level = level as u8,
+            Event::Start(Tag::BlockQuote(_)) => quote += 1,
+            Event::End(TagEnd::BlockQuote(_)) => quote = quote.saturating_sub(1),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                r.block.code = true;
+                if let CodeBlockKind::Fenced(info) = kind {
+                    r.block.language = info
+                        .split_whitespace()
+                        .next()
+                        .map(|s| SharedString::from(s.to_owned()));
+                }
+            }
+            Event::Start(Tag::Strong) => r.bold = true,
+            Event::End(TagEnd::Strong) => r.bold = false,
+            Event::Start(Tag::Link { dest_url, .. }) => r.link = r.local(&dest_url).map(Arc::new),
+            Event::End(TagEnd::Link) => r.link = None,
+            Event::Start(Tag::Image { dest_url, .. }) => image = Some((dest_url, String::new())),
+            Event::End(TagEnd::Image) => {
+                if let Some((url, alt)) = image.take() {
+                    r.image(&url, &alt, "");
+                }
+            }
+            Event::Start(Tag::List(n)) => {
+                r.finish();
+                lists.push(n);
+            }
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                r.append(&"  ".repeat(lists.len().min(10).saturating_sub(1)));
+                if let Some(Some(n)) = lists.last_mut() {
+                    r.append(&format!("{n}. "));
+                    *n = n.saturating_add(1);
+                } else {
+                    r.append("• ");
+                }
+            }
+            Event::Text(t) | Event::Code(t) if image.is_some() => {
+                if let Some((_, alt)) = &mut image {
+                    alt.push_str(&t);
+                }
+            }
+            Event::Text(t) => r.append(&t),
+            Event::Code(t) => {
+                r.inline_code = true;
+                r.append(&t);
+                r.inline_code = false;
+            }
+            Event::Rule => {
+                r.block.rule = true;
+                r.finish();
+            }
+            Event::TaskListMarker(done) => r.append(if done { "☑ " } else { "☐ " }),
+            Event::SoftBreak => r.append(" "),
+            Event::HardBreak => r.append("\n"),
+            Event::End(TagEnd::TableCell) => r.append("    "),
+            Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Item
+                | TagEnd::CodeBlock
+                | TagEnd::Heading(_)
+                | TagEnd::TableRow
+                | TagEnd::TableHead,
+            ) => {
+                r.block.quote = quote > 0;
+                r.finish();
+            }
+            _ => {}
+        }
+    }
+    r.finish();
+    r.blocks
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Mode {
+    Source,
+    Split,
+    #[default]
+    Preview,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct ViewState {
+    mode: Mode,
+    metadata_open: Option<bool>,
+}
+
+impl Workbench {
+    pub(super) fn markdown_view(
+        &self,
+        tab: &model::Tab,
+        text: &SharedString,
+        blocks: &[Block],
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        let id = tab.id;
+        let state = self.tools.markdown.get(&id).copied().unwrap_or_default();
+        let mut modes = ui::segmented_strip(t);
+        for (key, mode) in [
+            ("previewModeSource", Mode::Source),
+            ("previewModeSplit", Mode::Split),
+            ("previewModePreview", Mode::Preview),
+        ] {
+            modes = modes.child(
+                ui::segment(t, key, self.t(key), mode == state.mode).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.tools.markdown.entry(id).or_default().mode = mode;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let mut top = row_gap()
+            .h(px(40.))
+            .px_3()
+            .border_b_1()
+            .border_color(t.card_border)
+            .child(div().flex_1())
+            .child(modes);
+        if let Some(path) = tab.path.clone() {
+            top = top.child(
+                ui::icon_button(
+                    t,
+                    "md-folder",
+                    ControlSize::Compact,
+                    crate::file_icons::icon(&path, true, false, t),
+                )
+                .tooltip(tip(self.t("folder"), t))
+                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+            );
+        }
+        let mut body = div().flex().flex_1().min_h_0().min_w_0();
+        if state.mode != Mode::Preview {
+            body = body.child(
+                div()
+                    .id(("md-source", id))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_scroll()
+                    .when(state.mode == Mode::Split, |d| {
+                        d.border_r_1().border_color(t.card_border)
+                    })
+                    .p_4()
+                    .font_family(CODE)
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .child(text.clone()),
+            );
+        }
+        if state.mode != Mode::Source {
+            let pane = if state.mode == Mode::Split {
+                width * 0.5
+            } else {
+                width
+            };
+            let readme = tab
+                .path
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .is_some_and(|s| s.eq_ignore_ascii_case("readme"));
+            let cap = if readme { 1280. } else { 980. };
+            let pad = if pane < 540. { 14. } else { 26. };
+            let content_width = (pane - 2. * pad).clamp(1., cap);
+            let mut article = div()
+                .w_full()
+                .max_w(px(cap))
+                .mx_auto()
+                .text_size(px(14.))
+                .line_height(px(23.))
+                .pb_8();
+            for (idx, b) in blocks.iter().enumerate() {
+                let panel = || {
+                    ui::panel(t)
+                        .mb_4()
+                        .bg(t.app)
+                        .text_color(t.text)
+                        .overflow_hidden()
+                };
+                let caption = || {
+                    row_gap()
+                        .h(px(31.))
+                        .px_3()
+                        .font_family(CODE)
+                        .text_size(px(12.))
+                        .text_color(t.muted)
+                };
+                let code = || {
+                    div()
+                        .px_3()
+                        .py_2()
+                        .font_family(CODE)
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .whitespace_nowrap()
+                };
+                let block = if let Some(yaml) = &b.frontmatter {
+                    let open = state.metadata_open.unwrap_or_else(|| {
+                        blocks.len() == 1 || yaml.lines().take(13).count() <= 12
+                    });
+                    panel()
+                        .child(
+                            caption()
+                                .id(("metadata", id))
+                                .cursor_pointer()
+                                .when(open, |d| d.border_b_1().border_color(t.card_border))
+                                .hover(move |d| d.bg(t.hover).text_color(t.text))
+                                .child(symbol(if open { "down" } else { "right" }, 12.))
+                                .child("YAML")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tools.markdown.entry(id).or_default().metadata_open =
+                                        Some(!open);
+                                    cx.notify()
+                                })),
+                        )
+                        .when(open, |d| {
+                            d.child(
+                                code()
+                                    .id(("yaml", id))
+                                    .overflow_x_scroll()
+                                    .child(yaml.clone()),
+                            )
+                        })
+                } else if b.code {
+                    panel()
+                        .when_some(b.language.clone(), |d, lang| {
+                            d.child(
+                                caption()
+                                    .border_b_1()
+                                    .border_color(t.card_border)
+                                    .child(lang),
+                            )
+                        })
+                        .child(
+                            self.fill_block(code(), b, content_width, idx, cx)
+                                .id(("md-code", idx))
+                                .overflow_x_scroll(),
+                        )
+                } else {
+                    let level = b.level;
+                    let size = match level {
+                        1 => 30.,
+                        2 => 23.,
+                        3 => 18.,
+                        _ => 16.,
+                    };
+                    let base = div()
+                        .mb_3()
+                        .when(level > 0, |d| {
+                            d.text_size(px(size))
+                                .line_height(px(size * 1.35))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .when(idx > 0, |d| d.mt(px(if level <= 2 { 22. } else { 14. })))
+                                .when(level == 2, |d| {
+                                    d.pb_2().border_b_1().border_color(t.card_border)
+                                })
+                        })
+                        .when(b.quote, |d| {
+                            d.pl_3()
+                                .border_l_2()
+                                .border_color(t.accent)
+                                .text_color(t.muted)
+                        });
+                    self.fill_block(base, b, content_width, idx, cx)
+                };
+                article = article.child(block);
+            }
+            body = body.child(
+                div()
+                    .id(("md-preview", id))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .px(px(pad))
+                    .pt_4()
+                    .child(article),
+            );
+        }
+        col()
+            .size_full()
+            .bg(t.panel)
+            .text_color(t.text)
+            .child(top)
+            .child(body)
+    }
+
+    pub(super) fn fill_block(
+        &self,
+        mut row: Div,
+        b: &Block,
+        width: f32,
+        idx: usize,
+        cx: &Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        if b.rule {
+            return row.h(px(1.)).bg(t.border);
+        }
+        if b.parts.len() > 1 || b.centered {
+            row = row.flex().flex_wrap().items_center().gap_2();
+        }
+        if b.centered {
+            row = row.justify_center().text_center().py_2();
+        }
+        for (i, part) in b.parts.iter().enumerate() {
+            match part {
+                Part::Image(image, w, ratio) => {
+                    let w = w.min((width - 32.).max(1.)).min(1600. / ratio);
+                    row = row.child(
+                        img(image.clone())
+                            .w(px(w))
+                            .h(px(w * ratio))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    );
+                }
+                Part::Badge(s) => {
+                    row = row.child(
+                        div()
+                            .rounded_sm()
+                            .px_2()
+                            .bg(t.app)
+                            .text_color(t.text)
+                            .child(s.clone()),
+                    )
+                }
+                Part::Text(text, spans) => {
+                    let styled =
+                        StyledText::new(text.clone()).with_highlights(spans.iter().map(|s| {
+                            (
+                                s.range.clone(),
+                                HighlightStyle {
+                                    font_weight: s.bold.then_some(gpui::FontWeight::BOLD),
+                                    background_color: s.code.then(|| t.app.into()),
+                                    color: if s.link.is_some() {
+                                        Some(t.accent.into())
+                                    } else if s.code {
+                                        Some(t.text.into())
+                                    } else {
+                                        None
+                                    },
+                                    ..Default::default()
+                                },
+                            )
+                        }));
+                    let (ranges, links): (Vec<_>, Vec<_>) = spans
+                        .iter()
+                        .filter_map(|s| Some((s.range.clone(), s.link.clone()?)))
+                        .unzip();
+                    if links.is_empty() {
+                        row = row.child(styled);
+                    } else {
+                        let view = cx.weak_entity();
+                        row = row.child(
+                            gpui::InteractiveText::new(
+                                SharedString::from(format!("md-link-{idx}-{i}")),
+                                styled,
+                            )
+                            .on_click(ranges, move |n, _, cx| {
+                                let _ =
+                                    view.update(cx, |this, cx| this.file((*links[n]).clone(), cx));
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+        row
+    }
+}
+
+#[cfg(test)]
+impl Block {
+    pub(super) fn plain(&self) -> String {
+        self.parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Text(s, _) | Part::Badge(s) => Some(s.as_ref()),
+                Part::Image(..) => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn metadata_is_literal_and_does_not_consume_body_headings() {
+    let source = "\u{feff}---\r\nname: **demo**\r\ncolors:\r\n  a: '#123'\r\n---\r\n# Title\r\n\r\nSection\r\n---\r\n";
+    let root = Path::new(".");
+    let blocks = markdown(source, root, root);
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(
+        blocks[0].frontmatter.as_deref(),
+        Some("name: **demo**\r\ncolors:\r\n  a: '#123'")
+    );
+    assert_eq!(blocks[0].level, 0);
+    assert_eq!(blocks[1].level, 1);
+    assert_eq!(blocks[1].plain(), "Title");
+    assert_eq!(blocks[2].level, 2);
+    assert_eq!(
+        frontmatter("---\nkey: value\n---"),
+        Some(("key: value", ""))
+    );
+}
+
+#[test]
+fn markdown_rules_and_unclosed_headers_keep_their_content() {
+    for source in [
+        "---\n\n# Intro",
+        "Title\n---",
+        "~~~yaml\n---\nx: y\n---\n~~~",
+        "---\ntext\n  ---\n",
+    ] {
+        assert!(frontmatter(source).is_none());
+    }
+    let path = Path::new(".");
+    let blocks = markdown("---\n\n# Intro", path, path);
+    assert!(blocks[0].rule);
+    assert_eq!(blocks[1].plain(), "Intro");
+}
+
+#[test]
+fn readme_html_survives_preview() -> std::io::Result<()> {
+    let root = dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+    let source = std::fs::read_to_string(root.join("README.md"))?;
+    let blocks = markdown(&source, &root, &root);
+    assert_eq!(blocks[0].level, 1);
+    assert!(blocks[0].centered && blocks[0].plain().contains("Krosna"));
+    assert!(matches!(
+        blocks[0].parts.first(),
+        Some(Part::Image(_, 56., _))
+    ));
+    assert!(blocks[1].quote);
+    assert!(blocks[2].plain().contains("English"));
+    assert!(blocks[2]
+        .parts
+        .iter()
+        .any(|p| matches!(p,Part::Text(_,spans) if spans.iter().any(|s| s.link.is_some()))));
+    assert!(blocks[3].plain().contains('\n'));
+    assert!(blocks[4].plain().contains("React"));
+    assert!(matches!(blocks[5].parts.first(), Some(Part::Image(..))));
+    let agents = blocks
+        .iter()
+        .find(|b| b.plain().contains("Claude Code") && b.centered)
+        .expect("agent list");
+    assert!(agents.plain().contains("Codex"));
+    assert!(agents
+        .parts
+        .iter()
+        .any(|p| matches!(p, Part::Image(_, 16., _))));
+    Ok(())
+}
+
+#[test]
+fn document_images_are_confined_to_project() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root)?;
+    let root = dunce::canonicalize(root)?;
+    let png = include_bytes!("../../../../../public/logo.png");
+    std::fs::write(root.join("local.png"), png)?;
+    std::fs::write(temp.path().join("outside.png"), png)?;
+    let doc=markdown("![logo](local.png) ![hidden](../outside.png)\n\n<p><script>alert(1)</script><img src='https://example.org/x' alt='A &amp; B'></p>\n\n```html\n<img src='local.png'>\n```",&root,&root);
+    assert!(matches!(doc[0].parts.first(), Some(Part::Image(..))));
+    assert!(doc[0].plain().contains("hidden"));
+    assert_eq!(doc[1].plain(), "A & B");
+    assert!(doc[2].code && doc[2].plain().contains("<img"));
+    Ok(())
+}

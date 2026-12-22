@@ -16,24 +16,57 @@ pub(super) struct Switcher {
     open: Vec<PathBuf>,
     icons: HashMap<String, Icon>,
     logos: HashMap<String, String>,
+    selected: usize,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    RenameSession(usize),
+    Entry(&'static str),
     Create,
     Clone,
     Icon,
 }
+#[derive(Clone)]
 pub(super) struct Form {
     action: Action,
     path: PathBuf,
     icon: Icon,
     pub input: Entity<Input>,
+    dir_input: Option<Entity<Input>>,
+    branch_input: Option<Entity<Input>>,
+    shallow: bool,
+    show_options: bool,
     pub busy: bool,
     error: Option<String>,
 }
-fn row() -> Div {
-    div().flex().items_center().flex_none()
+impl Form {
+    pub(super) fn any_focused(&self, w: &gpui::Window, cx: &gpui::App) -> bool {
+        gpui::Focusable::focus_handle(&self.input, cx).is_focused(w)
+            || self
+                .dir_input
+                .as_ref()
+                .is_some_and(|i| gpui::Focusable::focus_handle(i, cx).is_focused(w))
+            || self
+                .branch_input
+                .as_ref()
+                .is_some_and(|i| gpui::Focusable::focus_handle(i, cx).is_focused(w))
+    }
+    pub(super) fn composing(&self, cx: &gpui::App) -> bool {
+        self.input.read(cx).composing()
+            || self
+                .dir_input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).composing())
+            || self
+                .branch_input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).composing())
+    }
 }
+use super::ui::{
+    self, button as ui_button, button_state, modal_backdrop, modal_footer, modal_header,
+    modal_shell, row, tokens, ButtonVariant, ControlSize,
+};
 fn name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -131,10 +164,11 @@ impl Workbench {
     pub(super) fn project_icon(&self, path: &Path, side: f32) -> Div {
         let icon = self.icon_pref(path);
         let t = self.theme;
+        let radius = if side <= 24. { 5. } else { 7. };
         let base = row()
             .size(px(side))
             .justify_center()
-            .rounded_md()
+            .rounded(px(radius))
             .overflow_hidden()
             .text_color(t.text);
         let image = match icon.mode.as_str() {
@@ -152,13 +186,13 @@ impl Workbench {
             return base.text_size(px(side * 0.7)).child(icon.emoji);
         }
         let color = t.project_colors[icon.color % 12];
-        let mut tint = color;
-        tint.a = 0.32;
+        let tint = gpui::Rgba { a: 0.42, ..color };
+        let border = gpui::Rgba { a: 0.68, ..color };
         base.border_1()
-            .border_color(color)
+            .border_color(border)
             .bg(tint)
             .text_size(px(11.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .child(
                 name(path)
                     .chars()
@@ -176,9 +210,48 @@ impl Workbench {
     fn launcher(&self, k: &str) -> String {
         self.project_label("projectLauncher", k)
     }
-    pub(super) fn project_menu(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn project_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let total = self.projects.open.len() + self.recent.len();
+        match key {
+            "escape" => {
+                self.chrome.menu = None;
+                self.projects.selected = 0;
+            }
+            "up" | "down" if total > 0 => {
+                self.projects.selected = if key == "up" {
+                    (self.projects.selected + total - 1) % total
+                } else {
+                    (self.projects.selected + 1) % total
+                };
+            }
+            "enter" if total > 0 => {
+                let target = self
+                    .projects
+                    .open
+                    .iter()
+                    .chain(&self.recent)
+                    .nth(self.projects.selected)
+                    .cloned();
+                self.chrome.menu = None;
+                self.projects.selected = 0;
+                if let Some(path) = target.filter(|p| p != &self.project.root) {
+                    self.switch(path, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+    pub(super) fn project_menu(&self, viewport_h: f32, max_h: f32, cx: &Context<Self>) -> Div {
         let t = self.theme;
-        let mut menu = div().w_full().py(px(6.)).text_size(px(12.));
+        let action_hover = gpui::Rgba { a: 0.10, ..t.text };
+        let danger_tint = gpui::Rgba {
+            a: 0.12,
+            ..t.danger
+        };
+        let current_hover = ui::mix_color(t.active, t.accent, 0.10);
+        let mut quick = ui::col().w_full().p(px(6.));
         for (index, (k, icon)) in [
             ("createProject", "create-folder"),
             ("openProjectTitle", "files"),
@@ -187,16 +260,12 @@ impl Workbench {
         .into_iter()
         .enumerate()
         {
-            menu = menu.child(
-                row()
-                    .id(k)
-                    .mx(px(6.))
-                    .px(px(10.))
+            quick = quick.child(
+                ui::menu_item(t, k)
                     .h(px(32.))
+                    .px(px(10.))
                     .gap(px(10.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.hover))
+                    .rounded(px(tokens::RADIUS_CONTROL))
                     .text_color(t.muted)
                     .child(symbol(icon, 15.))
                     .child(
@@ -206,7 +275,7 @@ impl Workbench {
                             .font_weight(FontWeight::MEDIUM)
                             .child(self.launcher(k)),
                     )
-                    .child(symbol("right", 10.))
+                    .child(div().text_color(t.tertiary).child(symbol("right", 10.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.chrome.menu = None;
                         match index {
@@ -229,89 +298,154 @@ impl Workbench {
                     })),
             );
         }
+        let open_max_h = 220f32.min(viewport_h * 0.32).max(46.);
+        let top_h = 108.;
+        let section_chrome_h = 39.;
+        let open_content_h = if self.projects.open.is_empty() {
+            0.
+        } else {
+            let rows = self.projects.open.len() as f32;
+            section_chrome_h + (rows * 46. + (rows - 1.).max(0.) * 2.).min(open_max_h)
+        };
+        let recent_max_h = 308f32
+            .min(viewport_h * 0.48)
+            .min((max_h - top_h - open_content_h - section_chrome_h).max(46.));
+        let mut menu = ui::col()
+            .w_full()
+            .text_size(px(tokens::TEXT_BODY))
+            .child(quick);
         for (open, paths) in [(true, &self.projects.open), (false, &self.recent)] {
-            menu = menu.child(
-                div()
-                    .mt(px(6.))
-                    .border_t_1()
-                    .border_color(t.card_border)
-                    .child(
-                        row()
-                            .h(px(31.))
-                            .px(px(16.))
-                            .text_color(t.muted)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(11.))
-                            .child(if open {
-                                self.t("project")
-                            } else {
-                                self.project_label("common", "recent")
-                            }),
-                    ),
-            );
-            if paths.is_empty() {
-                menu = menu.child(
-                    div()
-                        .px_4()
-                        .py_2()
+            if open && paths.is_empty() {
+                continue;
+            }
+            let mut section = ui::col()
+                .w_full()
+                .p(px(6.))
+                .border_t_1()
+                .border_color(t.card_border)
+                .child(
+                    row()
+                        .justify_between()
+                        .px(px(10.))
+                        .pt(px(4.))
+                        .pb(px(5.))
                         .text_color(t.muted)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(tokens::TEXT_LABEL))
+                        .child(if open {
+                            self.t("projectSwitcherCurrentProject")
+                        } else {
+                            self.project_label("common", "recent")
+                        })
+                        .when(!paths.is_empty(), |d| {
+                            d.child(
+                                ui::mono(t, paths.len().to_string())
+                                    .text_color(t.tertiary),
+                            )
+                        }),
+                );
+            if paths.is_empty() {
+                section = section.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(12.))
+                        .text_size(px(tokens::TEXT_LABEL))
+                        .text_color(t.tertiary)
                         .child(self.launcher("noRecentProjects")),
                 );
+                menu = menu.child(section);
+                continue;
             }
+            let mut list = ui::col()
+                .id(if open {
+                    "project-open-list"
+                } else {
+                    "project-recent-list"
+                })
+                .w_full()
+                .gap(px(2.))
+                .overflow_y_scroll()
+                .max_h(px(if open { open_max_h } else { recent_max_h }));
             for (i, path) in paths.iter().enumerate() {
-                let selected = open && i == 0;
-                let target = path.clone();
-                let edit = path.clone();
-                let hide = path.clone();
-                let title = name(path);
+                let current = open && i == 0;
                 let id = if open {
                     i
                 } else {
                     self.projects.open.len() + i
                 };
-                menu = menu.child(
+                let highlighted = current || self.projects.selected == id;
+                let target = path.clone();
+                let edit = path.clone();
+                let hide = path.clone();
+                let title = name(path);
+                let hover_bg = if current { current_hover } else { t.hover };
+                list = list.child(
                     row()
                         .id(("project-row", id))
+                        .relative()
                         .group("project-row")
-                        .mx(px(6.))
-                        .px(px(10.))
-                        .h(px(44.))
-                        .rounded_md()
-                        .when(selected, |d| d.bg(t.active))
-                        .hover(move |s| s.bg(t.hover))
+                        .w_full()
+                        .h(px(46.))
+                        .rounded(px(tokens::RADIUS_CONTROL))
+                        .when(current, |d| d.bg(t.active))
+                        .when(!current && highlighted, |d| d.bg(t.hover))
+                        .hover(move |s| s.bg(hover_bg))
                         .child(
                             row()
                                 .id(("switch-path", id))
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
+                                .px(px(10.))
                                 .gap(px(10.))
-                                .cursor_pointer()
+                                .rounded(px(tokens::RADIUS_CONTROL))
+                                .when(!current, |d| d.cursor_pointer())
                                 .child(self.project_icon(path, 28.))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .line_height(px(16.))
-                                                .child(title.clone()),
+                                            row()
+                                                .gap(px(6.))
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(px(tokens::TEXT_BODY))
+                                                        .font_weight(if current {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .line_height(px(18.))
+                                                        .child(title.clone()),
+                                                )
+                                                .when(current, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_color(t.accent)
+                                                            .child(symbol("check", 12.)),
+                                                    )
+                                                }),
                                         )
                                         .child(
-                                            div()
+                                            ui::mono(t, path.display().to_string())
                                                 .truncate()
-                                                .line_height(px(14.))
-                                                .text_size(px(10.))
-                                                .text_color(t.muted)
-                                                .child(path.display().to_string()),
+                                                .line_height(px(16.))
+                                                .text_color(if current {
+                                                    t.muted
+                                                } else {
+                                                    t.tertiary
+                                                }),
                                         ),
                                 )
                                 .tooltip(tip(path.display().to_string(), t))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.chrome.menu = None;
-                                    if !selected {
+                                    this.projects.selected = 0;
+                                    if !current {
                                         this.switch(target.clone(), cx);
                                     }
                                     cx.notify();
@@ -319,86 +453,148 @@ impl Workbench {
                         )
                         .child(
                             row()
-                                .id(("edit-project", id))
-                                .size(px(24.))
-                                .rounded_md()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(t.muted)
-                                .hover(move |s| s.bg(t.panel).text_color(t.accent))
-                                .child(symbol("edit-icon", 14.))
-                                .tooltip(tip(
-                                    self.project_label("projectIcons", "edit")
-                                        .replace("{{name}}", &title),
-                                    t,
-                                ))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.start_form(Action::Icon, edit.clone(), cx)
-                                })),
-                        )
-                        .when(!open, |d| {
-                            d.child(
-                                row()
-                                    .id(("hide-recent", id))
-                                    .ml(px(5.))
-                                    .size(px(24.))
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .invisible()
-                                    .group_hover("project-row", |s| s.visible())
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .bottom_0()
+                                .pr(px(6.))
+                                .pl(px(12.))
+                                .gap(px(2.))
+                                .rounded_r(px(tokens::RADIUS_CONTROL))
+                                .bg(hover_bg)
+                                .invisible()
+                                .group_hover("project-row", |s| s.visible())
+                                .child(
+                                    ui::icon_button_with_hover(
+                                        ("edit-project", id),
+                                        ControlSize::IconSm,
+                                        symbol("edit-icon", 13.),
+                                        action_hover,
+                                        t.text,
+                                    )
                                     .text_color(t.muted)
-                                    .hover(move |s| s.text_color(t.remove))
-                                    .child(symbol("trash", 14.))
-                                    .tooltip(tip(self.launcher("removeRecentProject"), t))
+                                    .tooltip(tip(
+                                        self.project_label("projectIcons", "edit")
+                                            .replace("{{name}}", &title),
+                                        t,
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        match this.database.hide_recent(&hide, true) {
-                                            Ok(()) => this.recent.retain(|path| path != &hide),
-                                            Err(e) => this.failure = Some(e),
-                                        }
-                                        cx.notify();
+                                        this.start_form(Action::Icon, edit.clone(), cx)
                                     })),
-                            )
-                        })
-                        .when(selected, |d| {
-                            d.child(
-                                row()
-                                    .w(px(28.))
-                                    .justify_center()
-                                    .text_color(t.accent)
-                                    .child(symbol("check", 14.)),
-                            )
-                        }),
+                                )
+                                .when(!open, |d| {
+                                    d.child(
+                                        ui::icon_button_with_hover(
+                                            ("hide-recent", id),
+                                            ControlSize::IconSm,
+                                            symbol("trash", 13.),
+                                            danger_tint,
+                                            t.danger,
+                                        )
+                                        .text_color(t.muted)
+                                        .tooltip(tip(self.launcher("removeRecentProject"), t))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            match this.database.hide_recent(&hide, true) {
+                                                Ok(()) => {
+                                                    this.recent.retain(|path| path != &hide);
+                                                }
+                                                Err(e) => this.failure = Some(e),
+                                            }
+                                            cx.notify();
+                                        })),
+                                    )
+                                }),
+                        ),
                 );
             }
+            menu = menu.child(section.child(list));
         }
         menu
     }
 
+    pub(super) fn entry_form(&mut self, key: &'static str, path: PathBuf, cx: &mut Context<Self>) {
+        self.start_form(Action::Entry(key), path, cx)
+    }
+    pub(super) fn rename_session(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.start_form(Action::RenameSession(id), self.project.root.clone(), cx)
+    }
     fn start_form(&mut self, action: Action, path: PathBuf, cx: &mut Context<Self>) {
         self.chrome.menu = None;
         let icon = self.icon_pref(&path);
-        let initial = if action == Action::Icon {
+        let title;
+        let initial = if let Action::RenameSession(id) = action {
+            let Some(s) = self.project.model.session(id) else {
+                return;
+            };
+            title = s.label();
+            title.as_str()
+        } else if action == Action::Entry("rename") {
+            path.file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default()
+        } else if action == Action::Icon {
             icon.emoji.as_str()
         } else {
             ""
         };
-        let input = cx.new(|cx| Input::new(self.theme, initial, cx));
+        let placeholder = match action {
+            Action::Create => self.launcher("directoryNamePlaceholder"),
+            Action::Clone => "https://github.com/user/repository.git".to_owned(),
+            _ => String::new(),
+        };
+        let input = cx.new(|cx| {
+            let mut v = Input::new(self.theme, initial, cx);
+            v.placeholder = placeholder;
+            v
+        });
+        let (dir_input, branch_input) = if action == Action::Clone {
+            let dir_ph = self.launcher("directoryNamePlaceholder");
+            let branch_ph = self.launcher("branchPlaceholder");
+            (
+                Some(cx.new(|cx| {
+                    let mut v = Input::new(self.theme, "", cx);
+                    v.placeholder = dir_ph;
+                    v
+                })),
+                Some(cx.new(|cx| {
+                    let mut v = Input::new(self.theme, "", cx);
+                    v.placeholder = branch_ph;
+                    v
+                })),
+            )
+        } else {
+            (None, None)
+        };
         self.chrome.project_form = Some(Form {
             action,
             path,
             icon,
             input,
+            dir_input,
+            branch_input,
+            shallow: false,
+            show_options: false,
             busy: false,
             error: None,
         });
         cx.notify();
     }
     fn browse_parent(&mut self, cx: &mut Context<Self>) {
+        let prompt_key = if self
+            .chrome
+            .project_form
+            .as_ref()
+            .is_some_and(|f| f.action == Action::Create)
+        {
+            "createChooseLocation"
+        } else {
+            "cloneChooseLocation"
+        };
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(self.launcher("cloneLocation").into()),
+            prompt: Some(self.launcher(prompt_key).into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(mut paths))) = picker.await {
@@ -417,6 +613,26 @@ impl Workbench {
             return;
         };
         let value = f.input.read(cx).text().trim().to_owned();
+        if let Action::RenameSession(id) = f.action {
+            if value.is_empty() {
+                self.chrome.project_form = Some(f);
+                cx.notify();
+                return;
+            }
+            if f.path == self.project.root {
+                if let Some(s) = self.project.model.sessions.iter_mut().find(|s| s.id == id) {
+                    s.title = value;
+                    s.titles.manual = true;
+                    self.changed(cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Action::Entry(key) = f.action {
+            self.mutate_entry(key, f.path, value, cx);
+            return;
+        }
         if f.action == Action::Icon {
             if !value.is_empty() {
                 f.icon.mode = "emoji".into();
@@ -438,7 +654,27 @@ impl Workbench {
             return;
         }
         let clone = f.action == Action::Clone;
-        let dest = destination(&f.path, &value, clone);
+        let custom_dir = f
+            .dir_input
+            .as_ref()
+            .map(|i| i.read(cx).text().trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let branch = f
+            .branch_input
+            .as_ref()
+            .map(|i| i.read(cx).text().trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let shallow = f.shallow;
+        let dest = if clone {
+            if let Some(dir) = &custom_dir {
+                destination(&f.path, &value, true)
+                    .and_then(|_| destination(&f.path, dir, false))
+            } else {
+                destination(&f.path, &value, true)
+            }
+        } else {
+            destination(&f.path, &value, false)
+        };
         let Some(path) = dest else {
             f.error = Some(self.launcher(if clone {
                 "cloneFailed"
@@ -454,7 +690,12 @@ impl Workbench {
         self.chrome.project_form = Some(f);
         cx.notify();
         let task = cx.background_spawn(async move {
-            prepare_project(&path, clone.then_some(value.as_str()))?;
+            prepare_project_with_opts(
+                &path,
+                clone.then_some(value.as_str()),
+                branch.as_deref(),
+                shallow,
+            )?;
             Ok::<_, String>(path)
         });
         cx.spawn(async move |this, cx| {
@@ -503,56 +744,214 @@ impl Workbench {
                 self.launcher("repositoryUrl"),
                 self.launcher(if f.busy { "cloning" } else { "cloneAction" }),
             ),
+            Action::RenameSession(_) => (
+                self.t("renameSession"),
+                self.t("sessions"),
+                self.project_label("common", "save"),
+            ),
+            Action::Entry(key) => (
+                self.t(key),
+                f.path.display().to_string(),
+                self.project_label("common", "confirm"),
+            ),
             Action::Icon => (
                 self.project_label("projectIcons", "title"),
                 self.project_label("projectIcons", "emojiLabel"),
                 self.project_label("common", "save"),
             ),
         };
-        let width = (w - 24.).clamp(120., 448.);
-        let mut mask = gpui::black();
-        mask.a = 0.32;
-        let button = |key: &'static str, text: String| {
-            row()
-                .id(key)
-                .px_3()
-                .h(px(30.))
-                .rounded_md()
-                .border_1()
-                .border_color(t.card_border)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.hover))
+        let width = match f.action {
+            Action::Clone => (w - 24.).clamp(120., 560.),
+            Action::Create => (w - 24.).clamp(120., 520.),
+            _ => (w - 24.).clamp(120., 448.),
+        };
+        let input_text = f.input.read(cx).text();
+        let can_submit = match f.action {
+            Action::Create | Action::Clone | Action::RenameSession(_) => {
+                !input_text.trim().is_empty()
+            }
+            _ => true,
+        };
+        let field_label = |text: String| {
+            div()
+                .text_size(px(tokens::TEXT_LABEL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.muted)
                 .child(text)
         };
-        let mut modal = div()
-            .id("project-form")
-            .absolute()
-            .left(px((w - width) / 2.))
-            .top(px(((h - 320.) / 2.).max(8.)))
-            .w(px(width))
-            .max_h(px((h - 16.).max(80.)))
-            .overflow_y_scroll()
-            .bg(t.panel)
-            .rounded_lg()
-            .shadow_lg()
-            .p_5()
-            .occlude()
+        let header = modal_header(t)
+            .px_5()
+            .py_3()
+            .justify_between()
             .child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title),
+                ui::col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(ui::heading(title))
+                    .when(f.action == Action::Clone, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(tokens::TEXT_MICRO))
+                                .text_color(t.tertiary)
+                                .child(self.launcher("cloneSubtitle")),
+                        )
+                    }),
             )
-            .child(div().mt_3().mb_1().text_color(t.muted).child(label))
-            .child(
-                div()
-                    .border_1()
-                    .border_color(t.card_border)
-                    .rounded_md()
+            .when(!f.busy, |d| {
+                d.child(
+                    ui::icon_button(
+                        t,
+                        "close-project-form",
+                        ControlSize::IconSm,
+                        symbol("close", 13.),
+                    )
+                    .text_color(t.muted)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.chrome.project_form = None;
+                        cx.notify();
+                    })),
+                )
+            });
+        let mut body = ui::col()
+            .id("project-form-body")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_5()
+            .gap_4();
+        let location_field = |this: &Self| {
+            ui::col()
+                .gap(px(6.))
+                .child(field_label(this.launcher("cloneLocation")))
+                .child(
+                    row()
+                        .gap_2()
+                        .child(
+                            ui::mono(t, f.path.display().to_string())
+                                .flex_1()
+                                .truncate()
+                                .px_3()
+                                .py(px(8.))
+                                .rounded(px(tokens::RADIUS_CONTROL))
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.app)
+                                .text_color(t.text),
+                        )
+                        .when(!f.busy, |d| {
+                            d.child(
+                                ui_button(
+                                    t,
+                                    "browse-parent",
+                                    ButtonVariant::Secondary,
+                                    ControlSize::Regular,
+                                    this.launcher("browse"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.browse_parent(cx))),
+                            )
+                        }),
+                )
+        };
+        if f.action == Action::Create {
+            body = body.child(location_field(self)).child(
+                ui::col()
+                    .gap(px(6.))
+                    .child(field_label(label))
                     .child(f.input.clone()),
             );
+        } else {
+            body = body.child(
+                ui::col()
+                    .gap(px(6.))
+                    .child(field_label(label))
+                    .child(f.input.clone()),
+            );
+        }
+        if f.action == Action::Clone {
+            body = body.child(location_field(self));
+            if let Some(dir_input) = &f.dir_input {
+                let preview = {
+                    let custom = dir_input.read(cx).text();
+                    let trimmed = custom.trim();
+                    if !trimmed.is_empty() {
+                        destination(&f.path, trimmed, false)
+                    } else {
+                        destination(&f.path, input_text.trim(), true)
+                    }
+                };
+                body = body.child(
+                    ui::col()
+                        .gap(px(6.))
+                        .child(field_label(self.launcher("directoryName")))
+                        .child(dir_input.clone())
+                        .when_some(preview, |d, dest| {
+                            d.child(
+                                ui::mono(
+                                    t,
+                                    self.launcher("cloneDestination")
+                                        .replace("{{path}}", &dest.display().to_string()),
+                                )
+                                .truncate()
+                                .text_size(px(tokens::TEXT_MICRO))
+                                .text_color(t.tertiary),
+                            )
+                        }),
+                );
+            }
+            let show_opts = f.show_options;
+            let mut opts_section = ui::col().gap_2().child(
+                row()
+                    .id("toggle-clone-options")
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(tokens::TEXT_LABEL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.muted)
+                    .hover(move |s| s.text_color(t.text))
+                    .child(symbol(if show_opts { "down" } else { "right" }, 11.))
+                    .child(self.launcher("cloneOptions"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(f) = &mut this.chrome.project_form {
+                            f.show_options = !f.show_options;
+                        }
+                        cx.notify();
+                    })),
+            );
+            if show_opts {
+                let mut inner = ui::col()
+                    .gap_3()
+                    .p_3()
+                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .bg(t.app)
+                    .border_1()
+                    .border_color(t.card_border);
+                if let Some(branch_input) = &f.branch_input {
+                    inner = inner.child(
+                        ui::col()
+                            .gap(px(6.))
+                            .child(field_label(self.launcher("branchOptional")))
+                            .child(branch_input.clone()),
+                    );
+                }
+                inner = inner.child(ui::setting_row(
+                    t,
+                    self.launcher("shallowClone"),
+                    self.launcher("shallowCloneHint"),
+                    ui::toggle(t, "shallow-clone-toggle", f.shallow).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(f) = &mut this.chrome.project_form {
+                                f.shallow = !f.shallow;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                ));
+                opts_section = opts_section.child(inner);
+            }
+            body = body.child(opts_section);
+        }
         if editing {
-            let mut colors = row().gap_1().mt_2();
+            let mut colors = row().gap_1().mt_1();
             for (i, c) in t.project_colors.into_iter().enumerate() {
                 colors = colors.child(
                     div()
@@ -575,78 +974,131 @@ impl Workbench {
                         })),
                 );
             }
-            modal = modal
-                .child(
-                    div()
-                        .mt_3()
-                        .text_color(t.muted)
-                        .child(self.project_label("projectIcons", "fallbackColor")),
-                )
-                .child(colors);
-        } else {
-            modal = modal
-                .child(
-                    div()
-                        .mt_3()
-                        .text_color(t.muted)
-                        .child(self.launcher("cloneLocation")),
-                )
-                .child(
-                    row()
-                        .mt_1()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .child(f.path.display().to_string()),
-                        )
-                        .when(!f.busy, |d| {
-                            d.child(
-                                button("browse-parent", self.launcher("browse"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.browse_parent(cx))),
-                            )
-                        }),
-                );
-        }
-        if let Some(e) = &f.error {
-            modal = modal.child(div().mt_2().text_color(t.remove).child(e.clone()));
-        }
-        let mut actions = row().mt_4().gap_2().justify_end();
-        if !f.busy {
-            if editing {
-                actions = actions.child(
-                    button("reset-icon", self.project_label("projectIcons", "reset")).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(f) = &mut this.chrome.project_form {
-                                f.icon = fallback(&f.path);
-                                f.input.update(cx, |input, cx| input.set("", cx));
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                );
-            }
-            actions = actions.child(
-                button("cancel-form", self.project_label("common", "cancel")).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.chrome.project_form = None;
-                        cx.notify();
-                    }),
-                ),
+            body = body.child(
+                ui::col()
+                    .gap(px(6.))
+                    .child(field_label(self.project_label("projectIcons", "fallbackColor")))
+                    .child(colors),
             );
         }
-        actions = actions.child(
-            button("submit-form", submit)
-                .bg(t.accent)
-                .text_color(t.on_primary)
-                .hover(move |s| s.bg(t.accent))
-                .when(!f.busy, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| this.submit_project(cx)))
-                }),
+        if f.busy && f.action == Action::Clone {
+            let accent_bg = gpui::Rgba { a: 0.08, ..t.accent };
+            let accent_border = gpui::Rgba { a: 0.35, ..t.accent };
+            body = body.child(
+                ui::col()
+                    .gap(px(2.))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .bg(accent_bg)
+                    .border_1()
+                    .border_color(accent_border)
+                    .child(
+                        div()
+                            .text_size(px(tokens::TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.accent)
+                            .child(self.launcher("cloningRepository")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(tokens::TEXT_LABEL))
+                            .text_color(t.muted)
+                            .child(self.launcher("cloningHint")),
+                    ),
+            );
+        }
+        if let Some(e) = &f.error {
+            let err_bg = gpui::Rgba { a: 0.10, ..t.danger };
+            let err_border = gpui::Rgba { a: 0.40, ..t.danger };
+            body = body.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .bg(err_bg)
+                    .border_1()
+                    .border_color(err_border)
+                    .text_size(px(tokens::TEXT_LABEL))
+                    .text_color(t.danger)
+                    .child(e.clone()),
+            );
+        }
+        let mut footer = modal_footer(t).justify_end();
+        if !f.busy {
+            if editing {
+                footer = footer.child(
+                    ui_button(
+                        t,
+                        "reset-icon",
+                        ButtonVariant::Secondary,
+                        ControlSize::Regular,
+                        self.project_label("projectIcons", "reset"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(f) = &mut this.chrome.project_form {
+                            f.icon = fallback(&f.path);
+                            f.input.update(cx, |input, cx| input.set("", cx));
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            footer = footer.child(
+                ui_button(
+                    t,
+                    "cancel-form",
+                    ButtonVariant::Secondary,
+                    ControlSize::Regular,
+                    self.project_label("common", "cancel"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.chrome.project_form = None;
+                    cx.notify();
+                })),
+            );
+        }
+        let submit_disabled = f.busy || !can_submit;
+        footer = footer.child(
+            button_state(
+                t,
+                "submit-form",
+                ButtonVariant::Primary,
+                ControlSize::Regular,
+                submit_disabled,
+                submit,
+            )
+            .when(!submit_disabled, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.submit_project(cx)))
+            }),
         );
-        root.child(div().absolute().inset_0().occlude().bg(mask))
-            .child(modal.child(actions))
+        let modal = modal_shell(t, width)
+            .id("project-form")
+            .relative()
+            .flex()
+            .flex_col()
+            .max_h(px((h - 32.).max(160.)))
+            .child(header)
+            .child(body)
+            .child(footer);
+        let dismissible = !f.busy && !editing;
+        root.child(
+            modal_backdrop()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(dismissible, |d| {
+                    d.on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.chrome.project_form = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                })
+                .child(ui::motion::dialog(modal)),
+        )
     }
 }
 fn destination(parent: &Path, value: &str, clone: bool) -> Option<PathBuf> {
@@ -675,7 +1127,12 @@ fn destination(parent: &Path, value: &str, clone: bool) -> Option<PathBuf> {
     }
     Some(parent.join(folder))
 }
-fn clone_project(source: &str, path: &Path) -> Result<(), String> {
+fn clone_project(
+    source: &str,
+    path: &Path,
+    branch: Option<&str>,
+    shallow: bool,
+) -> Result<(), String> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new("git");
     #[cfg(windows)]
@@ -686,19 +1143,27 @@ fn clone_project(source: &str, path: &Path) -> Result<(), String> {
     if path.try_exists().map_err(|e| e.to_string())? {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).to_string());
     }
-    let status = cmd
-        .args(["clone", "--", source])
+    cmd.arg("clone");
+    if shallow {
+        cmd.args(["--depth", "1"]);
+    }
+    if let Some(b) = branch.filter(|s| !s.is_empty()) {
+        cmd.args(["--branch", b]);
+    }
+    let output = cmd
+        .args(["--", source])
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0")
-        .status()
+        .output()
         .map_err(|e| e.to_string())?;
-    if status.success() {
+    if output.status.success() {
         Ok(())
     } else {
-        Err(String::new())
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Err(stderr)
     }
 }
 #[test]
@@ -715,12 +1180,22 @@ fn project_paths() {
     assert!(destination(base, "--upload-pack=x", true).is_none());
 }
 
-fn prepare_project(path: &Path, source: Option<&str>) -> Result<(), String> {
+fn prepare_project_with_opts(
+    path: &Path,
+    source: Option<&str>,
+    branch: Option<&str>,
+    shallow: bool,
+) -> Result<(), String> {
     if let Some(source) = source {
-        clone_project(source, path)
+        clone_project(source, path, branch, shallow)
     } else {
         std::fs::create_dir(path).map_err(|e| e.to_string())
     }
+}
+
+#[cfg(test)]
+fn prepare_project(path: &Path, source: Option<&str>) -> Result<(), String> {
+    prepare_project_with_opts(path, source, None, false)
 }
 
 #[test]

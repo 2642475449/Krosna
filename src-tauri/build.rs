@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(krosna_gpui)");
     // 独立诊断 example 不经过主 bin 的资源链接，也需要 Common Controls v6。
     // 仅作用于 examples，避免改变正式应用的 manifest。
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")

@@ -489,6 +489,8 @@ mod tests {
             ligatures: false,
             recovery: false,
             line: 1,
+            indent: 0,
+            hide_numbers: false,
             font_size: 14.,
             dark: false,
             colors: [0xabcdef; 12],

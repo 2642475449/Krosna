@@ -1,28 +1,107 @@
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/agent_paths.rs"]
 mod agent_paths;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/commands/agents.rs"]
+pub(crate) mod agents;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/antigravity_usage.rs"]
+mod antigravity_usage;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/codex_rate_limits.rs"]
+mod codex_rate_limits;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/grok_usage.rs"]
+mod grok_usage;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/qoder_config.rs"]
+mod qoder_config;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/qoder_usage.rs"]
+mod qoder_usage;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/usage_cache.rs"]
+mod usage_cache;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/usage_process.rs"]
+mod usage_process;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/usage_quota.rs"]
+mod usage_quota;
+#[path = "../../../../src-tauri/src/commands/agent_runner.rs"]
+pub(crate) mod agent_runner;
+mod commands {
+    pub(crate) use crate::agent_runner;
+    pub(crate) use crate::agents;
+}
+mod agent_hooks;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/commands/skill_editor.rs"]
+mod skill_editor;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/commands/skills.rs"]
+mod skills;
+mod agent_options;
+mod agent_panel;
+mod status_usage;
+#[path = "../../../../src-tauri/src/opencode_usage_core.rs"]
+mod opencode_usage;
+mod agent_updates;
+mod claude_meter;
+mod confirm;
 mod database;
+mod diff;
 mod docks;
 mod documents;
 mod editor;
+mod explorer;
 mod file_icons;
 mod git;
+mod git_log;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/hook_ingest_core.rs"]
+mod hook_ingest_core;
+mod hook_ingest;
 mod home;
 #[path = "../icons.rs"]
 mod icons;
 mod input;
 mod launch;
+mod network_proxy;
+mod notifications;
+// 共享 PowerShell 脚本所需的会话类型，原生版不启动 Tauri 的输出服务。
+mod runtime_output {
+    #[allow(dead_code)]
+    pub enum TerminalKind { Terminal, Runner, Agent }
+}
+#[path = "../../../../src-tauri/src/powershell_integration.rs"]
+mod powershell_integration;
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/path_utils.rs"]
 mod path_utils;
 mod persistence;
 mod projects;
+mod quick_commands;
 mod quick_find;
+mod quick_settings;
 mod search;
 mod shell;
+mod shortcuts;
+mod voice;
+mod tab_menu;
+mod task_monitor;
 mod terminal;
 mod terminal_sessions;
+mod session_titles;
+mod terminal_links;
+#[path = "../../../../src-tauri/src/commands/explorer_context_menu.rs"]
+mod explorer_context_menu;
+#[cfg(test)]
+mod explorer_menu_tests;
 mod tools;
+mod tray;
+#[path = "../../../../src-tauri/src/commands/agent_upgrade_core.rs"]
+mod upgrade_core;
 use database::{Database, Project};
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
@@ -34,6 +113,7 @@ enum Panel {
 mod layout;
 mod model;
 mod style;
+mod ui;
 mod view;
 
 use gpui::{
@@ -46,14 +126,33 @@ use std::path::PathBuf;
 use style::{Command, Theme, COMMANDS, LOCALES, THEMES};
 
 struct Workbench {
+    toasts: gpui::Entity<ui::Toasts>,
+    voice: voice::Voice,
+    bindings: shortcuts::Bindings,
+    agent_panel: agent_panel::Panel,
+    runners: std::collections::HashMap<PathBuf, docks::Docks>,
     usage: database::usage::Usage,
     refreshing: bool,
     usage_checked: Option<std::time::Instant>,
     models: bool,
+    model_range: database::usage::ModelRange,
+    hidden_models: std::collections::BTreeSet<String>,
     chrome: shell::Chrome,
-    editor: Option<editor::Editor>,
+    editors: editor::Editors,
+    diff: Option<diff::Diff>,
     tools: tools::Tools,
+    restore_queue: std::collections::VecDeque<usize>,
+    title_busy: bool,
+    title_task: Option<gpui::Task<()>>,
     terminals: terminal_sessions::Registry,
+    history: std::collections::HashMap<usize, terminal::recovery::Preview>,
+    hook_ingest: Option<hook_ingest::HookIngestServer>,
+    session_status: std::collections::HashMap<String, hook_ingest::SessionRuntimeStatus>,
+    attention: std::collections::HashMap<String, database::attention::Notice>,
+    task_snapshots: task_monitor::TaskSnapshotMap,
+    ensured_hooks: std::collections::HashSet<model::Agent>,
+    window_active: bool,
+    tray: Option<tray::Tray>,
     project: Project,
     database: Database,
     panel: Panel,
@@ -78,19 +177,58 @@ impl Workbench {
         focus.focus(w, cx);
         let project = database.load(&root);
         let failure = project.as_ref().err().cloned();
-        let project = project.unwrap_or_else(|_| Project::new(root));
+        let mut project = project.unwrap_or_else(|_| Project::new(root));
+        project.apply_startup_preferences();
+        cx.observe_window_activation(w, |this, w, cx| {
+            this.window_active = w.is_window_active();
+            if !this.window_active {
+                this.bindings.cancel();
+            } else {
+                this.mark_active_session_read(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let (hook_ingest, hook_rx) = match hook_ingest::HookIngestServer::start() {
+            Ok((server, rx)) => (Some(server), Some(rx)),
+            Err(e) => {
+                eprintln!("hook ingest startup failed: {e}");
+                (None, None)
+            }
+        };
         let mut this = Self {
+            toasts: cx.new(|_| ui::Toasts::default()),
+            voice: voice::Voice::new(&database, Theme::load(project.palette),cx),
+            bindings: shortcuts::Bindings::load(&database).unwrap_or_else(|e| {
+                eprintln!("shortcut settings: {e}");
+                Default::default()
+            }),
+            agent_panel: agent_panel::Panel::load(&database),
             usage: Default::default(),
             refreshing: false,
             usage_checked: None,
             models: false,
+            model_range: Default::default(),
+            hidden_models: Default::default(),
             chrome: Default::default(),
-            editor: None,
+            editors: Default::default(),
+            diff: None,
             tools: tools::Tools::new(Theme::load(project.palette), cx),
             theme: Theme::load(project.palette),
             labels: style::locale(project.language),
             project,
+            restore_queue: Default::default(),
+            title_busy: false,
+            title_task: None,
             terminals: Default::default(),
+            history: Default::default(),
+            hook_ingest,
+            session_status: Default::default(),
+            attention: Default::default(),
+            task_snapshots: Default::default(),
+            ensured_hooks: Default::default(),
+            window_active: w.is_window_active(),
+            tray: None,
             database,
             panel: Panel::Files,
             recent: vec![],
@@ -99,6 +237,7 @@ impl Workbench {
             save_task: None,
             failure,
             epoch: 0,
+            runners: Default::default(),
             focus,
             hover: None,
             drag: None,
@@ -110,24 +249,31 @@ impl Workbench {
         w.on_window_should_close(cx, move |w, cx| {
             entity
                 .update(cx, |this, cx| {
-                    if let Some(editor) = &mut this.editor {
-                        editor.quit = true;
-                        this.close_editor(cx);
-                        if this.editor.is_some() {
-                            return false;
-                        }
-                    }
-                    let notified = this.failure.is_some();
-                    if !this.flush() && !notified {
-                        cx.notify();
+                    this.editors.exit = Some(editor::Exit::Quit);
+                    if this.drain_editors() {
                         return false;
                     }
+                    this.editors.exit = None;
                     this.confirm_quit(w, cx)
                 })
                 .unwrap_or(true)
         });
+        w.observe_window_appearance(|w, _| w.refresh()).detach();
         this.hydrate(cx);
         this.watch_usage(w, cx);
+        if let Some(rx) = hook_rx {
+            cx.spawn(async move |this, cx| {
+                while let Ok(event) = rx.recv().await {
+                    if this
+                        .update(cx, |this, cx| this.handle_hook_event(event, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         this
     }
     fn t(&self, key: &str) -> String {
@@ -146,13 +292,18 @@ impl Workbench {
                 .take_while(|p| *p != self.project.root)
                 .map(PathBuf::from),
         );
+        self.watch_files(cx);
         let expanded = self.chrome.expanded.clone();
         let hidden = self.project.preferences.hidden;
+        let reveal = self.chrome.reveal.take();
         self.listing = Some(String::new());
         self.request += 1;
         let request = self.request;
         let root = self.project.root.clone();
-        let task = cx.background_spawn(async move { model::tree_rows(&root, &expanded, hidden) });
+        let task = cx.background_spawn(async move {
+            let (rows, ignored) = model::tree_listing(&root, &expanded, hidden, reveal.as_deref())?;
+            Ok::<_, std::io::Error>((rows, ignored, reveal))
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -160,7 +311,18 @@ impl Workbench {
                     return;
                 }
                 match result {
-                    Ok(rows) => {
+                    Ok((rows, ignored, reveal)) => {
+                        this.chrome.ignored = ignored;
+                        if let Some(path) = reveal {
+                            if let Some(i) = rows.iter().position(|(p, _)| p == &path) {
+                                this.chrome
+                                    .tree_scroll
+                                    .scroll_to_item(i, gpui::ScrollStrategy::Center);
+                            }
+                        }
+                        let visible: std::collections::HashSet<_> =
+                            rows.iter().map(|r| &r.0).collect();
+                        this.chrome.files.selected.retain(|p| visible.contains(p));
                         this.rows = rows;
                         this.listing = None;
                     }
@@ -173,27 +335,53 @@ impl Workbench {
         cx.notify();
     }
     fn file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.show_file(path, false, cx);
+    }
+    fn show_file(&mut self, path: PathBuf, temporary: bool, cx: &mut Context<Self>) {
+        self.chrome.files.pending = None;
         self.chrome.docks.focus = None;
         self.tools.inline_diff = false;
         self.tools.commit_focus = false;
         self.tools.page = None;
-        if self.project.model.open(Some(path.clone())) {
+        let load = if temporary {
+            self.project.model.preview_file(path.clone())
+        } else {
+            self.project.model.open(Some(path.clone()))
+        };
+        if load {
+            self.watch_files(cx);
             self.load_file(path, cx);
         }
         self.changed(cx);
     }
-    fn load_file(&self, path: PathBuf, cx: &mut Context<Self>) {
+    fn load_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        // 连续保存可能产生多个并发读取，只接收最后一次请求的快照。
+        let ticket = std::sync::Arc::new(());
+        self.chrome
+            .files
+            .loading
+            .insert(path.clone(), ticket.clone());
         let source = path.clone();
-        let root = self.project.root.clone();
+        let root = self.editor_file_root(&path);
         let epoch = self.epoch;
-        let task =
-            cx.background_spawn(async move { documents::load(&model::inside(&root, &source)?, 0) });
+        let markdown_source = self.project.preferences.display.markdown_source;
+        let task = cx.background_spawn(async move { documents::load(&root, &source, 0, markdown_source) });
         cx.spawn(async move |this, cx| {
             let preview = task.await.unwrap_or_else(|e| Preview::Error(e.to_string()));
             let _ = this.update(cx, |this, cx| {
                 if this.epoch != epoch {
                     return;
                 }
+                if !this
+                    .chrome
+                    .files
+                    .loading
+                    .get(&path)
+                    .is_some_and(|current| std::sync::Arc::ptr_eq(current, &ticket))
+                {
+                    return;
+                }
+                this.chrome.files.loading.remove(&path);
                 for tab in this
                     .project
                     .model
@@ -201,8 +389,12 @@ impl Workbench {
                     .iter_mut()
                     .flat_map(|p| &mut p.tabs)
                 {
-                    if tab.path.as_ref() == Some(&path) && matches!(tab.preview, Preview::Loading) {
-                        tab.preview = preview.clone();
+                    if tab.path.as_ref() == Some(&path) {
+                        let mut next = preview.clone();
+                        if let (Preview::Image(old), Preview::Image(new)) = (&tab.preview, &mut next) {
+                            new.retain_view(old);
+                        }
+                        tab.preview = next;
                     }
                 }
                 cx.notify();
@@ -216,6 +408,10 @@ impl Workbench {
         self.tools.inline_diff = false;
         self.chrome.docks.focus = None;
         self.drag = None;
+        if cmd == Command::Commands {
+            self.show_commands(cx);
+            return;
+        }
         if tools::PAGES.contains(&cmd) {
             self.open_page(cmd, cx);
             return;
@@ -228,14 +424,17 @@ impl Workbench {
                 unreachable!()
             }
             Command::NewTerminal => {
-                let agent = self.project.preferences.agent;
+                let agent = self
+                    .agent_panel
+                    .default_agent()
+                    .unwrap_or(self.project.preferences.agent);
                 let cwd = if matches!(agent, model::Agent::Cmd | model::Agent::PowerShell) {
                     self.project.dir.clone()
                 } else {
                     self.project.root.clone()
                 };
                 let id = m.create_session(agent, cwd);
-                self.launch(id, cx);
+                self.launch_new(id, cx);
             }
             Command::OpenProject => {
                 self.pick(cx);
@@ -252,7 +451,11 @@ impl Workbench {
             Command::New => {
                 m.open(None);
             }
-            Command::Close => m.close(id, m.pane(id).selected),
+            Command::Close => {
+                let index = m.pane(id).selected;
+                self.close_tab(id, index, cx);
+                return;
+            }
             Command::Next => {
                 let p = m.pane(id);
                 m.select(id, (p.selected + 1) % p.tabs.len());
@@ -273,6 +476,7 @@ impl Workbench {
                 }
             }
             Command::Theme => {
+                self.project.preferences.follow_system = false;
                 self.project.palette = (self.project.palette + 1) % THEMES.len();
                 self.theme = Theme::load(self.project.palette);
             }
@@ -291,16 +495,45 @@ impl Workbench {
         self.changed(cx);
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let k = &e.keystroke;
-        if self.editor.is_some() {
-            if k.modifiers.control && k.key == "w" {
-                self.close_editor(cx);
+        if self.chrome.close_dialog.is_some() {
+            if e.keystroke.key == "escape" {
+                self.chrome.close_dialog = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.voice.busy && e.keystroke.key=="escape" {self.stop_voice(true,cx);cx.stop_propagation();return;}
+        if self.chrome.confirm.is_some() {
+            match e.keystroke.key.as_str() {
+                "escape" => {
+                    self.resolve_confirm(None, w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+                "enter" => {
+                    let default = self.chrome.confirm.as_ref().map(|d| d.default_action);
+                    self.resolve_confirm(default, w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+                _ => {}
             }
             return;
         }
+        if self.shortcut_key(e, w, cx) { return; }
+        if self.link_key(e, cx) {
+            return;
+        }
+        if self.chrome.commands.popup.is_some() {
+            self.command_key(e, w, cx);
+            return;
+        }
+        let k = &e.keystroke;
         if let Some(form) = &self.chrome.project_form {
             if !form.busy
-                && !form.input.read(cx).composing()
+                && !form.composing(cx)
                 && matches!(k.key.as_str(), "escape" | "enter")
             {
                 if k.key == "escape" {
@@ -314,14 +547,8 @@ impl Workbench {
             }
             return;
         }
-        if let Some(l) = &self.chrome.launch {
-            if !l.input.read(cx).composing() && matches!(k.key.as_str(), "enter" | "escape") {
-                if k.key == "escape" {
-                    self.chrome.launch = None;
-                    cx.notify();
-                } else {
-                    self.create_named(cx);
-                }
+        if self.chrome.launch.is_some() {
+            if self.launcher_key(k, cx) {
                 cx.stop_propagation();
                 w.prevent_default();
             }
@@ -334,7 +561,31 @@ impl Workbench {
             }
             return;
         }
+        if let Some((shell::Popup::Prefs(menu), ..)) = self.chrome.menu {
+            self.quick_settings_key(menu, &k.key, w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if k.key == "escape" && self.chrome.menu.is_none() && !w.has_active_prompt()
+            && self.dismiss_meter(cx)
+        {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.tools.page.is_none() && self.chrome.menu.is_none() && !w.has_active_prompt() {
+            if self.git_log_key(k, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+            if self.explorer_key(k, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+                cx.notify();
+                return;
+            }
             if self.tools.commit_focus {
                 if self.commit_input().read(cx).composing() {
                     return;
@@ -351,7 +602,7 @@ impl Workbench {
                 w.prevent_default();
                 return;
             }
-            if self.tools.inline_diff && (k.key == "escape" || k.modifiers.control && k.key == "w")
+            if self.tools.inline_diff && k.key == "escape"
             {
                 self.tools.inline_diff = false;
                 cx.stop_propagation();
@@ -367,21 +618,28 @@ impl Workbench {
         {
             let m = &self.project.model;
             let tab = m.pane(m.active).tab();
-            if matches!(tab.preview, Preview::Text(_) | Preview::Markdown(..)) {
+            if matches!(
+                tab.preview,
+                Preview::NativeText | Preview::Text(_) | Preview::Markdown(..)
+            ) {
                 if let Some(path) = tab.path.clone() {
                     self.edit(path, 1, w, cx);
                 }
             }
             return;
         }
-        if self.chrome.menu.is_some() && !w.has_active_prompt() {
-            if k.key == "escape" {
-                self.chrome.menu = None;
-                cx.notify();
+        if let Some((kind, ..)) = self.chrome.menu {
+            if !w.has_active_prompt() {
+                if kind == shell::Popup::Projects {
+                    self.project_menu_key(&k.key, cx);
+                } else if k.key == "escape" {
+                    self.chrome.menu = None;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
             }
-            cx.stop_propagation();
-            w.prevent_default();
-            return;
         }
         if self.tools.page.is_some() && !w.has_active_prompt() {
             if self.page_key(e, w, cx) {
@@ -395,7 +653,7 @@ impl Workbench {
             .is_some_and(|t| gpui::Focusable::focus_handle(t, cx).is_focused(w))
         {
             if k.modifiers.control && !k.modifiers.alt && (k.modifiers.shift || k.key == "tab") {
-                if let Some(&(cmd, _, _, _)) = COMMANDS.iter().find(|item| item.2 == k.key) {
+                if let Some(&(cmd, _, _, _)) = COMMANDS.iter().find(|item| item.2 == k.key && item.0 != Command::Search && shortcuts::legacy(item.0)) {
                     self.action(cmd, cx);
                     cx.stop_propagation();
                     w.prevent_default();
@@ -410,7 +668,7 @@ impl Workbench {
             return;
         }
         if k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift && !k.modifiers.platform {
-            if let Some(&(cmd, _, _, _)) = COMMANDS.iter().find(|item| item.2 == k.key) {
+            if let Some(&(cmd, _, _, _)) = COMMANDS.iter().find(|item| item.2 == k.key && shortcuts::legacy(item.0)) {
                 self.action(cmd, cx);
                 cx.stop_propagation();
             }
@@ -431,6 +689,16 @@ fn main() -> std::io::Result<()> {
         return Err(std::io::ErrorKind::NotADirectory.into());
     }
     let root = dunce::canonicalize(root)?;
+    // 临时预览允许指定项目内文件，不写入正式工作区。
+    let mut initial_files = Vec::new();
+    if temporary && !demo && !smoke {
+        for file in args {
+            let path = model::inside(&root, &root.join(file))?;
+            if path.is_file() {
+                initial_files.push(path)
+            }
+        }
+    }
     let database = if temporary {
         rusqlite::Connection::open_in_memory()
             .map_err(|e| e.to_string())
@@ -462,6 +730,12 @@ fn main() -> std::io::Result<()> {
             move |w, cx| {
                 cx.new(move |cx| {
                     let mut this = Workbench::new(root, database, w, cx);
+                    if !initial_files.is_empty() {
+                        this.project.model.sidebar = false;
+                        for path in initial_files {
+                            this.file(path, cx);
+                        }
+                    }
                     if demo {
                         this.project.model.sidebar = false;
                         this.action(Command::NewTerminal, cx);
@@ -484,6 +758,7 @@ fn main() -> std::io::Result<()> {
             cx.activate(true);
         }
     });
+    claude_meter::cleanup();
     Ok(())
 }
 

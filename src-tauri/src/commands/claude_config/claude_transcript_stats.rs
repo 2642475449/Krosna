@@ -18,20 +18,20 @@ fn message_key(entry: &Value, path: &Path, line: usize) -> String {
     format!("{}:{line}", path.to_string_lossy())
 }
 
-fn read_messages(files: &[PathBuf]) -> (Vec<TranscriptMessage>, bool) {
+fn parse_files(files: &[PathBuf]) -> (Vec<(String, TranscriptMessage)>, bool, bool) {
     let mut incomplete = false;
-    let mut records = Vec::<TranscriptMessage>::new();
-    let mut indexes = BTreeMap::<String, usize>::new();
-    let mut files = files.to_vec();
-    files.sort();
+    let mut read_failed = false;
+    let mut records = Vec::new();
     for path in files {
-        let Ok(file) = fs::File::open(&path) else {
+        let Ok(file) = fs::File::open(path) else {
+            read_failed = true;
             incomplete = true;
             continue;
         };
-        let subagent = is_subagent_session_file(&path);
+        let subagent = is_subagent_session_file(path);
         for (line_number, line) in BufReader::new(file).lines().enumerate() {
             let Ok(line) = line else {
+                read_failed = true;
                 incomplete = true;
                 continue;
             };
@@ -57,33 +57,64 @@ fn read_messages(files: &[PathBuf]) -> (Vec<TranscriptMessage>, bool) {
             {
                 incomplete = true;
             }
-            let key = message_key(&entry, &path, line_number);
-            if let Some(index) = indexes.get(&key).copied() {
-                let existing = &mut records[index];
-                existing.timestamp = match (existing.timestamp, timestamp) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
-                if let Some((model, usage)) = usage {
-                    if let Some((_, previous)) = &mut existing.usage {
-                        previous.merge_max(&usage);
-                    } else {
-                        existing.usage = Some((model, usage));
-                    }
-                }
-                continue;
-            }
-            indexes.insert(key, records.len());
-            records.push(TranscriptMessage {
-                timestamp,
-                // 主线程与子代理文件均作为线程记录，复制历史按原消息身份去重。
-                session_id: path.to_string_lossy().to_string(),
-                is_subagent: subagent,
-                usage,
-            });
+            let key = message_key(&entry, path, line_number);
+            records.push((
+                key,
+                TranscriptMessage {
+                    timestamp,
+                    // 主线程与子代理文件均作为线程记录，复制历史按原消息身份去重。
+                    session_id: path.to_string_lossy().to_string(),
+                    is_subagent: subagent,
+                    usage,
+                },
+            ));
         }
     }
-    (records, incomplete)
+    (records, incomplete, read_failed)
+}
+
+fn read_messages(files: &[PathBuf]) -> (Vec<TranscriptMessage>, bool, bool) {
+    let mut incomplete = false;
+    let mut read_failed = false;
+    let mut records = Vec::<TranscriptMessage>::new();
+    let mut indexes = BTreeMap::<String, usize>::new();
+    let mut files = files.to_vec();
+    files.sort();
+    // 并行解析，按文件顺序去重，保留原始会话归属和流式消息合并顺序。
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = files
+            .chunks(files.len().div_ceil(workers).max(1))
+            .map(|chunk| scope.spawn(move || parse_files(chunk)))
+            .collect();
+        for job in jobs {
+            let (batch, partial, failed) = job
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            incomplete |= partial;
+            read_failed |= failed;
+            for (key, message) in batch {
+                if let Some(index) = indexes.get(&key).copied() {
+                    let existing = &mut records[index];
+                    existing.timestamp = match (existing.timestamp, message.timestamp) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    if let Some((model, usage)) = message.usage {
+                        if let Some((_, previous)) = &mut existing.usage {
+                            previous.merge_max(&usage);
+                        } else {
+                            existing.usage = Some((model, usage));
+                        }
+                    }
+                    continue;
+                }
+                indexes.insert(key, records.len());
+                records.push(message);
+            }
+        }
+    });
+    (records, incomplete, read_failed)
 }
 
 fn aggregate_messages(
@@ -168,19 +199,19 @@ fn process_files(
     from_date: Option<&str>,
     to_date: Option<&str>,
 ) -> AggregatedTranscriptStats {
-    let (records, incomplete) = read_messages(files);
+    let (records, incomplete, _) = read_messages(files);
     aggregate_messages(&records, incomplete, from_date, to_date)
 }
 
 pub(super) fn reconcile_cache(
     cache: Option<ClaudeStatsCache>,
     files: &[PathBuf],
-) -> AggregatedTranscriptStats {
+) -> (AggregatedTranscriptStats, bool) {
     // 总量与缓存覆盖部分使用同一批已去重记录，避免刷新期间追加日志造成两次扫描不一致。
-    let (records, incomplete) = read_messages(files);
+    let (records, incomplete, failed) = read_messages(files);
     let mut detailed = aggregate_messages(&records, incomplete, None, None);
     let Some(cache) = cache else {
-        return detailed;
+        return (detailed, failed);
     };
     let cutoff = cache
         .last_computed_date
@@ -253,7 +284,7 @@ pub(super) fn reconcile_cache(
     if let Some(last) = cached.last_session_date {
         update_max_string(&mut detailed.last_session_date, last);
     }
-    detailed
+    (detailed, failed)
 }
 
 #[cfg(test)]
@@ -332,7 +363,7 @@ mod tests {
             "dailyModelTokens": [{"date": cutoff, "tokensByModel": {"claude-fixture": 170}}],
             "modelUsage": {"claude-fixture": {"inputTokens": 150, "outputTokens": 20, "cacheReadInputTokens": 300}}
         })).expect("cache");
-        let stats = reconcile_cache(Some(cache), &[path]);
+        let (stats, _) = reconcile_cache(Some(cache), &[path]);
         assert_eq!(stats.total_tokens(), 570);
         assert_eq!(stats.undated_tokens, 160);
         assert_eq!(
@@ -371,7 +402,7 @@ mod tests {
             "modelUsage": {"fixture": {"inputTokens": 40}}
         }))
         .expect("cache");
-        let stats = reconcile_cache(Some(cache), &[]);
+        let (stats, _) = reconcile_cache(Some(cache), &[]);
         assert_eq!(stats.total_tokens(), 40);
         assert_eq!(stats.undated_tokens, 40);
         assert!(stats.daily_model_tokens.is_empty());
@@ -394,7 +425,7 @@ mod tests {
             "modelUsage": {"fixture": {"inputTokens": 100}}
         }))
         .expect("cache");
-        assert!(reconcile_cache(Some(cache), &[]).token_data_incomplete);
+        assert!(reconcile_cache(Some(cache), &[]).0.token_data_incomplete);
     }
 
     #[test]
@@ -417,7 +448,7 @@ mod tests {
             "lastComputedDate": cutoff, "totalSessions": 2, "totalMessages": 2
         }))
         .expect("cache");
-        let stats = reconcile_cache(Some(cache), &[root, child]);
+        let (stats, _) = reconcile_cache(Some(cache), &[root, child]);
         assert_eq!(stats.total_sessions, 3);
         assert_eq!(stats.total_messages, 3);
         assert!(stats.token_data_incomplete);

@@ -7,6 +7,14 @@ import { hasQuotaData, quotaPlanLabel, quotaWindowLabel, quotaWindows, remaining
 import type { UsageQuotaWindow } from "@/types";
 
 const i18n = createInstance();
+test("Claude quota fallback is readable in every status bar locale", () => {
+  for (const locale of [zh, ja, en]) {
+    const message = locale.statusBar.claudeUsage.unavailable;
+    expect(message).toContain("Claude Code");
+    expect(message).not.toMatch(/\?{2,}|\uFFFD/);
+  }
+});
+
 beforeAll(async () => { await i18n.init({ lng: "en", resources: { en: { translation: en }, zh: { translation: zh }, ja: { translation: ja } } }); });
 const window = (minutes: number, usedPercent = 0): UsageQuotaWindow => ({ id: String(minutes), label: null, bucketId: "codex", bucketName: null, windowMinutes: minutes, usedPercent, resetsAt: null, resetDescription: null });
 

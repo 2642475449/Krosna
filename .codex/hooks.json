@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \".agents/skills/impeccable/scripts/impeccable\" ] || \".agents/skills/impeccable/scripts/impeccable\" hook",
-            "commandWindows": "cmd /c if exist \".agents\\skills\\impeccable\\scripts\\impeccable.cmd\" \".agents\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+            "command": "[ ! -f \".github/skills/impeccable/scripts/impeccable\" ] || sh \".github/skills/impeccable/scripts/impeccable\" hook",
+            "commandWindows": "cmd /c if exist \".github\\skills\\impeccable\\scripts\\impeccable.cmd\" \".github\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
             "timeout": 5,
             "statusMessage": "Checking UI changes"
           }
@@ -19,8 +19,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ ! -f \".agents/skills/impeccable/scripts/impeccable\" ] || \".agents/skills/impeccable/scripts/impeccable\" hook",
-            "commandWindows": "cmd /c if exist \".agents\\skills\\impeccable\\scripts\\impeccable.cmd\" \".agents\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
+            "command": "[ ! -f \".github/skills/impeccable/scripts/impeccable\" ] || sh \".github/skills/impeccable/scripts/impeccable\" hook",
+            "commandWindows": "cmd /c if exist \".github\\skills\\impeccable\\scripts\\impeccable.cmd\" \".github\\skills\\impeccable\\scripts\\impeccable.cmd\" hook",
             "timeout": 30,
             "statusMessage": "Design deep pass"
           }

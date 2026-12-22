@@ -13,7 +13,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::SystemTime;
-use tauri::Emitter;
 
 const BILLING_LOG_MARKER: &str = "billing: fetched credits config";
 const LOG_SCAN_CHUNK_BYTES: usize = 64 * 1024;
@@ -46,39 +45,6 @@ impl UsageSnapshot for GrokUsage {
             ..self.clone()
         }
     }
-}
-
-#[tauri::command]
-pub async fn get_grok_usage(
-    app: tauri::AppHandle,
-    force_refresh: Option<bool>,
-) -> Result<UsageResponse<GrokUsage>, String> {
-    let requested_at = now_ms();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        static CACHE: OnceLock<SharedUsageCache<GrokUsage>> = OnceLock::new();
-        let grok_home = user_path(AgentPath::Grok);
-        let key = cache_key(grok_home.as_deref().ok());
-        let revision = log_revision(grok_home.as_deref().ok());
-        query_cached(
-            CACHE.get_or_init(Default::default),
-            key,
-            revision,
-            requested_at,
-            force_refresh.unwrap_or(false),
-            || {
-                Ok(match grok_home {
-                    Ok(home) => read_usage_from_home(&home),
-                    Err(error) => build_usage("unavailable", Some(error), QuotaDetails::default(), 0),
-                })
-            },
-        )
-    })
-    .await
-    .map_err(|error| format!("Grok usage task failed: {error}"))?;
-    if let Ok(value) = &result {
-        let _ = app.emit("grok-usage-updated", value);
-    }
-    result
 }
 
 fn cache_key(grok_home: Option<&Path>) -> u64 {
@@ -364,6 +330,26 @@ fn build_usage(
         error,
         status: status.to_string(),
     }
+}
+
+pub(crate) fn query_usage(requested_at: i64, force_refresh: Option<bool>) -> Result<UsageResponse<GrokUsage>, String> {
+    static CACHE: OnceLock<SharedUsageCache<GrokUsage>> = OnceLock::new();
+    let grok_home = user_path(AgentPath::Grok);
+    let key = cache_key(grok_home.as_deref().ok());
+    let revision = log_revision(grok_home.as_deref().ok());
+    query_cached(
+        CACHE.get_or_init(Default::default),
+        key,
+        revision,
+        requested_at,
+        force_refresh.unwrap_or(false),
+        || {
+            Ok(match grok_home {
+                Ok(home) => read_usage_from_home(&home),
+                Err(error) => build_usage("unavailable", Some(error), QuotaDetails::default(), 0),
+            })
+        },
+    )
 }
 
 #[cfg(test)]

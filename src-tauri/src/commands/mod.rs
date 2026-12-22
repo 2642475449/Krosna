@@ -2,6 +2,7 @@ pub mod agent_hooks;
 pub(crate) mod agent_runner;
 pub mod agent_usage;
 pub mod agent_versions;
+#[path = "../desktop_agents/agents.rs"]
 pub mod agents;
 pub mod agent_upgrade;
 pub mod application_update;

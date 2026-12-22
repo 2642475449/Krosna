@@ -10,6 +10,7 @@ use std::{
 pub struct Options {
     pub filenames: bool,
     pub sensitive: bool,
+    pub whole_word: bool,
     pub regex: bool,
 }
 #[derive(Clone)]
@@ -27,21 +28,72 @@ pub struct Results {
 const MAX_BYTES: u64 = 512 * 1024;
 const MAX_HITS: usize = 300;
 pub(super) fn walker(root: &Path, hidden: bool) -> ignore::Walk {
-    WalkBuilder::new(root)
+    project_walker(root, hidden, "").expect("empty ignore patterns")
+}
+
+pub(super) fn project_walker(
+    root: &Path,
+    hidden: bool,
+    excludes: &str,
+) -> Result<ignore::Walk, String> {
+    let mut patterns = ignore::gitignore::GitignoreBuilder::new(root);
+    for glob in excludes
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+    {
+        patterns.add_line(None, glob).map_err(|e| e.to_string())?;
+    }
+    let ignore = patterns.build().map_err(|e| e.to_string())?;
+    Ok(WalkBuilder::new(root)
         .hidden(!hidden)
         .follow_links(false)
         .require_git(false)
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if ignore
+                .matched(e.path(), e.file_type().is_some_and(|t| t.is_dir()))
+                .is_ignore()
+            {
+                return false;
+            }
             !matches!(
                 e.file_name().to_str(),
                 Some(".git" | "node_modules" | "target" | ".pnpm-store")
             )
         })
-        .build()
+        .build())
 }
-pub fn scan(
+fn glob_matches(pattern: &str, relative: &str) -> bool {
+    let globs: Vec<&str> = pattern
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if globs.is_empty() {
+        return true;
+    }
+    let file_name = relative.rsplit('/').next().unwrap_or(relative);
+    globs.into_iter().any(|g| {
+        let target = if g.contains('/') { relative } else { file_name };
+        let regex_src = format!(
+            "^{}$",
+            regex::escape(g).replace(r"\*", ".*").replace(r"\?", ".")
+        );
+        RegexBuilder::new(&regex_src)
+            .case_insensitive(true)
+            .build()
+            .is_ok_and(|re| re.is_match(target))
+    })
+}
+
+pub fn scan_filtered(
     root: &Path,
     query: &str,
+    include: &str,
+    excludes: &str,
     opts: Options,
     hidden: bool,
     cancel: &AtomicBool,
@@ -50,17 +102,22 @@ pub fn scan(
     if query.trim().is_empty() {
         return Ok(results);
     }
-    let pattern = if opts.regex {
+    let base = if opts.regex {
         query.to_owned()
     } else {
         regex::escape(query)
+    };
+    let pattern = if opts.whole_word && !opts.filenames {
+        format!(r"\b(?:{base})\b")
+    } else {
+        base
     };
     let re = RegexBuilder::new(&pattern)
         .case_insensitive(!opts.sensitive)
         .size_limit(2 * 1024 * 1024)
         .build()
         .map_err(|e| e.to_string())?;
-    let walker = walker(root, hidden);
+    let walker = project_walker(root, hidden, excludes)?;
     for item in walker {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -73,12 +130,15 @@ pub fn scan(
             continue;
         }
         let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !include.trim().is_empty() && !glob_matches(include, &relative) {
+            continue;
+        }
         if opts.filenames {
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
             if re.is_match(&relative) {
                 results.hits.push(Hit {
                     path: path.to_owned(),
@@ -125,8 +185,36 @@ pub fn scan(
 }
 
 #[cfg(test)]
+pub fn scan(
+    root: &Path,
+    query: &str,
+    opts: Options,
+    hidden: bool,
+    cancel: &AtomicBool,
+) -> Result<Results, String> {
+    scan_filtered(root, query, "", "", opts, hidden, cancel)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ignores_directories_and_file_globs() -> Result<(), String> {
+        let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let root = tmp.path();
+        for name in ["a.txt", "a.log", "skip/b.txt"] {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).map_err(|e| e.to_string())?;
+            std::fs::write(path, "abc").map_err(|e| e.to_string())?;
+        }
+        let paths: Vec<_> = project_walker(root, false, "skip/, *.log")?
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| e.into_path())
+            .collect();
+        assert_eq!(paths, vec![root.join("a.txt")]);
+        Ok(())
+    }
     #[test]
     fn preserves_line_numbers_and_honors_filters() {
         let tmp = tempfile::tempdir().expect("temp");
@@ -182,5 +270,36 @@ mod tests {
             .expect("cancel")
             .hits
             .is_empty());
+        cancel.store(false, Ordering::Relaxed);
+        std::fs::write(root.join("word.ts"), "foobar foo\n").expect("word");
+        let whole = scan_filtered(
+            root,
+            "foo",
+            "*.ts",
+            "",
+            Options {
+                whole_word: true,
+                ..Default::default()
+            },
+            false,
+            &cancel,
+        )
+        .expect("whole");
+        assert_eq!(whole.hits.len(), 1);
+        assert!(whole.hits[0].path.ends_with("word.ts"));
+        let miss = scan_filtered(
+            root,
+            "bar",
+            "*.ts",
+            "",
+            Options {
+                whole_word: true,
+                ..Default::default()
+            },
+            false,
+            &cancel,
+        )
+        .expect("miss");
+        assert!(miss.hits.is_empty());
     }
 }

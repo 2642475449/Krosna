@@ -15,3 +15,8 @@ mod claude_transcript_stats;
 #[path = "../../../../../src-tauri/src/commands/claude_config/local_provider_stats.rs"]
 mod local_provider_stats;
 include!("../../../../../src-tauri/src/commands/claude_config/overview.rs");
+
+pub(super) fn ledger_overview(stats: AggregatedTranscriptStats) -> AgentUsageOverview {
+    let provider = build_provider_summary("codex", "Codex", "partial", "", &stats, None);
+    build_usage_overview_from_aggregate(stats, vec![provider])
+}

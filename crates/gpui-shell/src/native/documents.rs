@@ -1,10 +1,10 @@
+pub(crate) mod picture;
 use super::{
     model::{self, Preview, Tab},
-    style::CODE,
     Workbench,
 };
-use gpui::{div, img, prelude::*, px, Context, Div, RenderImage, SharedString};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use gpui::{div, img, prelude::*, px, Context, Div, RenderImage};
+
 use std::{io, path::Path, sync::Arc};
 use windows::{
     core::HSTRING,
@@ -22,60 +22,10 @@ pub struct Page {
     image: Arc<RenderImage>,
     ratio: f32,
 }
-pub struct Block {
-    level: u8,
-    code: bool,
-    quote: bool,
-    text: SharedString,
-}
-fn markdown(text: &str) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    let mut value = String::new();
-    let mut depth = 0usize;
-    let mut quote = 0usize;
-    let mut level = 0;
-    let mut code = false;
-    for event in Parser::new_ext(text, Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES) {
-        match event {
-            Event::Start(Tag::Heading { level: l, .. }) => level = l as u8,
-            Event::Start(Tag::BlockQuote(_)) => quote += 1,
-            Event::End(TagEnd::BlockQuote(_)) => quote = quote.saturating_sub(1),
-            Event::Start(Tag::CodeBlock(_)) => code = true,
-            Event::Start(Tag::List(_)) => depth += 1,
-            Event::End(TagEnd::List(_)) => depth = depth.saturating_sub(1),
-            Event::Start(Tag::Item) => {
-                value.push_str(&"  ".repeat(depth.min(10).saturating_sub(1)));
-                value.push_str("• ");
-            }
-            Event::Text(t) | Event::Code(t) => value.push_str(&t),
-            Event::TaskListMarker(done) => value.push_str(if done { "☑ " } else { "☐ " }),
-            Event::SoftBreak => value.push(' '),
-            Event::HardBreak => value.push('\n'),
-            Event::End(TagEnd::TableCell) => value.push_str("    "),
-            Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Item
-                | TagEnd::CodeBlock
-                | TagEnd::Heading(_)
-                | TagEnd::TableRow
-                | TagEnd::TableHead,
-            ) => {
-                if !value.is_empty() {
-                    blocks.push(Block {
-                        level,
-                        code,
-                        quote: quote > 0,
-                        text: std::mem::take(&mut value).into(),
-                    });
-                }
-                level = 0;
-                code = false;
-            }
-            _ => {}
-        }
-    }
-    blocks
-}
+mod markdown;
+use markdown::markdown;
+pub(crate) use markdown::ViewState;
+pub use markdown::Block;
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -126,12 +76,16 @@ fn pdf(path: &Path, index: u32) -> Result<Page, Box<dyn std::error::Error>> {
     })
 }
 
-pub fn load(path: &Path, index: u32) -> io::Result<Preview> {
+pub fn load(root: &Path, path: &Path, index: u32, source: bool) -> io::Result<Preview> {
+    let path = &model::inside(root, path)?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if let Some(preview) = crate::terminal_links::special(path) {
+        return Ok(preview);
+    }
     if ext == "pdf" {
         if std::fs::metadata(path)?.len() > 128 * 1024 * 1024 {
             return Ok(Preview::Unsupported);
@@ -141,10 +95,10 @@ pub fn load(path: &Path, index: u32) -> io::Result<Preview> {
             Err(e) => Preview::Error(e.to_string()),
         });
     }
-    let preview = model::read(path)?;
-    if matches!(ext.as_str(), "md" | "markdown") {
+    let preview = model::read_text(path, true)?;
+    if !source && matches!(ext.as_str(), "md" | "markdown") {
         if let Preview::Text(text) = &preview {
-            let blocks = markdown(text);
+            let blocks = markdown(text, root, path.parent().unwrap_or(root));
             if !blocks.is_empty() && blocks.len() <= 2000 {
                 return Ok(Preview::Markdown(text.clone(), Arc::new(blocks)));
             }
@@ -160,6 +114,7 @@ impl Workbench {
             .panes
             .iter_mut()
             .flat_map(|p| &mut p.tabs)
+            .chain(self.chrome.links.side.iter_mut())
             .find(|t| t.id == id)
         else {
             return;
@@ -168,7 +123,8 @@ impl Workbench {
         let epoch = self.epoch;
         let root = self.project.root.clone();
         tab.preview = Preview::Loading;
-        let task = cx.background_spawn(async move { load(&model::inside(&root, &path)?, index) });
+        let requested_path = path.clone();
+        let task = cx.background_spawn(async move { load(&root, &path, index, false) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -179,7 +135,12 @@ impl Workbench {
                         .panes
                         .iter_mut()
                         .flat_map(|p| &mut p.tabs)
-                        .find(|t| t.id == id && matches!(t.preview, Preview::Loading))
+                        .chain(this.chrome.links.side.iter_mut())
+                        .find(|t| {
+                            t.id == id
+                                && t.path.as_ref() == Some(&requested_path)
+                                && matches!(t.preview, Preview::Loading)
+                        })
                     {
                         tab.preview = result.unwrap_or_else(|e| Preview::Error(e.to_string()));
                         cx.notify();
@@ -193,6 +154,9 @@ impl Workbench {
     pub(super) fn document_view(&self, tab: &Tab, width: f32, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let id = tab.id;
+        if let Preview::Markdown(text, blocks) = &tab.preview {
+            return self.markdown_view(tab, text, blocks, width, cx);
+        }
         let mut top = div()
             .flex()
             .items_center()
@@ -224,52 +188,6 @@ impl Workbench {
             );
         }
         match &tab.preview {
-            Preview::Markdown(text, blocks) => {
-                let raw = self.tools.raw.contains(&id);
-                top = top.child(
-                    button("toggle", if raw { self.t("preview") } else { "</>".into() }).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if !this.tools.raw.remove(&id) {
-                                this.tools.raw.insert(id);
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                );
-                if raw {
-                    scroll = scroll.child(div().font_family(CODE).child(text.clone()));
-                } else {
-                    for b in blocks.iter() {
-                        scroll = scroll.child(
-                            div()
-                                .mb_2()
-                                .line_height(px(if b.level > 0 { 32. } else { 22. }))
-                                .when(b.level > 0, |d| {
-                                    d.text_size(px(match b.level {
-                                        1 => 24.,
-                                        2 => 20.,
-                                        _ => 16.,
-                                    }))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                })
-                                .when(b.code, |d| {
-                                    d.p_3()
-                                        .rounded_md()
-                                        .font_family(CODE)
-                                        .bg(t.app)
-                                        .text_color(t.text)
-                                })
-                                .when(b.quote, |d| {
-                                    d.pl_3()
-                                        .border_l_2()
-                                        .border_color(t.accent)
-                                        .text_color(t.muted)
-                                })
-                                .child(b.text.clone()),
-                        );
-                    }
-                }
-            }
             Preview::Pdf(page) => {
                 let index = page.index;
                 let total = page.total;
@@ -299,10 +217,25 @@ impl Workbench {
 }
 
 #[test]
+fn markdown_default_view_respects_source_preference() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dunce::canonicalize(dir.path())?;
+    let path = root.join("example.md");
+    std::fs::write(&path, "# Heading")?;
+    assert!(matches!(load(&root, &path, 0, false)?, Preview::Markdown(..)));
+    assert!(matches!(load(&root, &path, 0, true)?, Preview::Text(_)));
+    Ok(())
+}
+
+#[test]
 fn markdown_parses_headings_lists_and_fences() {
-    let doc = markdown("# 标题\n\n- one\n- two\n\n~~~rs\nlet x = 2;\n~~~");
+    let doc = markdown(
+        "# 标题\n\n- one\n- two\n\n~~~rs\nlet x = 2;\n~~~",
+        Path::new("."),
+        Path::new("."),
+    );
     assert_eq!(doc[0].level, 1);
-    assert_eq!(doc[1].text.as_ref(), "• one");
+    assert_eq!(doc[1].plain(), "• one");
     assert!(doc[3].code);
 }
 

@@ -83,6 +83,7 @@ pub(super) fn activate(hwnd: HWND, mut doc: Document) -> Result<()> {
                 .offset_utf16(row, u64::from(window.embedded.pending_column - 1))?;
             session.select(at, false);
         }
+        session.set_indent(window.config.indent);
         window.session = session;
         window.view.reset_snapshot(hwnd, &window.session);
         window.loading = false;

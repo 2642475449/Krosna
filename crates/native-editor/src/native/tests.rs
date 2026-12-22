@@ -28,6 +28,8 @@ pub(super) fn test_window(
         ligatures: false,
         recovery: false,
         line: 1,
+        indent: 0,
+        hide_numbers: false,
         font_size: 14.,
         dark: false,
         colors: [0xabcdef; 12],
@@ -264,6 +266,8 @@ fn hidden_hwnd_directwrite_hit_test_and_direct2d_paint() -> Result<()> {
         ligatures: false,
         recovery: false,
         locale: "zh-CN".into(),
+        indent: 0,
+        hide_numbers: false,
         font_size: 14.,
         dark: true,
         line: 1,
@@ -322,6 +326,8 @@ fn benchmark_viewport() -> Result<()> {
         ligatures: false,
         recovery: false,
         locale: "zh-CN".into(),
+        indent: 0,
+        hide_numbers: false,
         font_size: 14.,
         dark: true,
         line: 1,
@@ -497,6 +503,8 @@ fn embedded_editor_is_a_hidden_child_and_obeys_host_commands() -> Result<()> {
         ligatures: false,
         recovery: false,
         locale: "zh-CN".into(),
+        indent: 0,
+        hide_numbers: false,
         font_size: 14.,
         dark: true,
         line: 1,
@@ -505,8 +513,12 @@ fn embedded_editor_is_a_hidden_child_and_obeys_host_commands() -> Result<()> {
     let (tx, rx) = channel();
     let initial = config.clone();
     let source = path.clone();
+    let (check_tx, check_rx) = channel();
     let thread = std::thread::spawn(move || {
         run_embedded(source, initial, owner, move |event| {
+            if let E::Ready { hwnd } = event {
+                let _ = check_tx.send(probe_accessibility_wait(hwnd));
+            }
             let _ = tx.send(event);
         })
     });
@@ -532,6 +544,11 @@ fn embedded_editor_is_a_hidden_child_and_obeys_host_commands() -> Result<()> {
     let E::Ready { hwnd } = next() else {
         panic!("Expected child HWND")
     };
+    assert_eq!(
+        check_rx.try_recv()?,
+        (true, true),
+        "COM wait must dispatch accessibility messages"
+    );
     let child = HWND(hwnd as *mut _);
     assert!(matches!(
         next(),
@@ -693,6 +710,8 @@ fn java_completion_folding_multiple_selection_and_undo_share_one_document() -> R
     fs::write(&path, original)?;
     let mut s = Session::new(Document::open(&path)?, 1)?;
     let config = NativeConfig {
+        indent: 0,
+        hide_numbers: false,
         font_size: 14.,
         dark: false,
         locale: "zh-CN".into(),
@@ -778,4 +797,27 @@ fn symbol_request_preserves_dirty_buffer_and_utf16_column() -> Result<()> {
     assert_eq!(editor.session.head, 5);
     assert!(editor.session.doc.dirty());
     Ok(())
+}
+
+// 模拟取词钩子在子窗口线程等待 COM 返回时，宿主反向查询该窗口。
+// 超时只用于限制回归测试的最长等待时间。
+fn probe_accessibility_wait(hwnd: isize) -> (bool, bool) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::System::Com::CoWaitForMultipleHandles;
+    let caller = std::thread::spawn(move || unsafe {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        SendMessageTimeoutW(
+            HWND(hwnd as _),
+            WM_GETOBJECT,
+            WPARAM(0),
+            LPARAM(-4),
+            SMTO_BLOCK,
+            1500,
+            None,
+        )
+        .0 != 0
+    });
+    let pumped =
+        unsafe { CoWaitForMultipleHandles(0, 2500, &[HANDLE(caller.as_raw_handle())]) }.is_ok();
+    (pumped, caller.join().unwrap_or(false))
 }

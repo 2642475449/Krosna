@@ -546,7 +546,8 @@ fn record_generic_usage_event(
     sessions: &mut BTreeMap<String, UsageSessionSpan>,
     event: ParsedAgentUsageEvent,
 ) {
-    let date_key = local_date_string(&event.timestamp);
+    let local = event.timestamp.with_timezone(&Local);
+    let date_key = local.date_naive().to_string();
     let activity =
         aggregate
             .daily_activity
@@ -558,7 +559,7 @@ fn record_generic_usage_event(
             });
     activity.message_count += 1;
     aggregate.total_messages += 1;
-    let hour_key = local_hour_string(&event.timestamp);
+    let hour_key = local.hour().to_string();
     *aggregate.hour_counts.entry(hour_key).or_insert(0) += 1;
 
     // Codex and OpenCode expose provider-normalized totals; keep them in the
@@ -2119,11 +2120,7 @@ fn build_opencode_usage_stats() -> Result<AggregatedTranscriptStats, String> {
 }
 
 fn antigravity_gemini_home() -> Option<PathBuf> {
-    for variable in [
-        "KROSNA_ANTIGRAVITY_HOME",
-        "ANTIGRAVITY_HOME",
-        "GEMINI_HOME",
-    ] {
+    for variable in ["KROSNA_ANTIGRAVITY_HOME", "ANTIGRAVITY_HOME", "GEMINI_HOME"] {
         if let Some(value) = env::var_os(variable).filter(|value| !value.is_empty()) {
             return Some(PathBuf::from(value));
         }
@@ -2131,8 +2128,12 @@ fn antigravity_gemini_home() -> Option<PathBuf> {
     dirs_next::home_dir().map(|home_dir| home_dir.join(".gemini"))
 }
 
+mod provider_cache {
+    include!("provider_cache.rs");
+}
+
 fn collect_antigravity_transcript_files(home: &Path) -> Vec<PathBuf> {
-    let mut paths = BTreeMap::<String, PathBuf>::new();
+    let mut paths = BTreeSet::new();
     let Ok(variants) = fs::read_dir(home) else {
         return Vec::new();
     };
@@ -2156,14 +2157,17 @@ fn collect_antigravity_transcript_files(home: &Path) -> Vec<PathBuf> {
                 logs.join("transcript.jsonl")
             };
             if let Ok(transcript) = transcript.canonicalize() {
-                paths.insert(local_path_key(&transcript), transcript);
+                paths.insert(transcript);
             }
         }
     }
-    paths.into_values().collect()
+    paths.into_iter().collect()
 }
 
 fn estimate_antigravity_tokens(value: &str) -> u64 {
+    if value.is_ascii() {
+        return (value.len() as u64).div_ceil(4);
+    }
     let mut cjk_characters = 0_u64;
     let mut other_characters = 0_u64;
     for character in value.chars() {
@@ -2234,10 +2238,14 @@ fn normalize_antigravity_model(model: &str) -> Option<String> {
 }
 
 fn extract_antigravity_model_selection(content: &str) -> Option<String> {
-    let pattern = Regex::new(
+    static PATTERN: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    let pattern = PATTERN
+        .get_or_init(|| {
+            Regex::new(
         r"(?i)changed setting `Model Selection` from .*? to ([^`\n]+?)(?:\s*\([^)]*\))?\.(?:\s+|$)",
-    )
-    .ok()?;
+    ).ok()
+        })
+        .as_ref()?;
     normalize_antigravity_model(pattern.captures(content)?.get(1)?.as_str())
 }
 
@@ -2310,8 +2318,7 @@ fn build_antigravity_usage_stats_from_files(
                     .and_then(parse_timestamp_utc);
                 if let Some(timestamp) = timestamp {
                     let input_tokens = context_tokens.saturating_sub(previous_context_tokens);
-                    let output_tokens = estimate_antigravity_value_tokens(record.get("content"))
-                        + estimate_antigravity_value_tokens(record.get("tool_calls"));
+                    let output_tokens = event_context_tokens;
                     let reasoning_output_tokens =
                         estimate_antigravity_value_tokens(record.get("thinking"));
                     let total_tokens = input_tokens + output_tokens + reasoning_output_tokens;
@@ -2349,13 +2356,54 @@ fn build_antigravity_usage_stats() -> Result<(AggregatedTranscriptStats, bool, b
     let Some(home) = antigravity_gemini_home() else {
         return Ok((AggregatedTranscriptStats::default(), false, false));
     };
-    build_antigravity_usage_stats_at(&home)
+    let databases = provider_cache::antigravity_database_key(&home);
+    let cold = !provider_cache::cache_path("antigravity").is_some_and(|p| p.is_file());
+    // 首次生成时，数据库解码与旧日志枚举互不依赖。
+    let (transcripts, key, scan) = std::thread::scope(|scope| {
+        let scan = cold.then(|| scope.spawn(|| crate::database::antigravity::scan(&home)));
+        let transcripts = collect_antigravity_transcript_files(&home);
+        let mut inputs = transcripts.clone();
+        let settings: BTreeSet<_> = transcripts
+            .iter()
+            .filter_map(|p| p.ancestors().nth(5))
+            .map(|root| root.join("settings.json"))
+            .collect();
+        inputs.extend(settings);
+        let key = databases
+            .zip(provider_cache::key(&inputs, &[]))
+            .map(|(a, b)| format!("{a}{b}"));
+        (transcripts, key, scan.and_then(|job| job.join().ok()))
+    });
+    let (stats, estimated, incomplete, _) = provider_cache::load(
+        "antigravity",
+        key,
+        || {
+            aggregate_antigravity(
+                scan.unwrap_or_else(|| crate::database::antigravity::scan(&home)),
+                transcripts,
+            )
+        },
+        |(_, _, _, failed)| !failed,
+    )?;
+    Ok((stats, estimated, incomplete))
 }
 
+#[cfg(test)]
 fn build_antigravity_usage_stats_at(
     home: &Path,
 ) -> Result<(AggregatedTranscriptStats, bool, bool), String> {
-    let scan = crate::database::antigravity::scan(home);
+    let transcripts = collect_antigravity_transcript_files(home);
+    let (stats, estimated, incomplete, _) =
+        aggregate_antigravity(crate::database::antigravity::scan(home), transcripts)?;
+    Ok((stats, estimated, incomplete))
+}
+
+fn aggregate_antigravity(
+    scan: crate::database::antigravity::Scan,
+    transcripts: Vec<PathBuf>,
+) -> Result<(AggregatedTranscriptStats, bool, bool, bool), String> {
+    let mut failed = scan.read_failed;
+    let mut models = BTreeMap::new();
     let mut aggregate = AggregatedTranscriptStats::default();
     let mut sessions = BTreeMap::new();
     let mut covered = BTreeSet::new();
@@ -2363,7 +2411,8 @@ fn build_antigravity_usage_stats_at(
         if conversation.events.is_empty() {
             continue;
         }
-        covered.insert(local_path_key(&path));
+        let session_id = canonical_path_key(&path);
+        covered.insert(session_id.clone());
         for event in conversation.events {
             let Some(timestamp) = DateTime::from_timestamp(event.timestamp, 0) else {
                 continue;
@@ -2373,9 +2422,14 @@ fn build_antigravity_usage_stats_at(
                 &mut aggregate,
                 &mut sessions,
                 ParsedAgentUsageEvent {
-                    session_id: local_path_key(&path),
+                    session_id: session_id.clone(),
                     timestamp,
-                    model: normalize_antigravity_model(&event.model).unwrap_or(event.model),
+                    model: models
+                        .entry(event.model.clone())
+                        .or_insert_with(|| {
+                            normalize_antigravity_model(&event.model).unwrap_or(event.model)
+                        })
+                        .clone(),
                     total_tokens,
                     token_breakdown: AgentUsageTokenBreakdown {
                         input_tokens: event.input,
@@ -2391,16 +2445,15 @@ fn build_antigravity_usage_stats_at(
     finalize_generic_sessions(&mut aggregate, sessions);
     let mut estimated = false;
     let mut incomplete = scan.incomplete;
-    for transcript in collect_antigravity_transcript_files(home) {
+    for transcript in transcripts {
         let variant = transcript.ancestors().nth(5);
         let database = variant.map(|root| {
             root.join("conversations")
                 .join(format!("{}.db", antigravity_session_id(&transcript)))
         });
-        if database
-            .and_then(|path| path.canonicalize().ok())
-            .is_some_and(|path| covered.contains(&local_path_key(&path)))
-        {
+        if database.is_some_and(|path| {
+            covered.contains(&canonical_path_key(&path)) || covered.contains(&local_path_key(&path))
+        }) {
             continue;
         }
         match build_antigravity_usage_stats_from_files(vec![transcript]) {
@@ -2408,11 +2461,14 @@ fn build_antigravity_usage_stats_at(
                 estimated |= stats.estimated_tokens > 0;
                 merge_aggregated_stats(&mut aggregate, stats);
             }
-            Err(_) => incomplete = true,
+            Err(_) => {
+                incomplete = true;
+                failed = true;
+            }
         }
     }
     aggregate.token_data_incomplete |= incomplete;
-    Ok((aggregate, estimated, incomplete))
+    Ok((aggregate, estimated, incomplete, failed))
 }
 
 #[derive(Debug, Clone)]
@@ -2467,6 +2523,10 @@ fn qoder_database_path(env_prefix: &str, app_directory: &str) -> Option<PathBuf>
 
 fn local_path_key(path: &Path) -> String {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical_path_key(&path)
+}
+
+fn canonical_path_key(path: &Path) -> String {
     let key = path.to_string_lossy().replace('\\', "/");
     if cfg!(windows) {
         key.to_ascii_lowercase()
@@ -2593,9 +2653,14 @@ fn build_qoder_usage_stats_from_paths(
 }
 
 fn build_qoder_usage_stats() -> Result<AggregatedTranscriptStats, String> {
-    local_provider_stats::build_qoder_stats(
-        collect_qoder_database_paths(),
-        local_provider_stats::qoder_cli_files()?,
+    let databases = collect_qoder_database_paths();
+    let files = local_provider_stats::qoder_cli_files()?;
+    let key = provider_cache::key(&files, &databases);
+    provider_cache::load(
+        "qoder",
+        key,
+        || local_provider_stats::build_qoder_stats(databases, files),
+        |_| true,
     )
 }
 
@@ -2651,8 +2716,7 @@ fn build_pi_usage_stats() -> Result<AggregatedTranscriptStats, String> {
 }
 
 fn build_grok_usage_stats() -> Result<AggregatedTranscriptStats, String> {
-    let root = crate::agent_paths::user_path(crate::agent_paths::AgentPath::Grok)?
-        .join("sessions");
+    let root = crate::agent_paths::user_path(crate::agent_paths::AgentPath::Grok)?.join("sessions");
     let files = local_provider_stats::collect_grok_usage_files(&root)?;
     local_provider_stats::build_grok_stats(files)
 }
@@ -2765,9 +2829,21 @@ fn compute_peak_hour(hour_counts: &BTreeMap<String, u64>) -> Option<u8> {
 }
 
 fn build_claude_usage_stats() -> Result<AggregatedTranscriptStats, String> {
-    let cache = load_claude_stats_cache()?;
     let files = collect_claude_session_files()?;
-    Ok(claude_transcript_stats::reconcile_cache(cache, &files))
+    let mut inputs = files.clone();
+    inputs.push(get_claude_stats_cache_path()?);
+    let (stats, _) = provider_cache::load(
+        "claude",
+        provider_cache::key(&inputs, &[]),
+        || {
+            Ok(claude_transcript_stats::reconcile_cache(
+                load_claude_stats_cache()?,
+                &files,
+            ))
+        },
+        |(_, failed)| !failed,
+    )?;
+    Ok(stats)
 }
 
 fn build_usage_overview_from_aggregate(
@@ -2880,12 +2956,38 @@ fn build_claude_usage_overview() -> Result<AgentUsageOverview, String> {
 }
 
 pub(crate) fn build_agent_usage_overview(
-    codex_usage: Result<AggregatedTranscriptStats, String>,
+    load_codex: impl FnOnce() -> Result<AggregatedTranscriptStats, String>,
 ) -> AgentUsageOverview {
+    // 各来源独立读取，按固定顺序合并，避免慢来源阻塞其他解析。
+    let (claude_usage, codex_usage, antigravity_usage, qoder_usage, others) =
+        std::thread::scope(|scope| {
+            let claude = scope.spawn(build_claude_usage_stats);
+            let antigravity = scope.spawn(build_antigravity_usage_stats);
+            let qoder = scope.spawn(build_qoder_usage_stats);
+            let others = scope.spawn(|| {
+                (
+                    build_opencode_usage_stats(),
+                    build_pi_usage_stats(),
+                    build_grok_usage_stats(),
+                )
+            });
+            let codex = load_codex();
+            (
+                claude.join().unwrap_or_else(|_| Err("Claude".into())),
+                codex,
+                antigravity
+                    .join()
+                    .unwrap_or_else(|_| Err("Antigravity".into())),
+                qoder.join().unwrap_or_else(|_| Err("Qoder".into())),
+                others.join().unwrap_or_else(|_| {
+                    (Err("OpenCode".into()), Err("Pi".into()), Err("Grok".into()))
+                }),
+            )
+        });
     let mut aggregate = AggregatedTranscriptStats::default();
     let mut providers = Vec::new();
 
-    match build_claude_usage_stats() {
+    match claude_usage {
         Ok(stats) => {
             providers.push(build_provider_summary(
                 "claude",
@@ -2927,7 +3029,7 @@ pub(crate) fn build_agent_usage_overview(
         )),
     }
 
-    match build_opencode_usage_stats() {
+    match others.0 {
         Ok(stats) => {
             providers.push(build_provider_summary(
                 "opencode",
@@ -2948,7 +3050,7 @@ pub(crate) fn build_agent_usage_overview(
         )),
     }
 
-    match build_antigravity_usage_stats() {
+    match antigravity_usage {
         Ok((stats, estimated, incomplete)) => {
             providers.push(build_provider_summary(
                 "antigravity",
@@ -2973,7 +3075,7 @@ pub(crate) fn build_agent_usage_overview(
             Some(error),
         )),
     }
-    match build_qoder_usage_stats() {
+    match qoder_usage {
         Ok(stats) => {
             providers.push(build_provider_summary(
                 "qoder",
@@ -2994,7 +3096,7 @@ pub(crate) fn build_agent_usage_overview(
         )),
     }
 
-    match build_pi_usage_stats() {
+    match others.1 {
         Ok(stats) => {
             providers.push(build_provider_summary(
                 "pi",
@@ -3015,7 +3117,7 @@ pub(crate) fn build_agent_usage_overview(
         )),
     }
 
-    match build_grok_usage_stats() {
+    match others.2 {
         Ok(stats) => {
             providers.push(build_provider_summary(
                 "grok",

@@ -20,6 +20,40 @@ fn apply(root: &Path, op: Action) {
     execute(root, &op, &current.stamp).expect("git operation");
 }
 #[test]
+fn combined_commit_rejects_new_and_rewritten_files_before_staging() {
+    let (_tmp, root) = repo();
+    let path = root.join("reviewed");
+    fs::write(&path, "one").expect("fixture");
+    let reviewed = inspect_sidebar(&root).expect("review");
+    let action = Action::StageAllAndCommit("combined".into(), reviewed.worktree);
+    fs::write(&path, "two").expect("same size edit");
+    assert_eq!(execute(&root, &action, &reviewed.stamp), Err("stale".into()));
+    fs::write(&path, "one").expect("restore");
+    fs::write(root.join("extra"), "late").expect("new file");
+    assert_eq!(execute(&root, &action, &reviewed.stamp), Err("stale".into()));
+    let current = inspect(&root).expect("snapshot");
+    assert!(current.history.is_empty());
+    assert!(current.changes.iter().all(|c| !c.staged));
+    apply(&root, Action::StageAllAndCommit("ok".into(), current.worktree));
+    fs::remove_file(&path).expect("delete");
+    let current = inspect(&root).expect("deletion");
+    apply(&root, Action::StageAllAndCommit("delete".into(), current.worktree));
+    assert!(inspect(&root).expect("clean").changes.is_empty());
+}
+
+#[test]
+fn index_only_commit_ignores_late_worktree_edits() {
+    let (_tmp, root) = repo();
+    let path = root.join("file");
+    fs::write(&path, "reviewed").expect("fixture");
+    apply(&root, Action::StageAll);
+    let current = inspect(&root).expect("snapshot");
+    fs::write(&path, "late").expect("rewrite");
+    execute(&root, &Action::Commit("ok".into()), &current.stamp).expect("commit");
+    assert_eq!(run(&root, &["show", "HEAD:file"]).expect("blob"), "reviewed");
+}
+
+#[test]
 fn staged_only_commit_diff_branch_and_history() {
     let (_tmp, root) = repo();
     let path = "中文 [one] & file.txt";
@@ -37,15 +71,23 @@ fn staged_only_commit_diff_branch_and_history() {
     apply(&root, Action::Toggle(change.clone()));
     let current = inspect(&root).expect("index");
     assert!(current.changes.contains(&staged));
-    assert!(execute(&root, &Action::Diff(staged.clone()), "")
-        .expect("diff")
-        .contains("+first"));
+    let diff = snapshot(&root, &staged).expect("diff");
+    assert!(diff.original_content.is_empty());
+    assert_eq!(diff.modified_content, "first\n");
     apply(&root, Action::Toggle(staged));
     assert!(inspect(&root).expect("reset").changes.contains(&change));
     apply(&root, Action::Toggle(change));
     apply(&root, Action::Commit("feat(test): first".into()));
     let current = inspect(&root).expect("head");
     assert_eq!(current.history.len(), 1);
+    assert!(execute(&root, &Action::FileHistory(root.join(path)), "")
+        .expect("file history")
+        .contains("feat(test): first"));
+    assert!(
+        execute(&root, &Action::FileHistory(root.join("other.txt")), "")
+            .expect("untracked")
+            .is_empty()
+    );
     assert_eq!(current.changes[0].path, "other.txt");
     assert!(
         execute(&root, &Action::Show(current.history[0].0.clone()), "")
@@ -177,4 +219,86 @@ fn sidebar_distinguishes_untracked_index_and_worktree() {
     let s = inspect_sidebar(&root).expect("history");
     assert_eq!(s.graph.len(), 1);
     assert_eq!(s.graph[0].author, "Workspace Test");
+}
+
+#[test]
+fn graph_layout_preserves_fork_join_colors_and_worktrees() {
+    let (_tmp, root) = repo();
+    fs::write(root.join("a.txt"), "base\n").expect("write");
+    run(&root, &["add", "a.txt"]).expect("add");
+    run(&root, &["commit", "-m", "base"]).expect("base");
+
+    run(&root, &["checkout", "-q", "-b", "feature"]).expect("branch");
+    fs::write(root.join("b.txt"), "feat\n").expect("write");
+    run(&root, &["add", "b.txt"]).expect("add");
+    run(&root, &["commit", "-m", "feat"]).expect("feat");
+
+    run(&root, &["checkout", "-q", "main"]).expect("main");
+    fs::write(root.join("c.txt"), "main\n").expect("write");
+    run(&root, &["add", "c.txt"]).expect("add");
+    run(&root, &["commit", "-m", "main"]).expect("main");
+
+    run(&root, &["merge", "-q", "--no-ff", "feature", "-m", "merge feature"]).expect("merge");
+    run(&root, &["branch", "worktree-temp-1"]).expect("wt1");
+    run(&root, &["branch", "worktree-temp-2"]).expect("wt2");
+    run(&root, &["tag", "v1.0.0"]).expect("tag");
+
+    let s = inspect_sidebar(&root).expect("snapshot");
+    assert!(s.graph.len() >= 4);
+    let head = &s.graph[0];
+    assert!(head.head);
+    assert!(head.merge);
+    assert!(!head.continuing_lanes.is_empty());
+    assert!(head
+        .links
+        .iter()
+        .any(|link| link.kind == details::LinkKind::Fork));
+    assert!(head
+        .refs
+        .iter()
+        .any(|r| r.name == "main" && r.kind == details::RefKind::Branch));
+    assert!(head
+        .refs
+        .iter()
+        .any(|r| r.name == "v1.0.0" && r.kind == details::RefKind::Tag));
+    assert_eq!(head.worktrees.len(), 2);
+
+    let base = s.graph.last().expect("base node");
+    assert!(base
+        .links
+        .iter()
+        .any(|link| link.kind == details::LinkKind::Join));
+}
+
+#[test]
+fn graph_badge_colors_meet_wcag_aa_in_all_themes() {
+    use crate::style::Theme;
+    let palette = [
+        0xffb000, 0xdc267f, 0x994f00, 0x40b0a6, 0xb66dff, details::HEAD_COLOR,
+        details::REMOTE_COLOR, details::TAG_COLOR,
+    ];
+    let lum = |c: gpui::Rgba| {
+        let ch = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+    };
+    let ratio = |a: gpui::Rgba, b: gpui::Rgba| {
+        let (la, lb) = (lum(a), lum(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    };
+    for theme_idx in 0..4 {
+        let t = Theme::load(theme_idx);
+        for color in palette {
+            let (bg, fg) = details::badge_colors(color, t.text, t.panel);
+            assert!(
+                ratio(fg, bg) >= 4.5,
+                "theme {theme_idx} color {color:#06x} contrast below 4.5"
+            );
+        }
+    }
 }

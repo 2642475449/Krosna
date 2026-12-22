@@ -11,7 +11,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::Emitter;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_DIAGNOSTIC_OUTPUT_LENGTH: usize = 100_000;
@@ -89,38 +88,6 @@ fn auth_cache_key() -> u64 {
     // 凭据变化立即使缓存失效，避免切换账号后展示旧额度。
     path.and_then(|path| fs::read(path).ok()).hash(&mut hasher);
     hasher.finish()
-}
-
-#[tauri::command]
-pub async fn get_codex_rate_limits(
-    app: tauri::AppHandle,
-    force_refresh: Option<bool>,
-) -> Result<UsageResponse<CodexRateLimits>, String> {
-    let requested_at = now_ms();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        static CACHE: OnceLock<SharedUsageCache<CodexRateLimits>> = OnceLock::new();
-        let key = auth_cache_key();
-        query_cached(
-            CACHE.get_or_init(Default::default),
-            key,
-            0,
-            requested_at,
-            force_refresh.unwrap_or(false),
-            || {
-                let result = fetch_codex_rate_limits()?;
-                if auth_cache_key() != key {
-                    return Err("Codex account changed during usage query".into());
-                }
-                Ok(result)
-            },
-        )
-    })
-    .await
-    .map_err(|error| format!("Codex rate-limit task failed: {error}"))?;
-    if let Ok(value) = &result {
-        let _ = app.emit("codex-rate-limits-updated", value);
-    }
-    result
 }
 
 fn fetch_codex_rate_limits() -> Result<CodexRateLimits, String> {
@@ -737,6 +704,25 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+pub(crate) fn query_usage(requested_at: i64, force_refresh: Option<bool>) -> Result<UsageResponse<CodexRateLimits>, String> {
+    static CACHE: OnceLock<SharedUsageCache<CodexRateLimits>> = OnceLock::new();
+    let key = auth_cache_key();
+    query_cached(
+        CACHE.get_or_init(Default::default),
+        key,
+        0,
+        requested_at,
+        force_refresh.unwrap_or(false),
+        || {
+            let result = fetch_codex_rate_limits()?;
+            if auth_cache_key() != key {
+                return Err("Codex account changed during usage query".into());
+            }
+            Ok(result)
+        },
+    )
 }
 
 #[cfg(test)]

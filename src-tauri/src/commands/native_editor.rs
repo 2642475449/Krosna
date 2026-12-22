@@ -1192,6 +1192,8 @@ pub(crate) mod platform {
                         locale: "en".into(),
                         recovery: false,
                         ligatures: false,
+                        indent: 0,
+                        hide_numbers: false,
                         font_size: 13.,
                         line: 1,
                         colors: [0; 12],

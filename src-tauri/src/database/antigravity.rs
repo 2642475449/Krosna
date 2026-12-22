@@ -29,6 +29,7 @@ pub(crate) struct Conversation {
 
 #[derive(Default)]
 pub(crate) struct Scan {
+    pub read_failed: bool,
     pub conversations: BTreeMap<PathBuf, Conversation>,
     pub incomplete: bool,
 }
@@ -145,45 +146,80 @@ fn decode(data: &[u8], step: Option<&[u8]>) -> Option<Generation> {
     })
 }
 
-fn read(path: &Path) -> Result<Conversation, rusqlite::Error> {
-    let connection = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+fn read(path: &Path, before: Fingerprint) -> Result<Conversation, rusqlite::Error> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    // 仅对空 WAL 的历史库尝试直接读主文件。扫描期间有变动则丢弃结果，按普通事务重读。
+    if matches!(before.2, Some((0, _)))
+        && before
+            .1
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(300))
+        && matches!(path.with_extension("db-journal").try_exists(), Ok(false))
+    {
+        if let Ok(mut uri) = reqwest::Url::from_file_path(path) {
+            uri.set_query(Some("immutable=1"));
+            if let Ok(result) =
+                Connection::open_with_flags(uri.as_str(), flags | OpenFlags::SQLITE_OPEN_URI)
+                    .and_then(read_connection)
+            {
+                if fingerprint(path) == Some(before) {
+                    return Ok(result);
+                }
+            }
+        }
+    }
+    let connection = Connection::open_with_flags(path, flags)?;
+    read_connection(connection)
+}
+
+fn read_connection(connection: Connection) -> Result<Conversation, rusqlite::Error> {
     connection.busy_timeout(Duration::from_millis(250))?;
-    let has_step: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name='metadata')",
-        [],
-        |row| row.get(0),
+    // 生成记录通常自带时间戳，只有缺失时才去读取体积较大的步骤表。
+    let mut step = None;
+    let mut checked_steps = false;
+    let mut statement = connection.prepare(
+        "SELECT CASE WHEN length(data)<=?1 THEN data END, idx FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx"
     )?;
-    let step = if has_step {
-        "(SELECT CASE WHEN length(metadata)<=1048576 THEN metadata END FROM steps WHERE idx=g.idx)"
-    } else {
-        "NULL"
-    };
-    let sql = format!("SELECT CASE WHEN length(data)<=?1 THEN data END, {step} FROM gen_metadata g WHERE data IS NOT NULL ORDER BY idx");
-    let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([MAX_BLOB_BYTES])?;
     let mut result = Conversation::default();
     while let Some(row) = rows.next()? {
-        let data: Option<Vec<u8>> = row.get(0)?;
-        let step: Option<Vec<u8>> = row.get(1)?;
+        let value = row.get_ref(0)?;
+        let data = value
+            .as_blob_or_null()
+            .map_err(|_| rusqlite::Error::InvalidColumnType(0, "data".into(), value.data_type()))?;
         // 无模型的纯系统提示记账记录可以正常跳过，不表示数据损坏。
-        if data
-            .as_deref()
-            .and_then(|data| bytes(data, 1))
-            .is_some_and(|event| {
-                name(event, 19).is_none()
-                    && name(event, 21).is_none()
-                    && bytes(event, 4).is_some_and(|usage| {
-                        number(usage, 1) > 0
-                            && [2, 3, 5].into_iter().all(|key| number(usage, key) == 0)
-                    })
-            })
-        {
+        if data.and_then(|data| bytes(data, 1)).is_some_and(|event| {
+            name(event, 19).is_none()
+                && name(event, 21).is_none()
+                && bytes(event, 4).is_some_and(|usage| {
+                    number(usage, 1) > 0 && [2, 3, 5].into_iter().all(|key| number(usage, key) == 0)
+                })
+        }) {
             continue;
         }
-        match data.as_deref().and_then(|b| decode(b, step.as_deref())) {
+        let mut event = data.and_then(|b| decode(b, None));
+        if event.is_none() {
+            if !checked_steps {
+                checked_steps = true;
+                if connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name='metadata')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    step = Some(connection.prepare(
+                        "SELECT metadata FROM steps WHERE idx=?1 AND length(metadata)<=1048576",
+                    )?);
+                }
+            }
+            if let (Some(data), Some(step)) = (data, step.as_mut()) {
+                use rusqlite::OptionalExtension;
+                let metadata: Option<Vec<u8>> = step
+                    .query_row([row.get::<_, i64>(1)?], |r| r.get(0))
+                    .optional()?;
+                event = decode(data, metadata.as_deref());
+            }
+        }
+        match event {
             Some(event) => result.events.push(event),
             None => result.incomplete = true,
         }
@@ -211,10 +247,12 @@ impl Cache {
     fn scan(&mut self, home: &Path) -> Scan {
         let mut result = Scan::default();
         let mut seen = BTreeSet::new();
+        let mut pending = Vec::new();
         let entries = match fs::read_dir(home) {
             Ok(entries) => entries,
             Err(error) => {
                 result.incomplete = error.kind() != std::io::ErrorKind::NotFound;
+                result.read_failed = result.incomplete;
                 return result;
             }
         };
@@ -247,31 +285,69 @@ impl Cache {
                 if path.extension().is_none_or(|ext| ext != "db") {
                     continue;
                 }
-                let Ok(path) = path.canonicalize() else {
+                pending.push(path);
+            }
+        }
+        // 路径解析和指纹检查也需要磁盘访问，放到与只读连接相同的工作线程。
+        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(8));
+        let entries = &self.entries;
+        let workers = workers.min(pending.len());
+        let queue = Mutex::new(pending.into_iter());
+        let batches = std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for _ in 0..workers {
+                jobs.push(scope.spawn(|| {
+                    let mut batch = Vec::new();
+                    loop {
+                        let Some(path) = queue.lock().ok().and_then(|mut q| q.next()) else {
+                            break;
+                        };
+                        let Some((path, before)) = path
+                            .canonicalize()
+                            .ok()
+                            .and_then(|p| fingerprint(&p).map(|f| (p, f)))
+                        else {
+                            batch.push(None);
+                            continue;
+                        };
+                        let cached = entries.get(&path).filter(|(key, _)| *key == before);
+                        let (conversation, changed) = if let Some((_, value)) = cached {
+                            (Ok(value.clone()), false)
+                        } else {
+                            let value = read(&path, before);
+                            (value, fingerprint(&path) != Some(before))
+                        };
+                        batch.push(Some((
+                            path,
+                            before,
+                            conversation,
+                            changed,
+                            cached.is_some(),
+                        )));
+                    }
+                    batch
+                }));
+            }
+            jobs.into_iter().map(|job| job.join()).collect::<Vec<_>>()
+        });
+        for batch in batches {
+            let Ok(batch) = batch else {
+                result.incomplete = true;
+                continue;
+            };
+            for record in batch {
+                let Some((path, before, conversation, changed, cached)) = record else {
                     result.incomplete = true;
                     continue;
                 };
                 if !seen.insert(path.clone()) {
                     continue;
                 }
-                let Some(before) = fingerprint(&path) else {
-                    result.incomplete = true;
-                    continue;
-                };
-                let conversation = if let Some((_, value)) =
-                    self.entries.get(&path).filter(|(key, _)| *key == before)
-                {
-                    Ok(value.clone())
-                } else {
-                    // 已有 idx 也可能补写 token；变更时重读该会话，避免 append-only 缓存漏计。
-                    read(&path)
-                };
                 match conversation {
                     Ok(value) => {
-                        if fingerprint(&path).as_ref() == Some(&before) {
+                        if !changed && !cached {
                             self.entries.insert(path.clone(), (before, value.clone()));
                         }
-                        result.incomplete |= value.incomplete;
                         result.conversations.insert(path, value);
                     }
                     Err(_) => {
@@ -282,6 +358,8 @@ impl Cache {
             }
         }
         self.entries.retain(|path, _| seen.contains(path));
+        result.read_failed = result.incomplete;
+        result.incomplete |= result.conversations.values().any(|c| c.incomplete);
         result
     }
 }
@@ -291,6 +369,7 @@ pub(crate) fn scan(home: &Path) -> Scan {
     match CACHE.get_or_init(|| Mutex::new(Cache::default())).lock() {
         Ok(mut cache) => cache.scan(home),
         Err(_) => Scan {
+            read_failed: true,
             incomplete: true,
             ..Scan::default()
         },
@@ -373,6 +452,25 @@ pub(crate) mod tests {
         }
         let data = b(1, &b(4, &[n(1, u64::MAX), n(2, 1)].concat()));
         assert!(decode(&data, None).is_none());
+    }
+
+    #[test]
+    fn historical_database_rechecks_wal_before_using_snapshot(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("history #1.db");
+        let db = create_database(&path);
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))?;
+        let before = fingerprint(&path).ok_or("missing database")?;
+        assert!(matches!(before.2, Some((0, _))));
+        assert_eq!(read(&path, before)?.events.len(), 1);
+        db.execute("INSERT INTO gen_metadata VALUES(2, ?1)", [fixture()])?;
+        assert_eq!(read(&path, before)?.events.len(), 2);
+        Ok(())
     }
 
     #[test]

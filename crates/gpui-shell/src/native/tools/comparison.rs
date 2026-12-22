@@ -281,7 +281,13 @@ impl Workbench {
                     }),
                 ));
             }
-            if state.patch.len() >= 256 * 1024 || state.patch.lines().count() > 1500 {
+            if state.patch.len() >= 256 * 1024
+                || state
+                    .patch
+                    .lines()
+                    .enumerate()
+                    .any(|(i, line)| i >= 1500 || line.chars().nth(1500).is_some())
+            {
                 right = right.child(self.t("truncated"))
             }
             if state.split {

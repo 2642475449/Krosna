@@ -23,6 +23,9 @@ hybrid = ["dep:krosna_lib", "dep:tauri", "dep:windows-sys"]
 [workspace]
 
 [dependencies]
+log = "0.4"
+windows-registry = "0.6"
+encoding_rs = "0.8"
 krosna_lib = { path = "../../src-tauri", package = "krosna", optional = true }
 tauri = { version = "=2.11.0", features = ["custom-protocol"], optional = true }
 gpui = { version = "=0.3.0", default-features = false }
@@ -31,30 +34,39 @@ raw-window-handle = "0.6"
 krosna-native-editor = { path = "../native-editor" }
 async-channel = "2"
 portable-pty = "0.8"
-vt100 = "0.16"
+vt100 = { path = "vendor/vt100" }
 git2 = {version="0.19", default-features=false}
 ignore = "0.4"
 regex = "1"
+zip = { version="4.6", default-features=false, features=["deflate-flate2"] }
+quick-xml = "0.39"
+html5ever = "0.38"
 pulldown-cmark = {version="0.13",default-features=false}
-windows = {version="0.58", features=["Data_Pdf","Storage_Streams","Foundation","Win32_System_WinRT"]}
+windows = {version="0.58", features=["Win32_System_Com","Win32_Media_Audio","Win32_Networking_WinHttp","Win32_Security_Credentials","Data_Pdf","Storage_Streams","Foundation","Win32_System_WinRT","Win32_System_LibraryLoader","Win32_Graphics_Direct3D11","Win32_Graphics_Direct3D","Win32_Graphics_Dxgi_Common","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"]}
 serde_json = "1"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
-chrono = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+chrono = { version = "0.4", features = ["serde"] }
 parking_lot = "0.12"
 url = "2"
+rand = "0.9"
+serde_yaml = "0.9"
 sha2 = "0.10"
 dirs-next = "2"
 dunce = "1"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
 resvg = { version = "0.49", default-features = false }
 windows-sys = {optional=true,version="0.61",features=["Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_Graphics_Gdi"]}
 
-[dev-dependencies]
+notify = "7"
+trash = "5"
 tempfile = "3"
 
 [build-dependencies]
+windows = { version = "0.58", features = ["Win32_Graphics_Direct3D_Fxc"] }
 tauri-winres = "0.3.6"
 
 [profile.dev]

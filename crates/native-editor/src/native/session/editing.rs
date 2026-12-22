@@ -25,6 +25,7 @@ struct Pair {
 }
 pub(super) struct Editing {
     language: Language,
+    detected: &'static str,
     step: &'static str,
     revision: u64,
     pairs: Vec<Pair>,
@@ -97,6 +98,7 @@ impl Editing {
         };
         Ok(Self {
             language,
+            detected: step,
             step,
             revision: doc.revision(),
             pairs: Vec::new(),
@@ -150,6 +152,14 @@ impl Editing {
 }
 
 impl Session {
+    pub fn set_indent(&mut self, width: u8) {
+        self.editing.step = match width {
+            2 => "  ",
+            4 => "    ",
+            _ => self.editing.detected,
+        };
+    }
+
     pub fn insert_spaces(&self) -> bool {
         self.editing.step != "\t"
     }

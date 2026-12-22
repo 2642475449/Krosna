@@ -427,6 +427,21 @@ mod tests {
     }
 
     #[test]
+    fn indent_preference_overrides_and_restores_detected_tabs() -> Result<()> {
+        let (_dir, mut s) = sample("\tfoo\nbar")?;
+        for width in [2, 4] {
+            s.set_indent(width);
+            assert_eq!(s.indent_columns(), width as usize);
+            assert!(s.insert_spaces());
+        }
+        press(&mut s, VK_TAB, false)?;
+        assert_eq!(text(&mut s)?, "    \tfoo\nbar");
+        s.set_indent(0);
+        assert!(!s.insert_spaces());
+        Ok(())
+    }
+
+    #[test]
     fn tabs_respect_detected_style_and_per_caret_columns() -> Result<()> {
         let (_dir, mut s) = sample("\tfoo\nbar")?;
         s.toggle_cursor(5)?;

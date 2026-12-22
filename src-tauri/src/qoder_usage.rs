@@ -42,7 +42,6 @@ pub struct QoderUsage {
 use crate::usage_cache::{
     file_revision, fingerprint, query_cached, SharedUsageCache, UsageResponse, UsageSnapshot,
 };
-use tauri::Emitter;
 
 impl UsageSnapshot for QoderUsage {
     fn status(&self) -> &str {
@@ -72,38 +71,6 @@ fn auth_cache_key() -> u64 {
         root,
         auth_files.map(|paths| paths.map(|path| file_revision(&path))),
     ))
-}
-
-#[tauri::command]
-pub async fn get_qoder_usage(
-    app: tauri::AppHandle,
-    force_refresh: Option<bool>,
-) -> Result<UsageResponse<QoderUsage>, String> {
-    let requested_at = now_ms();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        static CACHE: OnceLock<SharedUsageCache<QoderUsage>> = OnceLock::new();
-        let key = auth_cache_key();
-        query_cached(
-            CACHE.get_or_init(Default::default),
-            key,
-            0,
-            requested_at,
-            force_refresh.unwrap_or(false),
-            || {
-                let result = fetch_qoder_usage();
-                if auth_cache_key() != key {
-                    return Err("Qoder account changed during usage query".into());
-                }
-                Ok(result)
-            },
-        )
-    })
-    .await
-    .map_err(|error| format!("Qoder usage task failed: {error}"))?;
-    if let Ok(value) = &result {
-        let _ = app.emit("qoder-usage-updated", value);
-    }
-    result
 }
 
 fn fetch_qoder_usage() -> QoderUsage {
@@ -471,6 +438,25 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+pub(crate) fn query_usage(requested_at: i64, force_refresh: Option<bool>) -> Result<UsageResponse<QoderUsage>, String> {
+    static CACHE: OnceLock<SharedUsageCache<QoderUsage>> = OnceLock::new();
+    let key = auth_cache_key();
+    query_cached(
+        CACHE.get_or_init(Default::default),
+        key,
+        0,
+        requested_at,
+        force_refresh.unwrap_or(false),
+        || {
+            let result = fetch_qoder_usage();
+            if auth_cache_key() != key {
+                return Err("Qoder account changed during usage query".into());
+            }
+            Ok(result)
+        },
+    )
 }
 
 #[cfg(test)]

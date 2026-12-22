@@ -1,7 +1,9 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "agent_runner/output.rs"]
 mod output;
+#[path = "agent_runner/process.rs"]
 mod process;
 use output::decode_agent_output;
 pub(crate) use output::{AgentTextErrorCode, AgentTextRunError};

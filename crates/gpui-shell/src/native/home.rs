@@ -1,26 +1,27 @@
-use super::{database::usage::Usage, layout::Rect, shell::tip, style::Theme, Workbench};
+use super::{
+    database::usage::{UsageSource, REFRESH_INTERVAL},
+    layout::Rect,
+    shell::tip,
+    style::Theme,
+    ui::{card as ui_card, col as ui_col, heading as title, mix_color, muted, row},
+    Workbench,
+};
 use chrono::{Datelike, Duration, Local, Timelike};
 use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight};
-fn row() -> Div {
-    div().flex().items_center().flex_none()
-}
+mod trend;
 fn col() -> Div {
-    div().flex().flex_col().flex_none()
+    ui_col().flex_none()
 }
 fn card(t: Theme) -> Div {
-    col()
-        .p(px(19.))
-        .gap(px(16.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(t.card_border)
+    ui_card(t).flex_none().p(px(19.)).gap(px(16.))
 }
-fn title(s: String) -> Div {
-    div()
-        .text_size(px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(s)
+fn model_share_short(value: u64, total: u64) -> String {
+    if total == 0 {
+        return "0.0%".into();
+    }
+    format!("{:.1}%", 100. * value as f64 / total as f64)
 }
+
 fn number(v: u64) -> String {
     let s = v.to_string();
     let mut out = String::new();
@@ -54,12 +55,18 @@ fn heat_level(n: u64) -> usize {
 }
 
 fn compact(n: u64, lang: usize) -> String {
+    compact_at_scale(n, n, lang)
+}
+fn compact_at_scale(n: u64, peak: u64, lang: usize) -> String {
+    if n == 0 {
+        return "0".into();
+    }
     let (divisors, units): (&[u64], &[&str]) = match lang {
         2 => (&FORMAT.english, &["B", "M", "K"]),
         1 => (&FORMAT.cjk, &["亿", "万"]),
         _ => (&FORMAT.cjk, &["億", "万"]),
     };
-    let Some(i) = divisors.iter().position(|&unit| n >= unit) else {
+    let Some(i) = divisors.iter().position(|&unit| peak >= unit) else {
         return number(n);
     };
     let unit = divisors[i];
@@ -131,7 +138,16 @@ impl Workbench {
                 .timer(std::time::Duration::from_secs(30))
                 .await;
             if !matches!(
-                cx.update(|w, cx| this.update(cx, |this, cx| this.refresh_visible_usage(w, cx))),
+                cx.update(|w, cx| this.update(cx, |this, cx| {
+                    // 复用 30 秒定时器刷新侧栏相对时间，不触发持久化。
+                    if w.is_visible() && this.project.model.sidebar
+                        && this.panel == crate::Panel::Sessions
+                        && this.project.model.sidebar_sessions().next().is_some()
+                    {
+                        cx.notify();
+                    }
+                    this.refresh_visible_usage(w, cx);
+                })),
                 Ok(Ok(()))
             ) {
                 break;
@@ -144,13 +160,17 @@ impl Workbench {
             || !w.is_visible()
             || self.tools.page.is_some()
             || self.tools.inline_diff
-            || self.editor.is_some()
+            || !self.editors.open.is_empty()
         {
             return;
         }
         if self.usage_checked.is_some_and(|last| {
             last.elapsed()
-                < std::time::Duration::from_secs(if self.usage.error.is_some() { 30 } else { 300 })
+                < if self.usage.error.is_some() {
+                    std::time::Duration::from_secs(30)
+                } else {
+                    REFRESH_INTERVAL
+                }
         }) {
             return;
         }
@@ -161,19 +181,43 @@ impl Workbench {
             .iter()
             .any(|p| p.tab().path.is_none() && p.tab().session.is_none())
         {
-            self.refresh_usage(cx);
+            self.refresh_usage(false, cx);
         }
     }
 
-    pub(super) fn refresh_usage(&mut self, cx: &mut Context<Self>) {
+    fn refresh_usage(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.refreshing {
             return;
         }
         self.refreshing = true;
         cx.notify();
-        let task = cx.background_spawn(async { Usage::load() });
+        let restore = !manual && self.usage.timestamp.is_empty();
+        let task = cx.background_spawn(async move {
+            let source = UsageSource::open()?;
+            let cached = if restore { source.preview() } else { None };
+            Ok::<_, String>((source, cached))
+        });
         cx.spawn(async move |this, cx| {
-            let data = task.await;
+            let data = match task.await {
+                Ok((source, cached)) => {
+                    if let Some((usage, age)) = cached {
+                        let fresh = age < REFRESH_INTERVAL;
+                        let updated = this.update(cx, |this, cx| {
+                            this.usage = usage;
+                            if fresh {
+                                this.refreshing = false;
+                                this.usage_checked = std::time::Instant::now().checked_sub(age);
+                            }
+                            cx.notify();
+                        });
+                        if fresh || updated.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(cx.background_spawn(async move { source.refresh() }).await)
+                }
+                Err(error) => Err(error),
+            };
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
                 this.usage_checked = Some(std::time::Instant::now());
@@ -191,7 +235,7 @@ impl Workbench {
         let u = &self.usage;
         let h = &self.labels["home"];
         let tr = |k: &str| h[k].as_str().unwrap_or_default().to_owned();
-        let mut scope = tr("usageScope").replace(
+        let scope = tr("usageScope").replace(
             "{{providers}}",
             &if u.providers.is_empty() {
                 tr("scopeNone")
@@ -199,13 +243,13 @@ impl Workbench {
                 u.providers.clone()
             },
         );
-        scope.push_str(&tr("recordCountDefinition"));
+        let mut scope_lines = vec![scope, tr("recordCountDefinition")];
         for (key, names) in [
             ("partialSources", &u.partial),
             ("unavailableSources", &u.unavailable),
         ] {
             if !names.is_empty() {
-                scope.push_str(&tr(key).replace("{{providers}}", names));
+                scope_lines.push(tr(key).replace("{{providers}}", names));
             }
         }
         let dark = self.project.palette < 2;
@@ -251,7 +295,7 @@ impl Workbench {
                                     tr("heroSubtitle").replace("Krosna", &project)
                                 ))
                                 .id("scope")
-                                .tooltip(tip(scope.clone(), t)),
+                                .tooltip(tip(scope_lines.join("\n"), t)),
                         ),
                 )
                 .child(
@@ -272,10 +316,22 @@ impl Workbench {
                                         .text_size(px(16.))
                                         .child("\u{e72c}"),
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh_usage(cx))),
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.refresh_usage(true, cx)),
+                                ),
                         )
                         .child(div().text_size(px(11.)).text_color(t.muted).child(
-                            if self.refreshing {
+                            if self.refreshing && u.timestamp.is_empty() && !u.providers.is_empty()
+                            {
+                                format!("{} · {}", u.providers, tr("refreshing"))
+                            } else if self.refreshing && !u.timestamp.is_empty() {
+                                format!(
+                                    "{} · {} {}",
+                                    tr("refreshing"),
+                                    tr("lastRefreshed"),
+                                    u.timestamp
+                                )
+                            } else if self.refreshing {
                                 tr("refreshing")
                             } else if u.timestamp.is_empty() {
                                 String::new()
@@ -309,7 +365,10 @@ impl Workbench {
         body = body.child(tabs);
         let wrap = |body: Div| div().w_full().flex().justify_center().child(body);
         if let Some(e) = &u.error {
-            return wrap(body.child(tr("error").replace("{{message}}", e)));
+            body = body.child(tr("error").replace("{{message}}", e));
+            if u.providers.is_empty() {
+                return wrap(body);
+            }
         }
         if u.days.is_empty() && u.scale == [0; 3] {
             return wrap(body.child(tr(if self.refreshing { "loading" } else { "empty" })));
@@ -320,26 +379,7 @@ impl Workbench {
                 rgb(u32::from_str_radix(hex.trim_start_matches('#'), 16).expect("usage color"))
             });
         if self.models {
-            let mut models: Vec<_> = u.models.iter().collect();
-            models.sort_by_key(|(_, v)| std::cmp::Reverse(**v));
-            let mut list = card(t).child(title(tr("measuredTotalTokens")));
-            for (i, (model, v)) in models.into_iter().enumerate() {
-                list = list
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(model.clone())
-                            .child(number(*v)),
-                    )
-                    .child(
-                        div()
-                            .rounded_full()
-                            .h(px(7.))
-                            .w(px((width - 42.) * (*v as f32 / u.scale[2].max(1) as f32)))
-                            .bg(colors[i % colors.len()]),
-                    );
-            }
-            return wrap(body.child(list).child(scope.clone()));
+            return wrap(body.child(self.model_usage(width, dark, cx)));
         }
         let day = u.days.get(&today.to_string()).copied().unwrap_or_default();
         let streak = u.streak as usize;
@@ -586,6 +626,171 @@ impl Workbench {
             ),
         )
     }
+    fn model_usage(&self, width: f32, dark: bool, cx: &Context<Self>) -> Div {
+        let t = self.theme;
+        let tr = |key: &str| {
+            self.labels["home"][key]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let stats = &self.usage.models[self.model_range as usize];
+        let colors = trend::series_colors(stats.ranked.len(), dark);
+        let trend_card = self.model_trend_card(width, dark, stats, &colors, cx);
+
+        let mut wrapper = col().gap(px(20.)).w_full().child(trend_card);
+        if stats.ranked.is_empty() {
+            return wrapper;
+        }
+
+        let activity = stats.model_activity();
+        let show_active_days = width >= 500.;
+        let show_last_used = width >= 620.;
+        let token_w = if width < 440. {
+            96.
+        } else {
+            ((width - 404.) / 2.7).max(110.)
+        };
+        let share_w = 80.;
+        let active_w = 90.;
+        let last_w = 120.;
+        let row_border = mix_color(t.card_border, t.panel, 0.34);
+
+        let mut table = ui_col().px(px(16.)).pb(px(12.)).child(
+            row()
+                .gap(px(16.))
+                .px(px(8.))
+                .py(px(10.))
+                .border_b_1()
+                .border_color(t.card_border)
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.tertiary)
+                .child(div().flex_1().min_w_0().child(tr("tabModels")))
+                .child(div().w(px(token_w)).flex_none().child(tr("tokenUnit")))
+                .child(div().w(px(share_w)).flex_none().child(tr("modelShare")))
+                .when(show_active_days, |d| {
+                    d.child(
+                        div()
+                            .w(px(active_w))
+                            .flex_none()
+                            .child(tr("modelActiveDays")),
+                    )
+                })
+                .when(show_last_used, |d| {
+                    d.child(div().w(px(last_w)).flex_none().child(tr("modelLastUsed")))
+                }),
+        );
+
+        let count_len = stats.ranked.len();
+        for (i, (name, count)) in stats.ranked.iter().enumerate() {
+            let (active_days, last_used) = activity.get(i).copied().unwrap_or((0, None));
+            let token_text = if width < 440. {
+                compact(*count, self.project.language)
+            } else {
+                number(*count)
+            };
+            let last_used_text = last_used
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| "--".into());
+            table = table.child(
+                row()
+                    .gap(px(16.))
+                    .px(px(8.))
+                    .py(px(10.))
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .hover(move |d| d.bg(t.hover))
+                    .when(i + 1 < count_len, |d| {
+                        d.border_b_1().border_color(row_border)
+                    })
+                    .child(
+                        row()
+                            .id(("model-detail-name", i))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .tooltip(tip(name.clone(), t))
+                            .child(
+                                div()
+                                    .size(px(10.))
+                                    .flex_none()
+                                    .rounded(px(3.))
+                                    .bg(colors[i]),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text)
+                                    .child(name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("model-detail-count", i))
+                            .w(px(token_w))
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.muted)
+                            .tooltip(tip(number(*count), t))
+                            .child(token_text),
+                    )
+                    .child(
+                        div()
+                            .w(px(share_w))
+                            .flex_none()
+                            .child(model_share_short(*count, stats.total)),
+                    )
+                    .when(show_active_days, |d| {
+                        d.child(
+                            div()
+                                .w(px(active_w))
+                                .flex_none()
+                                .child(active_days.to_string()),
+                        )
+                    })
+                    .when(show_last_used, |d| {
+                        d.child(div().w(px(last_w)).flex_none().child(last_used_text))
+                    }),
+            );
+        }
+
+        let details_card = ui_card(t)
+            .flex_none()
+            .rounded(px(14.))
+            .shadow_sm()
+            .p_0()
+            .gap_0()
+            .overflow_hidden()
+            .child(
+                row()
+                    .px(px(20.))
+                    .py(px(12.))
+                    .border_b_1()
+                    .border_color(t.card_border)
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.muted)
+                            .child(tr("modelDetailsTitle")),
+                    ),
+            )
+            .child(table);
+
+        wrapper = wrapper.child(details_card);
+        wrapper
+    }
+}
+
+#[test]
+fn model_percentages_format_one_decimal() {
+    assert_eq!(model_share_short(1, 3), "33.3%");
+    assert_eq!(model_share_short(1, 100_000), "0.0%");
+    assert_eq!(model_share_short(1, 1), "100.0%");
+    assert_eq!(model_share_short(0, 0), "0.0%");
 }
 
 #[test]
@@ -597,6 +802,8 @@ fn overview_units_and_thresholds_match_desktop() {
     assert_eq!(compact(5_006_491, 1), "500.6 万");
     assert_eq!(compact(10_081_967_074, 1), "100.8 亿");
     assert_eq!(compact(100_000_000, 0), "1 億");
+    assert_eq!(compact_at_scale(96_940_000, 387_760_000, 1), "0.97 亿");
+    assert_eq!(compact_at_scale(0, 387_760_000, 1), "0");
     assert_eq!(compact(1_005_000, 2), "1.01 M");
     assert_eq!(compact(9_999, 1), "9,999");
     assert_eq!(

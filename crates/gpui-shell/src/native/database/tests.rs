@@ -7,6 +7,29 @@ fn connect(path: &Path) -> Database {
 }
 
 #[test]
+fn deleting_archives_persists_without_removing_restored_sessions() -> Result<(), String> {
+    let temp = tempdir().map_err(|e| e.to_string())?;
+    let path = temp.path().join("state.sqlite");
+    let root = temp.path();
+    let mut db = connect(&path);
+    let mut p = db.load(root)?;
+    let first = p.model.create_session(Agent::Claude, root.to_owned());
+    let second = p.model.create_session(Agent::Codex, root.to_owned());
+    p.model.archive(first);
+    p.model.archive(second);
+    db.save(&mut p)?;
+    let mut p = db.load(root)?;
+    p.model.resume(second);
+    p.model.remove_archives(&[first, second].into_iter().collect());
+    db.save(&mut p)?;
+    drop(db);
+    let restored = connect(&path).load(root)?;
+    assert!(restored.model.session(first).is_none());
+    assert!(restored.model.session(second).is_some_and(|s| !s.archived));
+    Ok(())
+}
+
+#[test]
 fn reopen_restores_focus_layout_and_sessions_without_cached_text() {
     let temp = tempdir().expect("temp");
     let root = temp.path().join("项目 A");
@@ -130,4 +153,74 @@ fn rejects_invalid_snapshots_before_accessing_tabs_or_paths() {
         store::write(&db.0, root.to_str().expect("path"), &json.to_string(), 1).expect("write");
         assert!(db.load(root).is_err(), "{}", patch.0);
     }
+}
+
+#[test]
+fn settings_upgrade_and_fresh_start_keep_session_records() {
+    let old: Preferences = serde_json::from_str(r#"{"font_size":17}"#).expect("old preferences");
+    assert!(old.restore_tabs);
+    assert_eq!(old.scrollback, 10000);
+    let root = tempdir().expect("temp");
+    let mut db = Database::connect(Connection::open_in_memory().expect("sqlite")).expect("schema");
+    let mut project = db.load(root.path()).expect("project");
+    let id = project
+        .model
+        .create_session(Agent::Codex, root.path().to_owned());
+    project.model.split(Axis::X);
+    project.preferences = Preferences {
+        restore_tabs: false,
+        scrollback: 1_000_001,
+        follow_system: true,
+        stale_days: 7,
+        disable_proxy: true,
+        confirm_close: true,
+        ..old
+    };
+    db.save(&mut project).expect("save");
+    let mut restored = db.load(root.path()).expect("reload");
+    assert_eq!(restored.model.panes.len(), 2);
+    restored.apply_startup_preferences();
+    assert_eq!(restored.model.panes.len(), 1);
+    assert!(restored.model.panes[0].tab().session.is_none());
+    assert!(restored.model.session(id).is_some());
+    let p = restored.preferences;
+    assert!(p.follow_system && p.disable_proxy && p.confirm_close);
+    assert_eq!((p.scrollback, p.stale_days, p.font_size), (1_000_000, 7, 17));
+}
+#[test]
+fn stale_sessions_exclude_running_pinned_archived_and_recent() {
+    let mut m = Model::default();
+    let id = m.create_session(Agent::Codex, PathBuf::new());
+    let s = &mut m.sessions[0];
+    let now = s.last_used + 86_400_000;
+    assert!(s.stale(1, now, false));
+    assert!(!s.stale(0, now, false));
+    assert!(!s.stale(1, now, true));
+    assert!(!s.stale(1, now - 1, false));
+    s.pinned = true;
+    assert!(!s.stale(1, now, false));
+    s.pinned = false;
+    m.archive(id);
+    assert!(!m.sessions[0].stale(1, now, false));
+}
+
+#[test]
+fn display_defaults_and_roundtrip() -> serde_json::Result<()> {
+    let mut p: super::Preferences = serde_json::from_str("{}")?;
+    assert_eq!(p.display.shell(), crate::model::Agent::PowerShell);
+    assert_eq!(p.display.editor_size, 14);
+    p.display.cmd = true;
+    p.display.leading = 16;
+    p.display.font = 3;
+    p.display.indent = 2;
+    p.display.pet_activity = true;
+    p.display.markdown_source = true;
+    let restored: super::Preferences = serde_json::from_value(serde_json::to_value(p)?)?;
+    let d = restored.display;
+    assert_eq!(d.shell(), crate::model::Agent::Cmd);
+    assert_eq!(d.family(), Some("JetBrains Mono"));
+    assert_eq!(d.line_factor(), 1.6);
+    assert_eq!(d.indent, 2);
+    assert!(d.pet_activity && d.markdown_source);
+    Ok(())
 }

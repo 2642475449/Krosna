@@ -102,3 +102,52 @@ impl Database {
         Ok((paths, icons))
     }
 }
+
+// 与正式版共存时仅只读打开其设置，不覆盖另一窗口正在使用的 SQLite 快照。
+pub(crate) fn runner_settings(
+    root: &Path,
+    prefs: &mut super::Preferences,
+) -> super::super::model::Agent {
+    use super::super::model::Agent;
+    let Some(db) = dirs_next::data_dir().and_then(|d| {
+        Connection::open_with_flags(
+            d.join("com.krosna.desktop/krosna.db"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok()
+    }) else {
+        return Agent::PowerShell;
+    };
+    let _ = db.busy_timeout(std::time::Duration::from_millis(50));
+    let setting = |name: &str| {
+        db.query_row("SELECT value FROM app_settings WHERE key=?1", [name], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+        .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+    };
+    super::notification_settings::import_legacy(prefs, &setting);
+    if let Some(data) = setting("quickCommands.usageByProject") {
+        if let Some(map) = data
+            .as_object()
+            .and_then(|v| v.iter().find(|(path, _)| key(Path::new(path)) == key(root)))
+            .and_then(|(_, v)| v.as_object())
+        {
+            for (id, time) in map {
+                if let Some(time) = time.as_u64() {
+                    let current = prefs.command_usage.entry(id.clone()).or_default();
+                    *current = (*current).max(time);
+                }
+            }
+        }
+    }
+    if setting("terminal.defaultShell")
+        .as_ref()
+        .and_then(|v| v.as_str())
+        == Some("cmd")
+    {
+        Agent::Cmd
+    } else {
+        Agent::PowerShell
+    }
+}

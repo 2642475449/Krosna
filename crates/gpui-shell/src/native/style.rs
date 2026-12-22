@@ -1,7 +1,8 @@
 use super::layout::Axis;
 use gpui::{rgb, Rgba};
 
-pub const UI: &str = "Microsoft YaHei UI";
+// 拉丁与数字优先使用 Segoe UI，中文/日文由 DirectWrite 自动回退到 Microsoft YaHei UI，与旧版一致。
+pub const UI: &str = "Segoe UI";
 pub const CODE: &str = "Consolas";
 pub const ICON: &str = "Segoe MDL2 Assets";
 pub const THEMES: [&str; 4] = ["dark-starry", "dark-mocha", "light-glass", "light-warm"];
@@ -14,9 +15,14 @@ pub const LOCALES: [&str; 3] = [
 
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub about_footer: Rgba,
+    pub about_flow: [Rgba; 6],
     pub project_colors: [Rgba; 12],
     pub editor: [u32; 12],
     pub on_primary: Rgba,
+    pub sidebar_border: Rgba,
+    pub folder: Rgba,
+    pub tertiary: Rgba,
     pub card_border: Rgba,
     pub active: Rgba,
     pub yellow: Rgba,
@@ -28,12 +34,16 @@ pub struct Theme {
     pub text: Rgba,
     pub muted: Rgba,
     pub accent: Rgba,
+    pub danger: Rgba,
+    pub window_close_hover_bg: Rgba,
+    pub window_close_pressed_bg: Rgba,
+    pub window_close_text: Rgba,
     pub add: Rgba,
     pub remove: Rgba,
 }
 impl Theme {
     pub fn load(index: usize) -> Self {
-        // 仅解析四套主题中明确声明的十六进制颜色，避免与前端配色分叉。
+        // 直接读取四套主题中声明的颜色，避免与前端配色分叉。
         let block = CSS
             .split_once(&format!("[data-theme=\"{}\"] {{", THEMES[index]))
             .expect("theme")
@@ -41,19 +51,42 @@ impl Theme {
             .split('}')
             .next()
             .expect("block");
-        let token = |key: &str| {
+        let value = |key: &str| {
             let prefix = format!("--cs-{key}:");
-            let hex = block
+            block
                 .lines()
                 .find_map(|line| line.trim().strip_prefix(&prefix))
                 .expect("theme token")
                 .trim()
                 .trim_end_matches(';')
-                .trim_start_matches('#');
+        };
+        let token = |key: &str| {
+            let hex = value(key).trim_start_matches('#');
             u32::from_str_radix(hex, 16).expect("theme color")
         };
         let color = |key: &str| rgb(token(key));
+        let mut footer = value("about-flow-footer")
+            .trim_start_matches("rgba(")
+            .trim_end_matches(')')
+            .split(',')
+            .map(|v| v.trim().parse::<f32>().expect("theme channel"));
+        let mut channel = || footer.next().expect("rgba channel");
         Self {
+            about_footer: Rgba {
+                r: channel() / 255.,
+                g: channel() / 255.,
+                b: channel() / 255.,
+                a: channel(),
+            },
+            about_flow: [
+                "about-flow-base",
+                "about-flow-pale",
+                "about-flow-vivid",
+                "about-flow-cobalt",
+                "about-flow-deep",
+                "about-flow-highlight",
+            ]
+            .map(color),
             project_colors: [
                 "green", "purple", "blue", "amber", "pink", "cyan", "red", "orange", "lime",
                 "teal", "indigo", "copper",
@@ -75,6 +108,9 @@ impl Theme {
             ]
             .map(token),
             on_primary: color("text-on-primary"),
+            sidebar_border: color("border-sidebar"),
+            folder: color("folder-icon"),
+            tertiary: color("text-tertiary"),
             card_border: color("border-card"),
             active: color("bg-active"),
             yellow: color("accent-yellow"),
@@ -92,45 +128,151 @@ impl Theme {
             text: color("text-primary"),
             muted: color("text-secondary"),
             accent: color("primary"),
+            danger: color("danger"),
+            window_close_hover_bg: color("window-close-hover-bg"),
+            window_close_pressed_bg: color("window-close-pressed-bg"),
+            window_close_text: color("window-close-text"),
         }
     }
 }
 pub fn locale(index: usize) -> serde_json::Value {
     let mut json: serde_json::Value = serde_json::from_str(LOCALES[index]).expect("translations");
     let mut labels = json["nativeLayout"].take();
+    labels["noticeUnits"] = serde_json::json!({
+        "seconds": json["scheduledTasks"]["durationSeconds"],
+        "minutes": json["statusBar"]["quota"]["minutes"],
+        "hours": json["statusBar"]["quota"]["hours"]
+    });
+    labels["links"] = json["terminal"].clone();
+    labels["sessionFeedback"] = json["sessionFeedback"].take();
+    for key in ["sessionLastActivity", "sessionCreatedAt"] {
+        labels[key] = json["sidebar"][key].take();
+    }
+    labels["taskMonitor"] = json["taskMonitor"].take();
     for key in [
         "quickSearchRecentEmpty",
         "quickSearchEmpty",
         "quickSearchPlaceholder",
+        "quickSearchLimit",
+        "quickSearchCount",
+        "projectSwitcherCurrentProject",
     ] {
         labels[key] = json["titleBar"][key].take();
     }
+    labels["collapseSidebar"] = json["titleBar"]["collapseSidebar"].take();
+    labels["locateActiveFile"] = json["sidebar"]["locateActiveFile"].take();
+    labels["collapseTree"] = json["sidebar"]["collapseAll"].take();
+    labels["qc"] = json["quickCommands"].clone();
+    labels["runner"] = json["bottomRunner"].clone();
     labels["runnerTitle"] = json["bottomRunner"]["title"].take();
     labels["runnerEmpty"] = json["bottomRunner"]["noActiveRun"].take();
     labels["toggleDock"] = json["auxiliaryDock"]["toggle"].take();
     labels["notInstalled"] = json["newSessionMenu"]["notInstalled"].take();
-    labels["detecting"] = json["newSession"]["detecting"].take();
+    labels["detecting"] = json["newSession"]["detecting"].clone();
+    for (group, keys) in [
+        ("tabBar", "restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
+        ("sidebar", "renameSession pinSession unpinSession archiveSession sessionArchived gitFileHistory"),
+        ("common", "openInExplorer openInAssociatedApp"),
+        ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pdfZoomIn pdfZoomOut openFailed"),
+    ] {
+        for key in keys.split_whitespace() {
+            labels[key] = json[group][key].clone();
+        }
+    }
+    labels["logTitle"] = json["gitFileHistory"]["logTitle"].clone();
+    labels["logText"] = json["gitFileHistory"].clone();
+    labels["logFiles"] = json["sidebar"]["gitGraphTooltipFilesChanged"].clone();
     labels["copyPath"] = json["common"]["copyPath"].take();
     labels["reveal"] = json["tabBar"]["openInSystemFileManager"].take();
     labels["indexLabel"] = json["statusBar"]["backgroundTasks"]["indexCompact"].take();
     for k in [
         "gitGraphPanel",
+        "gitGraphWorktreeCount",
+        "gitGraphLoading",
+        "gitGraphLoadFailed",
+        "gitGraphTooltipLoading",
+        "gitGraphTooltipFilesChanged",
+        "gitGraphTooltipInsertions",
+        "gitGraphTooltipDeletions",
+        "gitGraphLoadingMore",
+        "gitGraphAllLoaded",
+        "gitGraphFilesLoading",
+        "gitGraphFilesLoadFailed",
+        "gitGraphFilesEmpty",
+        "gitGraphFileDiffFailed",
+        "gitGraphCopyRevision",
+        "gitGraphCopyRevisionSuccess",
+        "gitGraphCopyRevisionFailed",
         "gitPreviousChange",
         "gitNextChange",
         "gitGraphPlaceholder",
         "gitChangesPanel",
+        "gitStagedSection",
+        "gitChangesSection",
         "gitUntrackedSection",
         "gitCommitPlaceholderShort",
         "gitWorktreeBranches",
         "copyRelativePath",
+        "gitInitTitle",
+        "gitInitDescription",
+        "gitInitAction",
+        "gitCommit",
+        "gitStageAllAndCommit",
+        "gitStageAll",
+        "gitUnstage",
+        "gitGenerateShort",
+        "gitGenerateCommitMessage",
+        "gitGenerateCommitMessageAgentRequired",
+        "gitGenerateCommitMessageSuccessWithProfile",
+        "gitGenerateCommitMessageDraftPreserved",
+        "gitGenerateCommitMessageFailed",
+        "gitGenerateCommitMessageRetryHint",
+        "gitGenerateCommitMessageLoading",
+        "gitChooseCommitMessageProfile",
+        "gitCommitMessageProfileDefault",
+        "gitCommitMessageProfileRequired",
+        "gitGenerationExitCode",
+        "gitGenerationErrors",
+        "gitCommitShortcut",
+        "gitCommitScopeStagedOnly",
+        "gitCommitScopeStaged",
+        "gitCommitScopeAll",
+        "gitDetached",
+        "gitNoChanges",
     ] {
         labels[k] = json["sidebar"][k].take();
     }
+    for key in [
+        "createFile",
+        "createFolder",
+        "resourceDeleteConfirm",
+        "resourceDeleteConfirmMultiple",
+    ] {
+        labels[key] = json["sidebar"][key].clone();
+    }
+    for key in ["rename", "cut", "copy", "paste", "delete", "edit"] {
+        labels[key] = json["common"][key].clone();
+    }
+    labels["diffTools"] = json["diffTools"].take();
+    labels["globalSearch"] = json["globalSearch"].clone();
+    labels["position"] = json["globalSearch"]["position"].take();
     labels["home"] = json["home"]["overview"].take();
     for key in ["projectLauncher", "projectIcons", "common"] {
         labels[key] = json[key].take();
     }
+    for key in [
+        "gitAutoFetch",
+        "gitAutoFetchInterval",
+        "gitFetchMinutes",
+        "gitRefreshSettingsHint",
+    ] {
+        labels[key] = json["sidebar"][key].clone();
+    }
+    labels["options"] = json["newSession"].take();
+    labels["statusBar"] = json["statusBar"].clone();
     labels["prefs"] = json["settings"].take();
+    labels["sounds"] = json["sounds"].take();
+    labels["background"] = json["background"].take();
     labels
 }
 
@@ -204,6 +346,14 @@ fn resources_cover_every_theme_and_command() {
             "emptySessions",
             "openChanges",
             "runCommand",
+            "rename",
+            "cut",
+            "copy",
+            "paste",
+            "delete",
+            "createFile",
+            "createFolder",
+            "resourceDeleteConfirm",
         ] {
             assert!(l[key].is_string(), "{i} {key}");
         }

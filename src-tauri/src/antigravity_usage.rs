@@ -35,7 +35,6 @@ use crate::usage_cache::{
     file_revision, fingerprint, query_cached, SharedUsageCache, UsageResponse, UsageSnapshot,
 };
 use std::sync::OnceLock;
-use tauri::Emitter;
 
 impl UsageSnapshot for AntigravityUsage {
     fn status(&self) -> &str {
@@ -48,42 +47,6 @@ impl UsageSnapshot for AntigravityUsage {
             ..self.clone()
         }
     }
-}
-
-#[tauri::command]
-pub async fn get_antigravity_usage(
-    app: tauri::AppHandle,
-    force_refresh: Option<bool>,
-) -> Result<UsageResponse<AntigravityUsage>, String> {
-    let requested_at = now_ms();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        static CACHE: OnceLock<SharedUsageCache<AntigravityUsage>> = OnceLock::new();
-        let path = snapshot_path();
-        let key = fingerprint(path.as_ref().ok());
-        let revision = path
-            .as_ref()
-            .map(|path| file_revision(path))
-            .unwrap_or_default();
-        query_cached(
-            CACHE.get_or_init(Default::default),
-            key,
-            revision,
-            requested_at,
-            force_refresh.unwrap_or(false),
-            || {
-                Ok(match path {
-                    Ok(path) => read_snapshot(&path),
-                    Err(error) => result("unavailable", Some(error), Vec::new(), now_ms()),
-                })
-            },
-        )
-    })
-    .await
-    .map_err(|error| format!("Antigravity usage task failed: {error}"))?;
-    if let Ok(value) = &result {
-        let _ = app.emit("antigravity-usage-updated", value);
-    }
-    result
 }
 
 fn snapshot_path() -> Result<PathBuf, String> {
@@ -199,6 +162,29 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+pub(crate) fn query_usage(requested_at: i64, force_refresh: Option<bool>) -> Result<UsageResponse<AntigravityUsage>, String> {
+    static CACHE: OnceLock<SharedUsageCache<AntigravityUsage>> = OnceLock::new();
+    let path = snapshot_path();
+    let key = fingerprint(path.as_ref().ok());
+    let revision = path
+        .as_ref()
+        .map(|path| file_revision(path))
+        .unwrap_or_default();
+    query_cached(
+        CACHE.get_or_init(Default::default),
+        key,
+        revision,
+        requested_at,
+        force_refresh.unwrap_or(false),
+        || {
+            Ok(match path {
+                Ok(path) => read_snapshot(&path),
+                Err(error) => result("unavailable", Some(error), Vec::new(), now_ms()),
+            })
+        },
+    )
 }
 
 #[cfg(test)]

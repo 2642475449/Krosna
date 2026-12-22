@@ -15,7 +15,9 @@ docs/<component-slug>/
 
 ## Workflow
 
-1. Inspect the actual implementation before writing. Trace UI entry points, frontend API wrappers, Tauri commands/events, Rust modules, storage or cache behavior, and provider-facing protocols. Distinguish verified code behavior from inference.
+1. Identify the target binary and inspect the actual implementation. Distinguish verified behavior from inference.
+   - For krosna-native start at crates/gpui-shell/src/native/main.rs. Trace the view or command, owning entity, state mutation, background work, persistence and redraw. Include shared Rust modules referenced by path where relevant. Document how to reproduce with pnpm preview:gpui-native.
+   - For Web or Tauri trace frontend API wrappers, IPC commands, events and backend storage. In hybrid mode identify the boundary between renderers. Describe provider protocols only where used.
 2. When upstream products, protocols, field semantics, or official URLs are involved, verify them against current first-party documentation. Cite direct official pages in the document; use an official source repository when the protocol is documented there.
 3. Copy supplied screenshots into `images/` with stable lowercase descriptive names. Reference them with paths relative to `README.md`. Prefer a compact borderless centered layout; avoid Markdown/HTML tables solely for image placement because repository previewers may add heavy cell styling.
 4. Explain the mechanism at the component's useful abstraction level: purpose, data source, end-to-end flow, field mapping, refresh/cache behavior, error states, security/privacy boundaries, limitations, official addresses, key code files, and upgrade verification. Omit sections that do not apply.

@@ -186,6 +186,7 @@ impl Line {
 
 pub(super) struct View {
     xml: bool,
+    hide_numbers: bool,
     ligatures: bool,
     pub fold_hover_y: Option<f32>,
     scope: scope::Scope,
@@ -254,6 +255,7 @@ impl View {
         Ok(())
     }
     pub fn configure(&mut self, config: &NativeConfig) -> Result<()> {
+        self.hide_numbers = config.hide_numbers;
         if self.ligatures != config.ligatures {
             self.sticky.lines.clear();
             self.cache.clear();
@@ -345,6 +347,7 @@ impl View {
             }
             let mut view = Self {
                 xml: super::syntax::is_xml(s.doc.path()),
+                hide_numbers: config.hide_numbers,
                 ligatures: config.ligatures,
                 fold_hover_y: None,
                 scope: Default::default(),
@@ -655,7 +658,11 @@ impl View {
         self.scroll_pixels(s, 0.);
         let row = s.doc.line_of(s.head)?;
         let digits = s.doc.line_count().to_string().len().max(3);
-        self.gutter = self.snap(self.face.digit * digits as f32 + 52. + self.seam_width(s));
+        self.gutter = self.snap(
+            self.face.digit * if self.hide_numbers { 0. } else { digits as f32 }
+                + 52.
+                + self.seam_width(s),
+        );
         if focused && s.range().is_empty() && s.prompt.is_none() {
             let key = (s.doc.revision(), s.head);
             if self.match_key != Some(key) {
@@ -729,16 +736,18 @@ impl View {
                 self.fill(rect(0., y, self.width, y + h), ACTIVE);
                 self.fill(rect(rail - pixel, y, rail + pixel, y + h), ACCENT);
             }
-            unsafe {
-                self.target.DrawTextLayout(
-                    D2D_POINT_2F {
-                        x: self.snap(rail - 11. - line.number_width),
-                        y,
-                    },
-                    &line.number,
-                    &self.brushes[if active { ACCENT } else { MUTED }],
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                );
+            if !self.hide_numbers {
+                unsafe {
+                    self.target.DrawTextLayout(
+                        D2D_POINT_2F {
+                            x: self.snap(rail - 11. - line.number_width),
+                            y,
+                        },
+                        &line.number,
+                        &self.brushes[if active { ACCENT } else { MUTED }],
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    );
+                }
             }
             self.draw_scope(i, line, y, focused)?;
             for &offset in &line.guides {
@@ -986,6 +995,8 @@ mod tests {
             ligatures: false,
             recovery: false,
             line: 68,
+            indent: 0,
+            hide_numbers: false,
             font_size: 14.,
             dark: false,
             colors: [0xabcdef; 12],
@@ -1049,6 +1060,8 @@ mod tests {
             ligatures: false,
             recovery: false,
             line: 1,
+            indent: 0,
+            hide_numbers: false,
             font_size: 14.,
             dark: false,
             colors: [0xabcdef; 12],
@@ -1108,6 +1121,8 @@ mod tests {
         std::fs::write(&path, "(中文)\n\t\tlet x = 42;\n中🦀\t  x  \n")?;
         let mut session = Session::new(Document::open(path)?, 1)?;
         let config = NativeConfig {
+            indent: 0,
+            hide_numbers: false,
             font_size: 13.,
             locale: "zh-CN".into(),
             dark: true,

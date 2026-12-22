@@ -76,15 +76,7 @@ pub(crate) const AGENT_DEFINITIONS: [AgentDefinition; 7] = [
     },
 ];
 
-/// Inspect the AI coding CLIs Krosna can launch from the current system PATH.
-#[tauri::command]
-pub async fn inspect_agent_clis() -> Result<Vec<AgentCliInfo>, String> {
-    tauri::async_runtime::spawn_blocking(inspect_agent_clis_sync)
-        .await
-        .map_err(|error| format!("Agent detection background task failed: {error}"))
-}
-
-fn inspect_agent_clis_sync() -> Vec<AgentCliInfo> {
+pub(crate) fn inspect_agent_clis_sync() -> Vec<AgentCliInfo> {
     let checked_at = chrono::Utc::now().timestamp_millis();
 
     AGENT_DEFINITIONS
@@ -93,7 +85,7 @@ fn inspect_agent_clis_sync() -> Vec<AgentCliInfo> {
         .collect()
 }
 
-fn inspect_agent(definition: &AgentDefinition, checked_at: i64) -> AgentCliInfo {
+pub(crate) fn inspect_agent(definition: &AgentDefinition, checked_at: i64) -> AgentCliInfo {
     let Some(executable_path) = find_executable(definition.command) else {
         return AgentCliInfo {
             id: definition.id,

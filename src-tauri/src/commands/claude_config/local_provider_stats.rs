@@ -124,6 +124,25 @@ fn insert_event(
     }
 }
 
+fn read_qoder_transcripts(
+    files: &[PathBuf],
+) -> Result<Vec<(String, ParsedAgentUsageEvent)>, String> {
+    let mut events = Vec::new();
+    for path in files {
+        let file = fs::File::open(path).map_err(|e| format!("读取 Qoder CLI 会话失败: {e}"))?;
+        for line in BufReader::new(file).lines() {
+            let line = line.map_err(|e| format!("读取 Qoder CLI 记录失败: {e}"))?;
+            let Ok(record) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if let Some(event) = qoder_cli_event(&record) {
+                events.push(event);
+            }
+        }
+    }
+    Ok(events)
+}
+
 pub(super) fn build_qoder_stats(
     database_paths: Vec<PathBuf>,
     transcript_files: Vec<PathBuf>,
@@ -146,18 +165,19 @@ pub(super) fn build_qoder_stats(
             }
         }
     }
-    for path in transcript_files {
-        let file = fs::File::open(&path).map_err(|e| format!("读取 Qoder CLI 会话失败: {e}"))?;
-        for line in BufReader::new(file).lines() {
-            let line = line.map_err(|e| format!("读取 Qoder CLI 记录失败: {e}"))?;
-            let Ok(record) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if let Some((key, event)) = qoder_cli_event(&record) {
+    std::thread::scope(|scope| {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(3));
+        let jobs: Vec<_> = transcript_files
+            .chunks(transcript_files.len().div_ceil(workers).max(1))
+            .map(|files| scope.spawn(move || read_qoder_transcripts(files)))
+            .collect();
+        for job in jobs {
+            for (key, event) in job.join().map_err(|_| "Qoder CLI")?? {
                 insert_event(&mut cli_events, key, event);
             }
         }
-    }
+        Ok::<_, String>(())
+    })?;
     let cli_sessions = cli_events
         .values()
         .map(|event| event.session_id.clone())
@@ -385,9 +405,7 @@ fn collect_named_files(
         let kind = entry.file_type().map_err(|e| e.to_string())?;
         if kind.is_dir() {
             collect_named_files(&entry.path(), file_name, files)?;
-        } else if kind.is_file()
-            && entry.file_name().to_str() == Some(file_name)
-        {
+        } else if kind.is_file() && entry.file_name().to_str() == Some(file_name) {
             files.insert(local_path_key(&entry.path()), entry.path());
         }
     }
@@ -456,14 +474,15 @@ fn record_grok_usage_entry(
     let hour_key = local_hour_string(&timestamp);
     for (model, breakdown, calls) in items {
         let message_count = calls.max(1);
-        let activity = aggregate
-            .daily_activity
-            .entry(date_key.clone())
-            .or_insert(AgentUsageDailyActivity {
-                date: date_key.clone(),
-                message_count: 0,
-                session_count: 0,
-            });
+        let activity =
+            aggregate
+                .daily_activity
+                .entry(date_key.clone())
+                .or_insert(AgentUsageDailyActivity {
+                    date: date_key.clone(),
+                    message_count: 0,
+                    session_count: 0,
+                });
         activity.message_count += message_count;
         aggregate.total_messages += message_count;
         *aggregate.hour_counts.entry(hour_key.clone()).or_insert(0) += message_count;
@@ -559,8 +578,13 @@ pub(super) fn build_grok_stats(
                 else {
                     continue;
                 };
-                if record_grok_usage_entry(&mut aggregate, &mut sessions, &session_id, timestamp, turn)
-                {
+                if record_grok_usage_entry(
+                    &mut aggregate,
+                    &mut sessions,
+                    &session_id,
+                    timestamp,
+                    turn,
+                ) {
                     recorded = true;
                 }
             }

@@ -88,6 +88,29 @@ fn parse_installer_preference(value: &str) -> Result<bool, String> {
     }
 }
 
+/// 原生设置页读取实际菜单，开发版启动时不改动已安装版本的注册项。
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+pub fn explorer_context_menu_enabled() -> Result<bool, String> {
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    for target in [ExplorerVerbTarget::Folder, ExplorerVerbTarget::FolderBackground] {
+        let Some(menu) = open_optional_current_user_key(target.menu_key())? else {
+            return Ok(false);
+        };
+        let Some(key) = open_optional_current_user_key(&command_key(target))? else {
+            return Ok(false);
+        };
+        let owner = read_optional_registry_string(&menu, OWNER_VALUE_NAME, "KrosnaOwner")?;
+        let command = read_optional_registry_string(&key, "", "command")?;
+        if command.as_deref().is_none_or(str::is_empty)
+            || !should_remove_menu(owner.as_deref(), command.as_deref(), &executable, target)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Updates the current user's Explorer context-menu integration.
 ///
 /// This intentionally does not run during ordinary startup when the setting

@@ -1,7 +1,11 @@
 mod comparison;
+pub(crate) mod git_graph;
 mod git_panel;
-mod git_sidebar;
+mod git_generation;
+pub(crate) mod git_sidebar;
+mod network;
 mod pages;
+pub(crate) mod settings;
 use super::{
     git,
     input::Input,
@@ -37,21 +41,41 @@ pub(super) struct Tools {
     graph: bool,
     folded: [bool; 3],
     selected_stage: Option<bool>,
-    pub(super) raw: std::collections::HashSet<usize>,
-    prefs: &'static str,
+    pub(super) markdown: std::collections::HashMap<usize, crate::documents::ViewState>,
+    pub(super) show_stale: bool,
+    explorer_menu: settings::ExplorerMenu,
+    about_copied: Option<std::time::Instant>,
+    about: Option<settings::AboutDetail>,
+    about_gpu: settings::AboutGpu,
+    profile_editor: Option<settings::ProfileEditor>,
+    ext: settings::extensions::State,
+    pub(crate) notif_state: settings::NotificationSettingsState,
+    fetch_timer: Option<gpui::Task<()>>,
+    pub(crate) pref_menu: Option<&'static str>,
+    pub(crate) prefs: &'static str,
+    pub(crate) network: network::State,
+    files_admin: settings::FileAdmin,
+    hook_filter: Entity<Input>,
+    file_filter: Entity<Input>,
+    file_name: Entity<Input>,
     fields: [Entity<Input>; 5],
     section: Section,
     pub(crate) git: Option<git::Snapshot>,
+    generating_commit: bool,
     pub(super) git_busy: bool,
-    git_message: String,
-    pub(crate) git_error: String,
     pub(crate) split: bool,
     diff_scroll: gpui::ScrollHandle,
     hunk: usize,
     conflicts: Option<Vec<git::conflict::Block>>,
     patch: String,
     selected: String,
+    pub(crate) graph_state: git_graph::GraphState,
     serial: usize,
+    pub(crate) admin: settings::SessionAdmin,
+    search_filter: Entity<Input>,
+    search_scroll: gpui::ScrollHandle,
+    search_debounce: Option<gpui::Task<()>>,
+    search_focus_init: bool,
     options: search::Options,
     results: search::Results,
     cancel: Arc<AtomicBool>,
@@ -62,13 +86,102 @@ pub(super) struct Tools {
 }
 impl Tools {
     pub fn new(theme: Theme, cx: &mut Context<Workbench>) -> Self {
-        let fields = std::array::from_fn(|_| {
-            let input = cx.new(|cx| Input::new(theme, "", cx));
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        let fields = std::array::from_fn(|index| {
+            let input = cx.new(|cx| {
+                if index == 0 {
+                    let mut v = Input::multiline(theme, "", cx);
+                    v.borderless = true;
+                    v.font_size = 13.;
+                    v.height = Some(66.);
+                    v
+                } else if index == 2 {
+                    let mut v = Input::new(theme, "", cx);
+                    v.borderless = true;
+                    v.monospace = true;
+                    v.font_size = 13.;
+                    v.height = Some(28.);
+                    v
+                } else {
+                    Input::new(theme, "", cx)
+                }
+            });
+            cx.observe(&input, move |this, _, cx| {
+                if index == 2 && this.tools.page == Some(Command::Search) {
+                    this.schedule_search(cx);
+                }
+                if index == 4
+                    && this.tools.page == Some(Command::Settings)
+                    && matches!(this.current_settings_key(cx), "hooks" | "mcpServers")
+                    && this.tools.ext.is_empty()
+                {
+                    this.scan_extensions(cx);
+                }
+                if index == 4
+                    && this.tools.page == Some(Command::Settings)
+                    && this.current_settings_key(cx) != this.tools.files_admin.section
+                {
+                    this.sync_file_admin(cx);
+                }
+                if index == 4
+                    && this.tools.page == Some(Command::Settings)
+                    && this.tools.admin.stats.is_empty()
+                    && this.current_settings_key(cx) == "searchIndex"
+                {
+                    this.start_index_scan(false, cx);
+                }
+                if index == 4
+                    && this.tools.page == Some(Command::Settings)
+                    && this.agent_panel.checked.is_none()
+                    && this.current_settings_key(cx) == "agents"
+                {
+                    this.scan_agents(false, cx);
+                }
+                cx.notify()
+            })
+            .detach();
             input
         });
+        let search_filter = cx.new(|cx| {
+            let mut v = Input::new(theme, "", cx);
+            v.monospace = true;
+            v.font_size = 12.;
+            v.height = Some(26.);
+            v
+        });
+        cx.observe(&search_filter, |this, _, cx| {
+            if this.tools.page == Some(Command::Search) {
+                this.schedule_search(cx);
+            }
+            cx.notify()
+        })
+        .detach();
+        let hook_filter = cx.new(|cx| Input::new(theme, "", cx));
+        cx.observe(&hook_filter, |_, _, cx| cx.notify()).detach();
+        let file_filter = cx.new(|cx| Input::new(theme, "", cx));
+        cx.observe(&file_filter, |_, _, cx| cx.notify()).detach();
+        let network = network::State::new(theme, cx);
         Self {
+            network,
+            files_admin: Default::default(),
+            hook_filter,
+            file_filter,
+            file_name: cx.new(|cx| Input::new(theme, "", cx)),
+            admin: settings::SessionAdmin::new(theme, cx),
+            search_filter,
+            search_scroll: gpui::ScrollHandle::new(),
+            search_debounce: None,
+            search_focus_init: false,
+            show_stale: false,
+            profile_editor: None,
+            ext: Default::default(),
+            notif_state: Default::default(),
+            fetch_timer: None,
+            pref_menu: None,
             prefs: "general",
+            about: None,
+            about_gpu: Default::default(),
+            explorer_menu: Default::default(),
+            about_copied: None,
             fields,
             page: None,
             inline_diff: false,
@@ -76,18 +189,18 @@ impl Tools {
             graph: false,
             folded: [false; 3],
             selected_stage: None,
-            raw: Default::default(),
+            markdown: Default::default(),
             section: Section::Changes,
             git: None,
+            generating_commit: false,
             git_busy: false,
-            git_message: String::new(),
-            git_error: String::new(),
             split: true,
             diff_scroll: gpui::ScrollHandle::new(),
             hunk: 0,
             conflicts: None,
             patch: String::new(),
             selected: String::new(),
+            graph_state: git_graph::GraphState::default(),
             serial: 0,
             options: Default::default(),
             results: Default::default(),
@@ -102,7 +215,7 @@ impl Tools {
         self.cancel.store(true, Ordering::Relaxed);
         *self = Self::new(theme, cx);
     }
-    fn field(&self) -> Option<&Entity<Input>> {
+    pub(super) fn field(&self) -> Option<&Entity<Input>> {
         let index = match self.page? {
             Command::Git => match self.section {
                 Section::Changes => 0,
@@ -117,49 +230,8 @@ impl Tools {
         Some(&self.fields[index])
     }
 }
-fn row() -> Div {
-    div().flex().items_center().flex_none().gap_2()
-}
-fn column() -> Div {
-    div().flex().flex_col().min_h_0().min_w_0()
-}
-pub(super) fn button(
-    t: Theme,
-    id: impl Into<gpui::ElementId>,
-    label: impl IntoElement,
-    selected: bool,
-) -> gpui::Stateful<Div> {
-    row()
-        .id(id)
-        .justify_center()
-        .h(px(30.))
-        .px_2()
-        .rounded_md()
-        .cursor_pointer()
-        .border_1()
-        .text_color(t.text)
-        .border_color(if selected { t.accent } else { t.border })
-        .bg(if selected { t.hover } else { t.panel })
-        .hover(move |s| s.bg(t.hover).border_color(t.accent))
-        .child(label)
-}
-fn heading(label: String) -> Div {
-    div()
-        .flex_none()
-        .text_size(px(14.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(label)
-}
-fn card(t: Theme) -> Div {
-    column()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .bg(t.panel)
-        .text_color(t.text)
-        .border_1()
-        .border_color(t.border)
-}
+pub(super) use super::ui::toggle_button as button;
+use super::ui::{card, col as column, row_gap as row, subheading as heading};
 impl Workbench {
     fn translated_error(&self, e: &str) -> String {
         self.labels
@@ -176,7 +248,42 @@ impl Workbench {
         };
         self.hover = None;
         if cmd == Command::Settings {
+            self.tools.about = None;
+            self.agent_panel.details = None;
+            self.tools.pref_menu = None;
+            self.tools.fields[4].update(cx, |input, cx| input.set("", cx));
             self.settings_placeholder(cx);
+            self.sync_network_inputs(cx);
+            if self.tools.page.is_some() {
+                self.tools.about_gpu.prepare(cx);
+                self.sync_file_admin(cx);
+            }
+            if self.tools.page.is_some() {
+                self.sync_explorer_menu(None, cx);
+            }
+            if self.tools.page.is_some() && self.tools.prefs == "agents" {
+                self.scan_agents(false, cx);
+            } else if self.tools.page.is_some()
+                && matches!(self.tools.prefs, "hooks" | "mcpServers")
+            {
+                self.scan_extensions(cx);
+            } else if self.tools.page.is_some() && self.tools.prefs == "notifications" {
+                self.load_remote_notification_status(cx);
+            }
+        }
+        if cmd == Command::Search && self.tools.page == Some(Command::Search) {
+            self.tools.search_focus_init = true;
+            let query_ph = self.gs("placeholder");
+            let filter_ph = self.gs("includePlaceholder");
+            self.tools.fields[2].update(cx, |input, cx| {
+                input.placeholder = query_ph;
+                input.select_all(cx);
+            });
+            self.tools.search_filter.update(cx, |input, cx| {
+                input.placeholder = filter_ph;
+                input.theme = self.theme;
+                cx.notify();
+            });
         }
         for input in &self.tools.fields {
             input.update(cx, |field, cx| {
@@ -184,13 +291,60 @@ impl Workbench {
                 cx.notify();
             });
         }
+        for input in [
+            &self.tools.admin.query,
+            &self.tools.admin.exclude,
+            &self.tools.search_filter,
+            &self.tools.network.proxy_url,
+            &self.tools.network.no_proxy,
+        ] {
+            input.update(cx, |field, cx| {
+                field.theme = self.theme;
+                cx.notify();
+            });
+        }
+        if self.tools.page == Some(Command::Settings)
+            && self.current_settings_key(cx) == "searchIndex"
+        {
+            self.start_index_scan(false, cx);
+        }
         if self.tools.page == Some(Command::Git) && !self.tools.git_busy {
             self.git_run(git::Action::Refresh, cx);
         }
         cx.notify();
     }
-    pub(super) fn page_focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn page_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if w.has_active_prompt() {
+            return;
+        }
+        if self.tools.page == Some(Command::Search) {
+            if self.tools.search_focus_init {
+                self.tools.search_focus_init = false;
+                self.tools.fields[2].focus_handle(cx).focus(w, cx);
+            } else if !self.tools.fields[2].focus_handle(cx).is_focused(w)
+                && !self.tools.search_filter.focus_handle(cx).is_focused(w)
+                && !self.focus.is_focused(w)
+            {
+                self.focus.focus(w, cx);
+            }
+            return;
+        }
+        if self.tools.page == Some(Command::Settings) {
+            if let Some(modal) = &mut self.tools.notif_state.modal {
+                if modal.focus_init {
+                    modal.focus_init = false;
+                    modal.webhook.focus_handle(cx).focus(w, cx);
+                } else if !modal.webhook.focus_handle(cx).is_focused(w)
+                    && !modal.secret.focus_handle(cx).is_focused(w)
+                    && !self.focus.is_focused(w)
+                {
+                    self.focus.focus(w, cx);
+                }
+                return;
+            }
+            if !self.focus.contains_focused(w, cx) {
+                self.focus.focus(w, cx);
+            }
             return;
         }
         let focus = self
@@ -202,6 +356,25 @@ impl Workbench {
             focus.focus(w, cx);
         }
     }
+    fn focused_settings_field(&self, w: &Window, cx: &Context<Self>) -> Option<&Entity<Input>> {
+        [
+            &self.tools.hook_filter,
+            &self.tools.file_filter,
+            &self.tools.file_name,
+            &self.tools.fields[4],
+            &self.tools.admin.query,
+            &self.tools.admin.exclude,
+        ]
+        .into_iter()
+        .chain(&self.voice.fields)
+        .find(|field| field.focus_handle(cx).is_focused(w))
+    }
+
+    pub(super) fn settings_modal_open(&self) -> bool {
+        self.tools.page == Some(Command::Settings)
+            && (self.tools.ext.editor_open() || self.tools.notif_state.modal_open())
+    }
+
     pub(super) fn page_key(
         &mut self,
         e: &KeyDownEvent,
@@ -209,30 +382,139 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         let k = &e.keystroke;
-        if self.tools.field().is_some_and(|f| f.read(cx).composing()) {
+        if self.tools.page == Some(Command::Settings) {
+            if self
+                .focused_settings_field(w, cx)
+                .is_some_and(|f| f.read(cx).composing())
+            {
+                return false;
+            }
+            if let Some(handled) = self.ext_key(k, w, cx) {
+                return handled;
+            }
+        }
+        if self.tools.field().is_some_and(|f| f.read(cx).composing())
+            || (self.tools.page == Some(Command::Search)
+                && self.tools.search_filter.read(cx).composing())
+        {
             return false;
         }
+        if self.tools.page == Some(Command::Settings) && self.tools.notif_state.modal_open() {
+            if self.tools.notif_state.modal_composing(cx) {
+                return false;
+            }
+            match k.key.as_str() {
+                "escape" if !self.tools.notif_state.modal_saving() => {
+                    self.tools.notif_state.modal = None;
+                    cx.notify();
+                    return true;
+                }
+                "enter" if !self.tools.notif_state.modal_saving() => {
+                    self.save_webhook_modal(cx);
+                    return true;
+                }
+                "tab" => {
+                    if let Some(modal) = &self.tools.notif_state.modal {
+                        if modal.webhook.focus_handle(cx).is_focused(w) {
+                            modal.secret.focus_handle(cx).focus(w, cx);
+                        } else {
+                            modal.webhook.focus_handle(cx).focus(w, cx);
+                        }
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
+        }
         if k.key == "escape" {
-            self.tools.page = None;
+            if self.tools.page == Some(Command::Settings) && self.tools.pref_menu.take().is_some() {
+                cx.notify();
+                return true;
+            }
+            if self.tools.page == Some(Command::Settings)
+                && self.focused_settings_field(w, cx).is_some()
+            {
+                self.focus.focus(w, cx);
+                cx.notify();
+                return true;
+            }
+            if self.tools.page == Some(Command::Settings)
+                && self.current_settings_key(cx) == "about"
+                && self.tools.about.take().is_some()
+            {
+                self.tools.about_copied = None;
+                cx.notify();
+                return true;
+            }
+            if self.tools.page != Some(Command::Settings)
+                || ((self.current_settings_key(cx) != "git"
+                    || self.tools.profile_editor.take().is_none())
+                    && (self.current_settings_key(cx) != "agents"
+                        || self.agent_panel.details.take().is_none()))
+            {
+                self.tools.page = None;
+            }
             cx.notify();
             return true;
         }
+        if self.tools.page == Some(Command::Search) {
+            if k.modifiers.alt && !k.modifiers.control {
+                match k.key.as_str() {
+                    "c" => {
+                        self.tools.options.sensitive = !self.tools.options.sensitive;
+                        self.search_now(cx);
+                        return true;
+                    }
+                    "w" => {
+                        self.tools.options.whole_word = !self.tools.options.whole_word;
+                        self.search_now(cx);
+                        return true;
+                    }
+                    "r" => {
+                        self.tools.options.regex = !self.tools.options.regex;
+                        self.search_now(cx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            match k.key.as_str() {
+                "up" | "down" => {
+                    let count = self.tools.results.hits.len();
+                    if count > 0 {
+                        let cur = self.tools.hit.unwrap_or(0);
+                        let next = if k.key == "down" {
+                            (cur + 1) % count
+                        } else {
+                            (cur + count - 1) % count
+                        };
+                        self.tools.search_scroll.scroll_to_item(next);
+                        self.select_hit(next, cx);
+                        return true;
+                    }
+                }
+                "enter" => {
+                    if self.tools.hit.is_some() && !self.tools.results.hits.is_empty() {
+                        self.open_selected_hit(!k.modifiers.control, w, cx);
+                    } else {
+                        self.search_now(cx);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if k.key == "enter" {
             match self.tools.page {
-                Some(Command::Search) => self.search_now(cx),
-                Some(Command::Commands) => {
-                    self.run_prompt(self.tools.fields[3].read(cx).text(), w, cx)
-                }
                 Some(Command::Git) if k.modifiers.control => self.git_submit(w, cx),
                 _ => return false,
             }
             return true;
         }
-        if k.modifiers.control && !k.modifiers.alt {
-            if let Some(&(cmd, _, _, _)) = COMMANDS
-                .iter()
-                .find(|item| item.2 == k.key && PAGES.contains(&item.0))
-            {
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
+            if let Some(&(cmd, _, _, _)) = COMMANDS.iter().find(|item| {
+                item.2 == k.key && crate::shortcuts::legacy(item.0) && PAGES.contains(&item.0)
+            }) {
                 self.action(cmd, cx);
                 return true;
             }
@@ -250,18 +532,24 @@ impl Workbench {
         let nav = row()
             .h(px(40.))
             .child(
-                button(t, "dismiss", self.t("backFile"), false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.tools.page = None;
-                        cx.notify();
-                    },
-                )),
+                button(
+                    t,
+                    "dismiss",
+                    row()
+                        .child(crate::shell::symbol("back", 15.))
+                        .child(self.t("backFile")),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tools.page = None;
+                    cx.notify();
+                })),
             )
+            .child(div().h(px(14.)).w(px(1.)).bg(t.card_border))
             .child(heading(self.t(page.info().0)))
             .px_2()
             .border_b_1()
             .border_color(t.card_border)
-            .when(left > crate::layout::RAIL, |d| d.rounded_l(px(0.)).border_l(px(0.)))
             .child(div().flex_1())
             .child(
                 row()
@@ -276,9 +564,7 @@ impl Workbench {
             );
         let body = match page {
             Command::Git => self.git_view(cx),
-            Command::Settings => self.settings_view(cx),
-            Command::Commands => self.commands_view(cx),
-            _ => self.search_view(cx),
+            _ => self.settings_view(height, cx),
         };
         column()
             .absolute()
@@ -287,8 +573,12 @@ impl Workbench {
             .right(px(crate::layout::INSET))
             .h(px((height - TITLE - crate::layout::STATUS).max(0.)))
             .rounded_lg()
+            .overflow_hidden()
             .border_1()
             .border_color(t.card_border)
+            .when(left > crate::layout::RAIL, |d| {
+                d.rounded_l(px(0.)).border_l(px(0.))
+            })
             .bg(t.panel)
             .when(page != Command::Settings, |d| d.px_4().pb_4())
             .child(nav)
@@ -297,4 +587,22 @@ impl Workbench {
             })
             .child(body)
     }
+}
+
+pub(super) fn check_about_escape(
+    view: &Entity<Workbench>,
+    window: gpui::AnyWindowHandle,
+    cx: &mut gpui::AsyncApp,
+) {
+    window
+        .update(cx, |_, w, cx| {
+            view.update(cx, |this, cx| {
+                this.tools.about = Some(settings::AboutDetail::License);
+                this.focus.focus(w, cx);
+            });
+            assert!(w.dispatch_keystroke(gpui::Keystroke::parse("escape").expect("escape"), cx));
+            assert!(view.read(cx).tools.about.is_none());
+            assert_eq!(view.read(cx).tools.page, Some(Command::Settings));
+        })
+        .expect("about back");
 }

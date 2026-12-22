@@ -344,5 +344,5 @@ pub(crate) fn collect_codex_session_files() -> Vec<PathBuf> {
 }
 
 fn usage_overview(database: &Database) -> AgentUsageOverview {
-    claude_config::build_agent_usage_overview(sync_codex_usage_history(database))
+    claude_config::build_agent_usage_overview(|| sync_codex_usage_history(database))
 }

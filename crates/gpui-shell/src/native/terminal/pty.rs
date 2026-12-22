@@ -13,9 +13,70 @@ use std::{
 };
 use vt100::{Parser, Screen};
 
-pub type Grid = Arc<Mutex<Parser<Reports>>>;
-pub struct Reports(mpsc::SyncSender<String>);
+pub type Grid = Arc<Mutex<VersionedGrid>>;
+pub struct VersionedGrid {
+    parser: Parser<Reports>,
+    pub revision: u64,
+}
+
+impl VersionedGrid {
+    pub fn new(parser: Parser<Reports>) -> Self {
+        Self {
+            parser,
+            revision: 0,
+        }
+    }
+    // 只读命中检测允许临时查看回滚位置，不使渲染缓存失效。
+    pub(super) fn link(&mut self, pos: super::Position) -> Option<super::links::Link> {
+        super::links::at(&mut self.parser, pos)
+    }
+}
+impl std::ops::Deref for VersionedGrid {
+    type Target = Parser<Reports>;
+    fn deref(&self) -> &Self::Target {
+        &self.parser
+    }
+}
+
+impl std::ops::DerefMut for VersionedGrid {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = self.revision.wrapping_add(1);
+        &mut self.parser
+    }
+}
+pub struct Reports(
+    pub(super) mpsc::SyncSender<String>,
+    pub(super) super::links::Osc,
+    pub(super) Option<super::completion::Watcher>,
+    pub(super) Option<super::activity::Tracker>,
+);
+impl VersionedGrid {
+    pub(super) fn with_activity(&mut self, f: impl FnOnce(&mut super::activity::Tracker, &Screen)) {
+        if let Some(mut tracker) = self.parser.callbacks_mut().3.take() {
+            f(&mut tracker, self.parser.screen());
+            self.parser.callbacks_mut().3 = Some(tracker);
+        }
+    }
+}
 impl vt100::Callbacks for Reports {
+    fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
+        if let Some(tracker) = &mut self.3 {
+            tracker.title(title);
+        }
+    }
+    fn unhandled_osc(&mut self, screen: &mut Screen, params: &[&[u8]]) {
+        if let (Some(tracker), [b"7501", data]) = (&mut self.3, params) {
+            if *data == b"?" {
+                let _ = self.0.try_send("\x1b]7501;?\x1b\\".into());
+            } else if let Ok(data) = std::str::from_utf8(data) {
+                tracker.program(data);
+            }
+        }
+        if let Some(watcher) = &mut self.2 {
+            watcher.receive(params, std::time::Instant::now());
+        }
+        self.1.receive(screen, params)
+    }
     fn unhandled_csi(
         &mut self,
         screen: &mut Screen,
@@ -31,6 +92,14 @@ impl vt100::Callbacks for Reports {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct HookEnv {
+    pub session_id: String,
+    pub project_path: PathBuf,
+    pub port: u16,
+    pub token: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Starting,
@@ -44,6 +113,14 @@ impl Status {
     }
 }
 fn executable(names: &[&str]) -> Option<PathBuf> {
+    if let Some(path) = names
+        .iter()
+        .find_map(|name| crate::agents::find_executable(name))
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Some(path);
+    }
     let mut dirs: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|d| d.is_absolute())
         .collect();
@@ -130,9 +207,30 @@ fn command(
     palette: usize,
     version: bool,
     effort: usize,
+    prompt: Option<&str>,
+    flags: Vec<&'static str>,
+    session_args: Vec<String>,
 ) -> Result<CommandBuilder, String> {
+    let prompt_flag = match agent {
+        Agent::Antigravity => Some("-i"),
+        Agent::Pi => Some("--"),
+        Agent::Qoder => Some("--prompt-interactive"),
+        Agent::OpenCode => Some("--prompt"),
+        _ => None,
+    };
     let names = names(agent);
-    let effort = crate::model::effort(effort).filter(|_| agent == Agent::Codex && !version);
+    let flags = if version {
+        vec![]
+    } else if flags.is_empty() {
+        crate::agent_options::Options::default().args(agent, false, effort)
+    } else {
+        flags
+    };
+    let bridge = if !version && agent == Agent::Claude {
+        crate::claude_meter::settings(cwd)
+    } else {
+        None
+    };
     let mut cmd = match agent {
         Agent::Cmd => {
             let mut cmd = CommandBuilder::new(system("cmd.exe"));
@@ -141,7 +239,7 @@ fn command(
         }
         Agent::PowerShell => {
             let mut cmd = CommandBuilder::new(powershell());
-            cmd.args(["-NoLogo", "-NoProfile"]);
+            cmd.arg("-NoLogo");
             cmd
         }
         _ => {
@@ -151,36 +249,81 @@ fn command(
                 Some("exe" | "com")
             ) {
                 let mut cmd = CommandBuilder::new(path);
+                cmd.args(flags.iter().copied());
                 if version {
                     cmd.arg("--version");
-                } else if let Some(level) = effort {
-                    cmd.arg("-c");
-                    cmd.arg(format!("model_reasoning_effort={level}"));
+                }
+                if let Some(file) = &bridge {
+                    cmd.arg("--settings");
+                    cmd.arg(file);
+                }
+                if !version {
+                    cmd.args(session_args.iter());
+                }
+                if let Some(text) = prompt {
+                    if let Some(flag) = prompt_flag {
+                        cmd.arg(flag);
+                    }
+                    cmd.arg(text);
                 }
                 cmd
             } else {
                 // npm 入口路径作为数据传入，不拼接项目路径或用户输入到命令文本。
                 let mut cmd = CommandBuilder::new(powershell());
                 cmd.env("KROSNA_AGENT_ENTRY", path);
-                if let Some(level) = effort {
-                    cmd.env("KROSNA_EFFORT", level);
+                if let Some(file) = &bridge {
+                    cmd.env("KROSNA_CLAUDE_SETTINGS", file);
                 }
-                cmd.args([
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-Command",
-                    if version {
-                        "& $env:KROSNA_AGENT_ENTRY --version; exit $LASTEXITCODE"
-                    }else if effort.is_some(){
-"& $env:KROSNA_AGENT_ENTRY -c model_reasoning_effort=$env:KROSNA_EFFORT; exit $LASTEXITCODE"
-} else {
-                        "& $env:KROSNA_AGENT_ENTRY; exit $LASTEXITCODE"
-                    },
-                ]);
+                let start = if version {
+                    "& $env:KROSNA_AGENT_ENTRY --version; exit $LASTEXITCODE"
+                } else if let Some(text) = prompt {
+                    cmd.env("KROSNA_INITIAL_PROMPT", text);
+                    if let Some(flag) = prompt_flag {
+                        cmd.env("KROSNA_PROMPT_FLAG", flag);
+                    } else {
+                        cmd.env_remove("KROSNA_PROMPT_FLAG");
+                    }
+                    "$p=$env:KROSNA_INITIAL_PROMPT; Remove-Item Env:KROSNA_INITIAL_PROMPT; if($env:KROSNA_PROMPT_FLAG){ & $env:KROSNA_AGENT_ENTRY $env:KROSNA_PROMPT_FLAG $p }else{ & $env:KROSNA_AGENT_ENTRY $p }; exit $LASTEXITCODE"
+                } else {
+                    "& $env:KROSNA_AGENT_ENTRY; exit $LASTEXITCODE"
+                };
+                // 仅插入静态白名单与经字符白名单校验的会话参数，提示词始终通过环境传递。
+                let safe_session = if version {
+                    String::new()
+                } else {
+                    session_args
+                        .iter()
+                        .filter(|arg| {
+                            matches!(
+                                arg.as_str(),
+                                "--session-id" | "--resume" | "--continue" | "--session" | "resume"
+                            ) || model::valid_session_id(arg)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let start = start.replace(
+                    "& $env:KROSNA_AGENT_ENTRY",
+                    &format!(
+                        "& $env:KROSNA_AGENT_ENTRY {} {} {}",
+                        flags.join(" "),
+                        if bridge.is_some() {
+                            "--settings $env:KROSNA_CLAUDE_SETTINGS"
+                        } else {
+                            ""
+                        },
+                        safe_session
+                    ),
+                );
+                cmd.args(["-NoLogo", "-NoProfile", "-Command", &start]);
                 cmd
             }
         }
     };
+    if bridge.is_some() {
+        cmd.env("KROSNA_GPUI_QUOTA", "1");
+    }
     cmd.cwd(cwd);
     configure_color(&mut cmd, version);
     cmd.env(
@@ -202,13 +345,36 @@ fn size(rows: u16, cols: u16) -> PtySize {
     }
 }
 pub struct Process {
+    pub(super) reports: Option<async_channel::Receiver<super::completion::Report>>,
+    scrollback: usize,
     pub input: mpsc::SyncSender<String>,
     pub grid: Grid,
+    pub output: Arc<std::sync::atomic::AtomicBool>,
+    pub visible: Arc<std::sync::atomic::AtomicBool>,
     pub status: Arc<Mutex<Status>>,
     pub resize: mpsc::Sender<(u16, u16)>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Process {
+    pub(super) fn history(rows: u16, cols: u16, scrollback: usize, data: &[u8]) -> Self {
+        let (input, _) = mpsc::sync_channel(1);
+        let mut parser = Parser::new_with_callbacks(rows, cols, scrollback,
+            Reports(input.clone(), Default::default(), None, None));
+        parser.process(data);
+        parser.screen_mut().set_scrollback(0);
+        Self {
+            reports: None,
+            input, scrollback,
+            grid: Arc::new(Mutex::new(VersionedGrid::new(parser))),
+            visible: Default::default(),
+            output: Default::default(),
+            status: Arc::new(Mutex::new(Status::Exited(0))),
+            resize: mpsc::channel().0,
+            worker: None,
+        }
+    }
+
+    #[cfg(test)]
     pub fn start(
         root: PathBuf,
         cwd: PathBuf,
@@ -217,15 +383,52 @@ impl Process {
         version: bool,
         effort: usize,
     ) -> Result<(Self, async_channel::Receiver<()>), String> {
+        Self::start_with(
+            root,
+            cwd,
+            agent,
+            palette,
+            version,
+            effort,
+            None,
+            4096,
+            Default::default(),
+            vec![],
+            vec![],
+            None,
+        )
+    }
+    pub fn start_with(
+        root: PathBuf,
+        cwd: PathBuf,
+        agent: Agent,
+        palette: usize,
+        version: bool,
+        effort: usize,
+        script: Option<String>,
+        scrollback: usize,
+        proxy: crate::network_proxy::NetworkProxySettings,
+        flags: Vec<&'static str>,
+        session_args: Vec<String>,
+        hook_env: Option<HookEnv>,
+    ) -> Result<(Self, async_channel::Receiver<()>), String> {
         let (input, rx) = mpsc::sync_channel::<String>(256);
         let (resize, control) = mpsc::channel();
         let (wake, events) = async_channel::bounded(1);
-        let grid = Arc::new(Mutex::new(Parser::new_with_callbacks(
+        let visible = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let has_output = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let received = has_output.clone();
+        let paint = visible.clone();
+        let integrated = cfg!(windows) && agent == Agent::PowerShell && script.is_none() && !version;
+        let (sender, reports) = async_channel::bounded(32);
+        let track = !version && !matches!(agent, Agent::PowerShell | Agent::Cmd);
+        let activity = track.then(|| super::activity::Tracker::new(agent, sender.clone()));
+        let grid = Arc::new(Mutex::new(VersionedGrid::new(Parser::new_with_callbacks(
             30,
             100,
-            4096,
-            Reports(input.clone()),
-        )));
+            scrollback,
+            Reports(input.clone(), Default::default(), integrated.then(|| super::completion::Watcher::new(sender)), activity),
+        ))));
         let status = Arc::new(Mutex::new(Status::Starting));
         let state = status.clone();
         let screen = grid.clone();
@@ -235,7 +438,61 @@ impl Process {
             .spawn(move || {
                 let run = || -> Result<u32, String> {
                     let cwd = model::inside(&root, &cwd).map_err(err)?;
-                    let cmd = command(agent, &cwd, palette, version, effort)?;
+                    // 插件在 CLI 启动时加载，必须先在 PTY 工作线程上完成升级。
+                    if hook_env.is_some() && matches!(agent, Agent::OpenCode | Agent::Pi) {
+                        if let Err(error) = crate::agent_hooks::ensure_agent_hook(agent) {
+                            eprintln!("ensure_agent_hook({agent:?}): {error}");
+                        }
+                    }
+                    let shell = matches!(agent, Agent::PowerShell | Agent::Cmd);
+                    let prompt = if shell { None } else { script.as_deref() };
+                    let mut cmd = command(
+                        agent,
+                        &cwd,
+                        palette,
+                        version,
+                        effort,
+                        prompt,
+                        flags,
+                        session_args,
+                    )?;
+                    if integrated {
+                        use crate::powershell_integration::*;
+                        cmd.env(POWERSHELL_COMPLETION_INTEGRATION_ENV, powershell_integration_script(None));
+                        cmd.args(["-NoExit", "-Command", POWERSHELL_COMPLETION_INTEGRATION_COMMAND]);
+                    } else if agent == Agent::PowerShell {
+                        cmd.arg("-NoProfile");
+                    }
+                    if let Some(hook) = hook_env {
+                        cmd.env("KROSNA_SESSION_ID", &hook.session_id);
+                        cmd.env("KROSNA_PROJECT_PATH", &hook.project_path);
+                        cmd.env("KROSNA_INGEST_PORT", hook.port.to_string());
+                        cmd.env("KROSNA_INGEST_TOKEN", &hook.token);
+                    }
+                    crate::network_proxy::apply_to_pty_command(&mut cmd, &proxy);
+                    if let Some(script) = script.filter(|_| shell) {
+                        if agent == Agent::Cmd {
+                            cmd.args(["/s", "/c", script.as_str()]);
+                        } else {
+                            // 以数据传递，避免二次解析引号、变量及中文路径。
+                            cmd.env("KROSNA_RUN_SCRIPT", script);
+                            cmd.args([
+                                "-Command",
+                                r#"
+$s = $env:KROSNA_RUN_SCRIPT
+Remove-Item Env:KROSNA_RUN_SCRIPT
+$global:LASTEXITCODE = 0
+try {
+    Write-Host "PS $PWD> $s"
+    . ([scriptblock]::Create($s))
+    $ok = $?
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (!$ok) { exit 1 }
+} catch { Write-Error $_; exit 1 }
+"#,
+                            ]);
+                        }
+                    }
                     let pair = portable_pty::native_pty_system()
                         .openpty(size(30, 100))
                         .map_err(err)?;
@@ -253,12 +510,23 @@ impl Process {
                                 }
                                 let Ok(mut parser) = output.lock() else { break };
                                 parser.process(&buffer[..n]);
+                                parser.with_activity(|tracker, screen| tracker.screen(screen));
+                                // 仅设置光标或清屏的启动序列不能替换历史预览。
+                                if !received.load(std::sync::atomic::Ordering::Relaxed)
+                                    && !parser.screen().contents().trim().is_empty()
+                                {
+                                    received.store(true, std::sync::atomic::Ordering::Release);
+                                }
                                 drop(parser);
-                                let _ = redraw.try_send(());
+                                // 隐藏后继续解析全部输出，启动、缩放和退出通知不受限制。
+                                if paint.load(std::sync::atomic::Ordering::Acquire) {
+                                    let _ = redraw.try_send(());
+                                }
                             }
                             let _ = redraw.try_send(());
                         })
                         .map_err(err)?;
+                    let writer_grid = screen.clone();
                     thread::Builder::new()
                         .name("native-pty-writer".into())
                         .spawn(move || {
@@ -266,12 +534,23 @@ impl Process {
                                 if bytes.is_empty() {
                                     break;
                                 }
+                                let user_input = track && !bytes.starts_with("\x1b]");
+                                if user_input {
+                                    if let Ok(mut grid) = writer_grid.lock() {
+                                        grid.with_activity(|tracker, screen| tracker.prepare(&bytes, screen));
+                                    }
+                                }
                                 if writer
                                     .write_all(bytes.as_bytes())
                                     .and_then(|_| writer.flush())
                                     .is_err()
                                 {
                                     break;
+                                }
+                                if user_input {
+                                    if let Ok(mut grid) = writer_grid.lock() {
+                                        grid.with_activity(|tracker, _| tracker.written(&bytes));
+                                    }
                                 }
                             }
                         })
@@ -295,6 +574,9 @@ impl Process {
                         match control.recv_timeout(Duration::from_millis(120)) {
                             Ok(mut new_size) => {
                                 for next in control.try_iter() {
+                                    if new_size == (0, 0) {
+                                        break;
+                                    }
                                     new_size = next
                                 }
                                 if new_size == (0, 0) {
@@ -334,14 +616,39 @@ impl Process {
             .map_err(err)?;
         Ok((
             Self {
+                reports: (integrated || track).then_some(reports),
                 input,
                 grid,
+                visible,
+                output: has_output,
                 status,
                 resize,
+                scrollback,
                 worker: Some(worker),
             },
             events,
         ))
+    }
+    pub fn resize_history(&mut self, limit: usize) {
+        if self.scrollback != limit {
+            if let Ok(mut parser) = self.grid.lock() {
+                parser.screen_mut().resize_history(limit);
+                self.scrollback = limit;
+            }
+        }
+    }
+    pub fn clear(&self) {
+        if let Ok(mut parser) = self.grid.lock() {
+            let (rows, cols) = parser.screen().size();
+            let watcher = parser.callbacks_mut().2.take();
+            let activity = parser.callbacks_mut().3.take();
+            **parser = Parser::new_with_callbacks(
+                rows,
+                cols,
+                self.scrollback,
+                Reports(self.input.clone(), Default::default(), watcher, activity),
+            );
+        }
     }
     pub fn status(&self) -> Status {
         self.status
@@ -378,6 +685,142 @@ mod tests {
             thread::sleep(Duration::from_millis(40));
         }
     }
+    #[test]
+    #[ignore = "local synthetic ConPTY echo"]
+    fn conpty_echo_latency() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = dunce::canonicalize(temp.path()).expect("root");
+        let (p, events) =
+            Process::start(root.clone(), root, Agent::Cmd, 0, false, 10000).expect("start");
+        p.visible.store(true, std::sync::atomic::Ordering::Release);
+        wait_for(&p, || p.status() == Status::Live);
+        let mut micros = Vec::new();
+        for i in 0..110 {
+            // 由 cmd 展开变量，以免将命令行本身误判为输出。
+            let command = format!("echo probe-%COMSPEC:~-7%-{i:03}\r");
+            let marker = format!("probe-cmd.exe-{i:03}");
+            let start = Instant::now();
+            p.input.send(command).expect("input");
+            loop {
+                if events.try_recv().is_ok()
+                    && p.grid.lock().is_ok_and(|g| {
+                        g.screen().contents().to_ascii_lowercase().contains(&marker)
+                    })
+                {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "missing {marker}");
+                thread::sleep(Duration::from_millis(1));
+            }
+            if i >= 10 {
+                micros.push(start.elapsed().as_micros());
+            }
+        }
+        micros.sort_unstable();
+        println!("queue_to_grid_us n=100 p50={} p95={} p99={} max={}",
+            micros[49], micros[94], micros[98], micros[99]);
+        p.input.send("exit 0\r".into()).expect("exit");
+        wait_for(&p, || p.status() == Status::Exited(0));
+    }
+
+    #[test]
+    #[ignore = "local synthetic ConPTY load"]
+    fn concurrent_conpty_load() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = dunce::canonicalize(temp.path()).expect("root");
+        for count in [1, 10, 30] {
+            let mut sessions = Vec::new();
+            for i in 0..count {
+                let (p, events) =
+                    Process::start(root.clone(), root.clone(), Agent::Cmd, 0, false, 0)
+                        .expect("start");
+                p.visible
+                    .store(i == 0, std::sync::atomic::Ordering::Release);
+                sessions.push((p, events));
+            }
+            for (p, _) in &sessions {
+                wait_for(p, || p.status() == Status::Live);
+            }
+            let started = Instant::now();
+            for (p, _) in &sessions {
+                p.input
+                    .send("for /L %i in (1,1,2000) do @echo load-%i\r".into())
+                    .expect("send");
+            }
+            for (p, events) in &sessions {
+                wait_for(p, || {
+                    p.grid
+                        .lock()
+                        .is_ok_and(|g| g.screen().contents().contains("load-2000"))
+                });
+                assert!(events.len() <= 1);
+            }
+            println!(
+                "sessions={count} last_row_ms={}",
+                started.elapsed().as_millis()
+            );
+            for (p, _) in &sessions {
+                p.input.send("exit 0\r".into()).expect("exit");
+            }
+            for (p, _) in &sessions {
+                wait_for(p, || p.status() == Status::Exited(0));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Windows PowerShell with PSReadLine and standard Enter binding"]
+    fn powershell_reports_hidden_command_completion() {
+        use super::super::completion::Report;
+        let temp = tempfile::tempdir().expect("temp");
+        let root = dunce::canonicalize(temp.path()).expect("root");
+        let (p, _events) = Process::start(root.clone(), root, Agent::PowerShell, 0, false, 0).expect("start");
+        let reports = p.reports.as_ref().expect("ordinary shell");
+        wait_for(&p, || !reports.is_empty());
+        assert_eq!(reports.try_recv(), Ok(Report::Integration(true)));
+        p.visible.store(false, std::sync::atomic::Ordering::Release);
+        p.input.send("Start-Sleep -Milliseconds 150\r".into()).expect("command");
+        wait_for(&p, || !reports.is_empty());
+        assert!(matches!(reports.try_recv(), Ok(Report::Finished(d, Some(0))) if d >= Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn hidden_pty_keeps_output_and_exit_and_coalesces_notifications() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = dunce::canonicalize(temp.path()).expect("root");
+        let (p, events) =
+            Process::start(root.clone(), root, Agent::Cmd, 0, false, 0).expect("start");
+        p.visible.store(false, std::sync::atomic::Ordering::Release);
+        wait_for(&p, || p.status().running() && !events.is_empty());
+        let _ = events.try_recv();
+        p.input
+            .send("for /L %i in (1,1,3000) do @echo row-%i\r".into())
+            .expect("input");
+        wait_for(&p, || {
+            p.grid
+                .lock()
+                .is_ok_and(|g| g.screen().contents().contains("row-3000"))
+        });
+        assert!(events.is_empty());
+        p.visible.store(true, std::sync::atomic::Ordering::Release);
+        p.input
+            .send("echo resumed-%COMSPEC:~-7%\r".into())
+            .expect("input");
+        wait_for(&p, || {
+            p.grid.lock().is_ok_and(|g| {
+                g.screen()
+                    .contents()
+                    .to_lowercase()
+                    .contains("resumed-cmd.exe")
+            }) && !events.is_empty()
+        });
+        assert_eq!(events.len(), 1);
+        p.visible.store(false, std::sync::atomic::Ordering::Release);
+        let _ = events.try_recv();
+        p.input.send("exit 7\r".into()).expect("exit");
+        wait_for(&p, || p.status() == Status::Exited(7) && !events.is_empty());
+    }
+
     #[test]
     fn conpty_resize_echo_and_exit_in_unicode_working_directory() {
         let temp = tempfile::tempdir().expect("temp");

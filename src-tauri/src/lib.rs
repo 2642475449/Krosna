@@ -1,15 +1,19 @@
 mod agent_paths;
+#[path = "desktop_agents/antigravity_usage.rs"]
 mod antigravity_usage;
 mod brand_migration;
 mod claude_rate_limits;
 mod claude_usage;
+#[path = "desktop_agents/codex_rate_limits.rs"]
 mod codex_rate_limits;
 mod commands;
 mod database;
 mod events;
 mod external_drag;
+#[path = "desktop_agents/grok_usage.rs"]
 mod grok_usage;
 mod hook_ingest;
+mod hook_ingest_core;
 mod network_proxy;
 mod opencode_control;
 mod opencode_usage;
@@ -17,6 +21,7 @@ mod path_utils;
 mod powershell_integration;
 mod pty;
 mod qoder_config;
+#[path = "desktop_agents/qoder_usage.rs"]
 mod qoder_usage;
 pub mod runtime_cli;
 mod runtime_context;

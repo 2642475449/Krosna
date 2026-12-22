@@ -79,6 +79,8 @@ fn embedded_preview_to_full_edit_preserves_every_other_byte() -> Result<()> {
     let config = NativeConfig {
         locale: "zh-CN".into(),
         line,
+        indent: 0,
+        hide_numbers: false,
         font_size: 15.,
         dark: true,
         ligatures: false,
@@ -246,6 +248,8 @@ fn paired_git_snapshots_scroll_and_jump_without_touching_workspace() -> Result<(
         let config = NativeConfig {
             locale: "zh-CN".into(),
             line: 1,
+            indent: 0,
+            hide_numbers: false,
             font_size: 14.,
             dark: false,
             ligatures: false,

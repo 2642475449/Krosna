@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-22T19:00:45+08:00",
+  "generatedAt": "2026-12-17T23:16:00+08:00",
   "title": "Design System: Krosna",
   "extensions": {
     "colorMeta": {
@@ -28,11 +28,53 @@
         "canonical": "#f5bd69",
         "tonalRamp": ["#38260b", "#5c3f14", "#855b1f", "#b37c2d", "#dc9e46", "#f5bd69", "#f8d39a", "#fdefd8"]
       },
+      "moss-accent": {
+        "role": "secondary",
+        "displayName": "苔藓绿辅色 (light-warm)",
+        "canonical": "#6b8e5e",
+        "tonalRamp": ["#1b2617", "#2b3d24", "#3d5533", "#527045", "#6b8e5e", "#87a87b", "#abc4a1", "#dce8d7"]
+      },
+      "starlight-lavender": {
+        "role": "secondary",
+        "displayName": "星夜薰衣草 (dark-mocha)",
+        "canonical": "#cba6f7",
+        "tonalRamp": ["#291b3b", "#432d61", "#60418a", "#835ab8", "#a87ce0", "#cba6f7", "#dfc7fa", "#f2e8fd"]
+      },
+      "signal-green": {
+        "role": "secondary",
+        "displayName": "成功绿 / 新增行统计",
+        "canonical": "#16a34a",
+        "tonalRamp": ["#062b14", "#0b4721", "#106931", "#13853c", "#16a34a", "#3ec26d", "#84daa3", "#d3f3df"]
+      },
+      "signal-amber": {
+        "role": "secondary",
+        "displayName": "警示琥珀",
+        "canonical": "#d97706",
+        "tonalRamp": ["#361d02", "#593003", "#804505", "#aa5d05", "#d97706", "#ed9836", "#f6be7b", "#fce5c9"]
+      },
+      "signal-red": {
+        "role": "secondary",
+        "displayName": "危险红 / 删除状态",
+        "canonical": "#ef4444",
+        "tonalRamp": ["#3d0c0c", "#661414", "#941d1d", "#c22b2b", "#ef4444", "#f47171", "#f8a5a5", "#fddada"]
+      },
+      "close-crimson": {
+        "role": "secondary",
+        "displayName": "窗口关闭深红",
+        "canonical": "#c42b1c",
+        "tonalRamp": ["#330a06", "#57120b", "#7d1b11", "#a12317", "#c42b1c", "#da594c", "#eb938a", "#f9d6d2"]
+      },
       "light-canvas": {
         "role": "neutral",
         "displayName": "清朗基底灰蓝",
         "canonical": "#f1f3f7",
         "tonalRamp": ["#20242c", "#3a4252", "#596b88", "#8391a8", "#adb7c7", "#d3d9e4", "#e9edf4", "#f1f3f7"]
+      },
+      "light-surface": {
+        "role": "neutral",
+        "displayName": "清朗纯白实色面板",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#20242c", "#4f5f79", "#7b889e", "#a6b0c0", "#cbd2dd", "#e0e5ed", "#f5f7fa", "#ffffff"]
       },
       "warm-canvas": {
         "role": "neutral",
@@ -56,31 +98,44 @@
     "typographyMeta": {
       "title": {
         "displayName": "Title",
-        "purpose": "弹窗标题、设置分组标题与激活态工作区标签页。"
+        "purpose": "弹窗标题、设置分组标题、卡片标题与激活态工作区标签页。"
       },
       "body": {
         "displayName": "Body",
-        "purpose": "桌面工作台正文、列表项与常规操作说明。"
+        "purpose": "桌面工作台正文、列表项、文件树行与常规操作说明。"
       },
       "label": {
         "displayName": "Label / Mono",
-        "purpose": "文件路径、快捷键提示、状态栏与时间戳等高对齐元信息。"
+        "purpose": "文件路径、命令行参数、快捷键提示、状态栏与时间戳等宽元信息。"
       },
       "badge": {
         "displayName": "Badge",
-        "purpose": "侧边栏图标角标与紧凑计数胶囊，配合等宽数字。"
+        "purpose": "侧边栏与左侧导航轨计数角标胶囊，配合等宽数字。"
+      },
+      "gpui-ui": {
+        "displayName": "GPUI Native UI",
+        "purpose": "Windows GPUI 原生工作台壳层（style.rs）界面正文与菜单文字。"
+      },
+      "gpui-mono": {
+        "displayName": "GPUI Code / Telemetry",
+        "purpose": "GPUI 原生壳层与 DirectWrite 编辑器默认代码及行列坐标字体。"
       }
     },
     "shadows": [
       {
         "name": "shadow-floating",
         "value": "0 8px 28px var(--cs-shadow-overlay)",
-        "purpose": "轻量浮动控件与气泡提示。"
+        "purpose": "Web 轻量浮动控件与气泡提示（对应 GPUI shadow_md）。"
       },
       {
         "name": "overlay-shadow",
         "value": "0 12px 32px var(--cs-shadow-overlay)",
-        "purpose": "模态弹窗、抽屉、下拉菜单与 Popover 浮层阴影。"
+        "purpose": "模态弹窗、抽屉、上下文与分支弹出菜单（对应 GPUI shadow_lg）。"
+      },
+      {
+        "name": "segment-lift",
+        "value": "0 1px 2px rgba(0, 0, 0, 0.08)",
+        "purpose": "设置页分段选择器的当前选中滑块（对应 GPUI shadow_sm）。"
       }
     ],
     "motion": [
@@ -129,12 +184,12 @@
       "css": ".ds-btn-default { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border: 1px solid var(--cs-border, #d3d9e4); border-radius: var(--cs-radius-control, 6px); background: var(--cs-bg-card-solid, #ffffff); color: var(--cs-text-primary, #20242c); font-size: 13px; font-weight: 400; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease; } .ds-btn-default:hover { background: var(--cs-bg-hover, #e9edf4); border-color: var(--cs-primary, #4263eb); } .ds-btn-default:focus-visible { outline: 2px solid var(--cs-focus-ring, #4263eb); outline-offset: 2px; } .ds-btn-default:active { background: var(--cs-bg-active, #e5eafa); transform: scale(0.96); }"
     },
     {
-      "name": "Input Field",
+      "name": "GPUI Input Field",
       "kind": "input",
       "refersTo": "input-field",
-      "description": "标准文本输入框，聚焦时呈现主色边框与 2px 半透焦点光晕。",
+      "description": "GPUI 与 Web 通用的单行文本输入框，聚焦时边框切为主色。",
       "html": "<input class=\"ds-input-field\" type=\"text\" placeholder=\"输入项目路径或搜索命令...\" />",
-      "css": ".ds-input-field { width: 260px; height: 32px; padding: 4px 10px; border: 1px solid var(--cs-border, #d3d9e4); border-radius: var(--cs-radius-control, 6px); background: var(--cs-bg-card-solid, #ffffff); color: var(--cs-text-primary, #20242c); font-size: 13px; outline: none; transition: border-color 140ms ease, box-shadow 140ms ease; } .ds-input-field::placeholder { color: var(--cs-text-tertiary, #596b88); } .ds-input-field:hover { border-color: var(--cs-primary, #4263eb); } .ds-input-field:focus-visible { border-color: var(--cs-primary, #4263eb); box-shadow: 0 0 0 2px var(--cs-primary-light, rgba(66, 99, 235, 0.09)); }"
+      "css": ".ds-input-field { width: 260px; height: 36px; padding: 4px 12px; border: 1px solid var(--cs-border, #d3d9e4); border-radius: var(--cs-radius-control, 6px); background: var(--cs-bg-card-solid, #ffffff); color: var(--cs-text-primary, #20242c); font-size: 14px; outline: none; transition: border-color 140ms ease, box-shadow 140ms ease; } .ds-input-field::placeholder { color: var(--cs-text-tertiary, #596b88); } .ds-input-field:hover { border-color: var(--cs-primary, #4263eb); } .ds-input-field:focus-visible { border-color: var(--cs-primary, #4263eb); box-shadow: 0 0 0 2px var(--cs-primary-light, rgba(66, 99, 235, 0.09)); }"
     },
     {
       "name": "Titlebar Search Trigger",
@@ -142,7 +197,31 @@
       "refersTo": "titlebar-search",
       "description": "标题栏 30px 紧凑搜索入口，内含等宽快捷键提示。",
       "html": "<button class=\"ds-titlebar-search\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><span>快速搜索...</span><kbd class=\"ds-kbd\">Ctrl K</kbd></button>",
-      "css": ".ds-titlebar-search { min-width: 168px; height: 30px; display: inline-flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--cs-border, #d3d9e4); border-radius: var(--cs-radius-control, 6px); background: var(--cs-bg-card-solid, #ffffff); color: var(--cs-text-secondary, #4f5f79); font-size: 12px; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; } .ds-titlebar-search:hover, .ds-titlebar-search:focus-visible { border-color: var(--cs-primary, #4263eb); outline: none; } .ds-kbd { margin-left: auto; font-family: var(--font-mono, monospace); font-size: 11px; color: var(--cs-text-tertiary, #596b88); }"
+      "css": ".ds-titlebar-search { min-width: 168px; height: 30px; display: inline-flex; align-items: center; gap: 8px; padding: 0 8px; border: 1px solid var(--cs-border, #d3d9e4); border-radius: var(--cs-radius-control, 6px); background: var(--cs-bg-card-solid, #ffffff); color: var(--cs-text-secondary, #4f5f79); font-size: 12px; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; } .ds-titlebar-search:hover, .ds-titlebar-search:focus-visible { border-color: var(--cs-primary, #4263eb); background: var(--cs-bg-hover, #e9edf4); outline: none; } .ds-kbd { margin-left: auto; font-family: var(--font-mono, monospace); font-size: 11px; color: var(--cs-text-tertiary, #596b88); }"
+    },
+    {
+      "name": "Workspace Tab",
+      "kind": "nav",
+      "refersTo": "workspace-tab",
+      "description": "工作区 192px 固定宽度标签页，激活态底部高亮 2px 主色指示线。",
+      "html": "<div class=\"ds-tab-strip\"><button class=\"ds-tab ds-tab-active\" type=\"button\"><span class=\"ds-tab-title\">style.rs</span><span class=\"ds-tab-close\">×</span></button><button class=\"ds-tab\" type=\"button\"><span class=\"ds-tab-title\">Claude Code</span></button></div>",
+      "css": ".ds-tab-strip { display: inline-flex; height: 37px; background: var(--cs-bg-card-solid, #ffffff); border-bottom: 1px solid var(--cs-border-card, #e0e5ed); } .ds-tab { width: 192px; height: 100%; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; border: none; border-bottom: 2px solid transparent; background: transparent; color: var(--cs-text-secondary, #4f5f79); font-size: 13px; cursor: pointer; } .ds-tab:hover { background: var(--cs-bg-hover, #e9edf4); color: var(--cs-text-primary, #20242c); } .ds-tab-active { border-bottom-color: var(--cs-primary, #4263eb); color: var(--cs-text-primary, #20242c); font-weight: 500; } .ds-tab-title { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-tab-close { width: 20px; height: 20px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; color: var(--cs-text-tertiary, #596b88); }"
+    },
+    {
+      "name": "Rail Nav Button",
+      "kind": "nav",
+      "refersTo": "rail-button-active",
+      "description": "48px 左侧导航轨中的 40×40px 激活按钮，右下角带 17px 主色数量角标。",
+      "html": "<button class=\"ds-rail-btn\" type=\"button\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><circle cx=\"7\" cy=\"6\" r=\"2.5\"/><circle cx=\"7\" cy=\"18\" r=\"2.5\"/><circle cx=\"17\" cy=\"6\" r=\"2.5\"/><path d=\"M7 8.5v7M17 8.5c0 3-10 2-10 5\"/></svg><span class=\"ds-rail-badge\">4</span></button>",
+      "css": ".ds-rail-btn { position: relative; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--cs-radius-control, 6px); border: 1px solid var(--cs-border, #d3d9e4); background: var(--cs-bg-active, #e5eafa); color: var(--cs-primary, #4263eb); cursor: pointer; } .ds-rail-btn:hover { background: var(--cs-bg-hover, #e9edf4); } .ds-rail-badge { position: absolute; right: 0; bottom: 0; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9999px; border: 2px solid var(--cs-bg-card-solid, #ffffff); background: var(--cs-primary, #4263eb); color: var(--cs-text-on-primary, #ffffff); font-size: 10px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }"
+    },
+    {
+      "name": "Toggle Switch",
+      "kind": "custom",
+      "refersTo": "toggle-switch-on",
+      "description": "44×22px 全圆角原生设置开关，开启态使用主色轨道与反差色圆钮。",
+      "html": "<button class=\"ds-toggle\" type=\"button\" aria-pressed=\"true\"><span class=\"ds-toggle-thumb\"></span></button>",
+      "css": ".ds-toggle { width: 44px; height: 22px; padding: 2px; border: none; border-radius: 9999px; background: var(--cs-primary, #4263eb); display: inline-flex; align-items: center; justify-content: flex-end; cursor: pointer; } .ds-toggle-thumb { width: 18px; height: 18px; border-radius: 9999px; background: var(--cs-text-on-primary, #ffffff); }"
     },
     {
       "name": "Session List Item",
@@ -157,56 +236,61 @@
       "kind": "card",
       "description": "工作台实色容器卡片，扁平无投影，依靠 1px 描边分层。",
       "html": "<div class=\"ds-card\"><div class=\"ds-card-title\">Git 状态</div><div class=\"ds-card-desc\">3 个已修改文件待暂存</div></div>",
-      "css": ".ds-card { padding: 14px 16px; border: 1px solid var(--cs-border-card, #e0e5ed); border-radius: var(--cs-panel-radius, 10px); background: var(--cs-bg-card-solid, #ffffff); color: var(--cs-text-primary, #20242c); } .ds-card-title { font-size: 14px; font-weight: 500; margin-bottom: 4px; } .ds-card-desc { font-size: 12px; color: var(--cs-text-secondary, #4f5f79); }"
+      "css": ".ds-card { padding: 14px 16px; border: 1px solid var(--cs-border-card, #e0e5ed); border-radius: var(--cs-panel-radius, 10px); background: var(--cs-bg-card-solid, #ffffff); color: var(--cs-text-primary, #20242c); } .ds-card-title { font-size: 15px; font-weight: 600; margin-bottom: 4px; } .ds-card-desc { font-size: 12px; color: var(--cs-text-secondary, #4f5f79); }"
     }
   ],
   "narrative": {
     "northStar": "The Quiet Workbench",
-    "overview": "Krosna 是一套面向高频开发者的桌面工作台视觉系统：温润纸感与深邃夜色并存，以高信息密度承载多智能体会话、终端与 Git 状态，同时在视觉上保持克制、不喧宾夺主。界面主体摒弃玻璃拟态与多余阴影，依靠实色阶层、1px 细描边与精准的 2px 状态指示线组织空间，让用户的注意力始终停留在终端输出与代码本身。\n\n整套系统以四套可切换主题（清朗蓝白 `light-glass`、暖木书房 `light-warm`、星空沉浸 `dark-starry`、摩卡棕夜 `dark-mocha`）共享同一套结构尺寸与语义变量（`--cs-*`），所有配色组合均受 WCAG AA 对比度门禁保护，确保长时间编码与多语言（简中、英、日）界面下依然清晰可读。",
+    "overview": "Krosna 是一套跨越 **Web（React / Ant Design / Tailwind）** 与 **GPUI 原生桌面渲染（`crates/gpui-shell`、`crates/native-editor`）** 的双栈桌面工作台视觉系统。温润纸感与深邃夜色并存，以高信息密度承载多智能体会话、嵌入式终端、原生代码编辑器与并排 Git Diff，同时在视觉上保持克制、不喧宾夺主。界面主体摒弃玻璃拟态与多余阴影，依靠实色阶层、`1px` 细描边与精准的 `2px` 状态指示线组织空间，让用户的注意力始终停留在终端输出与代码本身。\n\n全系统以 `src/styles/themes.css` 为唯一语义配色真相源，四套可切换主题（清朗蓝白 `light-glass`、暖木书房 `light-warm`、星空沉浸 `dark-starry`、摩卡棕夜 `dark-mocha`）既驱动 Web 端 CSS 变量（`--cs-*`）与 Ant Design token，也在编译期由 `crates/gpui-shell/src/native/style.rs` 直接解析并映射为 GPUI `Theme` 结构体，确保混合过渡模式与纯原生 GPUI 模式在视觉语言、密度与对比度上保持一致。",
     "keyCharacteristics": [
-      "四套主题共享结构尺寸，通过 `--cs-*` 语义变量统一切换实色阶层与主色角色。",
-      "主体工作区默认扁平（无投影、无毛玻璃），仅弹窗、抽屉与菜单等浮层使用环境阴影。",
-      "高信息密度桌面控件（40px 标题栏、30px 搜索框、32px 标准控件高度）配合干脆的 `0.96` 按压反馈。",
-      "所有前景与背景颜色必须成对配置，禁止单边覆盖导致深浅主题对比度失效。"
+      "跨渲染栈单一真相源：四套主题由 `themes.css` 定义，Web 端通过 `--cs-*` 与 `antdTheme.ts` 消费，GPUI 端通过编译期 `Theme::load` 解析同一套十六进制色值，禁止两套配色分叉。",
+      "主体扁平、浮层跃迁：工作区面板、文件树、标签栏、终端表面默认无阴影、无毛玻璃，依靠背景色阶与 `1px` 细边框分层；阴影仅用于悬浮弹窗、下拉菜单、Tooltip 与通知浮层。",
+      "高密度桌面秩序：固定 `40px` 标题栏、`48px` 左侧导航轨、`28px` 状态栏、`37px` 标签栏与 `6px` 分屏间距，配合等宽遥测数字与明确的两像素选中指示线。",
+      "物理像素级边界协同：混合模式下通过整数舍入物理像素矩形与帧同步呈现门禁（`gpui-presented`）衔接 GPUI 与 WebView2，高分屏缩放下不留穿透缝隙或重排抖动。"
     ],
     "rules": [
       {
         "name": "The Paired Contrast Rule",
-        "body": "覆盖任何 Ant Design token 或自定义组件配色时，前景色与背景色必须成对声明并在 `src/lib/antdTheme.ts` 集中管理，严禁只改文字色或只改背景色；正文与浮层对比度必须 ≥ 4.5:1，实心主色控件对比度必须 ≥ 3.5:1。",
+        "body": "无论是 Web 端 `src/lib/antdTheme.ts` 还是 GPUI 端 `Theme` 控件，前景色与背景色必须成对声明（如 `--cs-primary` 必须配对 `--cs-text-on-primary`），严禁只改文字色或只改背景色；正文与浮层对比度必须 ≥ 4.5:1，实心主色控件对比度必须 ≥ 3.5:1。",
         "section": "colors"
       },
       {
-        "name": "The No-Hardcoded-Color Rule",
-        "body": "组件与样式表禁止直接写死十六进制颜色值，所有颜色必须通过 `--cs-*` CSS 变量或集中导出的主题常量引用。",
+        "name": "The Single-CSS-Truth Rule",
+        "body": "任何 Web 组件、Tailwind 样式或 GPUI 界面代码都禁止直接写死十六进制颜色值；所有色彩必须经由 `src/styles/themes.css` 的 `--cs-*` 变量或 GPUI 编译期解析的 `Theme` 结构体引用。",
         "section": "colors"
       },
       {
         "name": "The Mono-For-Telemetry Rule",
-        "body": "文件路径、命令行参数、快捷键提示与终端/状态栏计数优先使用 `--font-mono` 等宽字体，确保数字与路径在高频扫视时不发生横向抖动。",
+        "body": "文件路径、命令行参数、光标行列位置、快捷键提示、终端标题与状态栏计数优先使用等宽字体族，确保数值刷新或高频扫视时不发生横向抖动。",
         "section": "typography"
       },
       {
         "name": "The Zero-PTY-Reflow Rule",
-        "body": "侧边栏折叠与面板切换通过显隐与透明度过渡完成，禁止在过渡动画中反复改变主舞台宽度，防止嵌入式 PTY 终端字符网格频繁重排。",
+        "body": "侧边栏折叠、标签切换与面板切换通过显隐状态或透明度过渡完成，禁止在动画过程中对主舞台或终端容器做宽度插值，防止 PTY 字符网格频繁重排。",
+        "section": "layout"
+      },
+      {
+        "name": "The Synchronized-Handoff Rule",
+        "body": "混合模式下仅当 `presentation.rs` 同时收到当前帧的布局（`Layout`）、裁剪纪元（`Clipped`）与渲染完成确认（`Painted` / `gpui-presented`）后，才允许隐藏网页端回退控件；遇到模态弹窗、输入框聚焦或窗口缩放异常时立即交还网页或保持安全回退。",
         "section": "layout"
       },
       {
         "name": "The Flat-By-Default Rule",
-        "body": "主工作区面板、卡片、终端表面与工具栏默认 `box-shadow: none` 且不使用 `backdrop-filter` 毛玻璃，阴影仅属于浮层（Modal / Popover / Dropdown / Drawer / Tooltip）。",
+        "body": "主工作区面板、卡片、工具栏与终端表面默认 `box-shadow: none` 且禁止使用 `backdrop-filter` 毛玻璃；阴影只属于临时浮层（Modal / Popover / Dropdown / Drawer / Tooltip）与分段选中滑块。",
         "section": "elevation"
       }
     ],
     "dos": [
-      "在 `src/lib/antdTheme.ts` 中成对配置所有前景色与背景色 token，并确保修改 `themes.css` 后同步更新全部 4 套主题。",
-      "使用 `--cs-*` CSS 变量、Tailwind CSS 类名与 i18next 翻译键编写界面，保持样式与文案的多主题、三语一致性。",
-      "在浮层（Modal、Drawer、Popover、Dropdown、Tooltip）中沿用 `overlays.css` 的统一 `--cs-overlay-*` 变量，保证跨主题边缘清晰度。",
-      "尊重 `prefers-reduced-motion` 并仅将动效应用于外壳层与指示器，不干扰终端渲染性能。"
+      "在 `src/styles/themes.css` 中维护全部 4 套主题，并确保 `src/lib/antdTheme.ts` 与 `crates/gpui-shell/src/native/style.rs` 始终从这一单一真相源成对读取前景色与背景色。",
+      "为所有用户可见文本使用 `src/locales/` 的 `zh-CN` / `en-US` / `ja-JP` 三语键，禁止在 React 或 Rust UI 代码中硬编码文案或颜色值。",
+      "在 GPUI 混合渲染下使用 `scale_milli` 整数取整物理像素矩形，并严格遵守 `presentation.rs` 的帧确认（`gpui-presented`）后再隐藏网页端回退控件。",
+      "在新建原生态弹窗、菜单与语音浮窗时显式处理 `.occlude()` 与不抢焦点原则，避免打断终端输入或编辑器光标状态。"
     ],
     "donts": [
-      "单边覆盖 AntD 的文字色或背景色 token（如只设 `colorTextLightSolid` 不设 `colorBgSpotlight`），避免深色主题出现“灰底深字”对比度事故。",
-      "在主体工作区卡片、工具栏或终端表面重新引入毛玻璃（`backdrop-filter`）或常驻投影（`box-shadow`）。",
-      "在组件中使用 inline style 或硬编码颜色值、用户可见字符串。",
-      "在侧边栏或面板切换动画中对主内容区执行宽度插值过渡，以免触发 PTY 终端网格频繁重排。"
+      "单边覆盖 Ant Design token 或 GPUI 控件前景色/背景色，避免暗色与亮色主题下出现低对比度或“灰底深字”事故。",
+      "在主体工作区面板、工具栏、标签栏或终端表面重新引入 `backdrop-filter` 毛玻璃或常驻投影。",
+      "在侧边栏折叠、面板切换或混合窗口裁剪期间对主舞台执行宽度动画插值，以免触发 PTY 终端与原生编辑器频繁重排。",
+      "让 GPUI 调试日志或视图状态记录包含用户项目路径、会话标题或终端输出内容。"
     ]
   }
 }

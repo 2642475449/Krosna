@@ -53,10 +53,115 @@ impl Database {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModelRange {
+    #[default]
+    Month,
+    Week,
+}
+
+#[derive(Default, Serialize, serde::Deserialize)]
+pub struct ModelStats {
+    pub ranked: Vec<(String, u64)>,
+    pub total: u64,
+    pub start: chrono::NaiveDate,
+    pub end: chrono::NaiveDate,
+    // 仅保存有用量的日期和模型，索引对应当前范围的 ranked。
+    pub daily: BTreeMap<chrono::NaiveDate, Vec<(usize, u64)>>,
+}
+
+impl ModelStats {
+    pub fn model_activity(&self) -> Vec<(usize, Option<chrono::NaiveDate>)> {
+        let mut activity = vec![(0usize, None); self.ranked.len()];
+        for (&date, entries) in &self.daily {
+            for &(index, count) in entries {
+                if count > 0 {
+                    if let Some((days, last)) = activity.get_mut(index) {
+                        *days += 1;
+                        *last = Some(date);
+                    }
+                }
+            }
+        }
+        activity
+    }
+
+    // 在后台刷新时一次生成两个时间范围（30 天 / 7 天），避免重绘时遍历历史记录。
+    fn summarize(
+        days: Vec<claude_config::AgentUsageDailyModelTokens>,
+        end: chrono::NaiveDate,
+    ) -> [Self; 2] {
+        let mut daily = BTreeMap::<_, BTreeMap<String, u64>>::new();
+        for day in days {
+            let Ok(date) = chrono::NaiveDate::parse_from_str(&day.date, "%Y-%m-%d") else {
+                continue;
+            };
+            if date > end {
+                continue;
+            }
+            for (name, count) in day.tokens_by_model {
+                let name = name.trim();
+                if count == 0
+                    || matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "" | "unknown" | "n/a" | "null" | "undefined"
+                    )
+                {
+                    continue;
+                }
+                *daily
+                    .entry(date)
+                    .or_default()
+                    .entry(name.to_owned())
+                    .or_default() += count;
+            }
+        }
+        [
+            end - chrono::Duration::days(29),
+            end - chrono::Duration::days(6),
+        ]
+        .map(|start| {
+            let mut counts = BTreeMap::<String, u64>::new();
+            for (_, models) in daily.range(start..) {
+                for (name, count) in models {
+                    *counts.entry(name.clone()).or_default() += count;
+                }
+            }
+            let total = counts.values().sum();
+            let mut ranked: Vec<_> = counts.into_iter().collect();
+            ranked.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            let indices: BTreeMap<_, _> = ranked
+                .iter()
+                .enumerate()
+                .map(|(i, (name, _))| (name, i))
+                .collect();
+            let daily = daily
+                .range(start..)
+                .map(|(&date, models)| {
+                    (
+                        date,
+                        models
+                            .iter()
+                            .map(|(name, &count)| (indices[name], count))
+                            .collect(),
+                    )
+                })
+                .collect();
+            Self {
+                ranked,
+                total,
+                start,
+                end,
+                daily,
+            }
+        })
+    }
+}
+
+#[derive(Default, Serialize, serde::Deserialize)]
 pub struct Usage {
     pub days: BTreeMap<String, [u64; 3]>,
-    pub models: BTreeMap<String, u64>,
+    pub models: [ModelStats; 2],
     pub scale: [u64; 3],
     pub tokens: [u64; 6],
     pub timestamp: String,
@@ -70,14 +175,114 @@ pub struct Usage {
     pub total: u64,
     pub cutoff: String,
 }
-impl Usage {
-    pub fn load() -> Result<Self, String> {
+pub const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
+pub struct UsageSource {
+    db: Database,
+    cache: Option<PathBuf>,
+}
+
+impl UsageSource {
+    pub fn open() -> Result<Self, String> {
         let path = dirs_next::data_dir()
             .ok_or("APPDATA")?
             .join("com.krosna.desktop/krosna.db");
         let db = Database::snapshot(&path)?;
-        Ok(Self::from_overview(usage_overview(&db)))
+        let cache = dirs_next::cache_dir().map(|dir| dir.join("com.krosna.desktop/usage-v1.json"));
+        Ok(Self { db, cache })
     }
+
+    // 只缓存首页汇总。安装标识变化或清除历史后，旧汇总立即失效。
+    fn scope(&self) -> Option<String> {
+        let salt: Option<String> = self
+            .db
+            .conn
+            .lock()
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='usage.installSalt'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()?;
+        let cleared = self
+            .db
+            .load_agent_usage_control(CODEX_AGENT_ID)
+            .ok()?
+            .cleared_at_ms;
+        Some(format!(
+            "{:x}",
+            Sha256::digest(format!("{salt:?}/{cleared:?}"))
+        ))
+    }
+
+    pub fn cached(&self) -> Option<(Usage, std::time::Duration)> {
+        let bytes = fs::read(self.cache.as_ref()?).ok()?;
+        let (scope, mut usage): (String, Usage) = serde_json::from_slice(&bytes).ok()?;
+        let now = chrono::Local::now();
+        let saved =
+            chrono::NaiveDateTime::parse_from_str(&usage.timestamp, "%Y-%m-%d %H:%M:%S").ok()?;
+        if scope != self.scope()? || usage.error.is_some() {
+            return None;
+        }
+        let age = (now.naive_local() - saved).to_std().ok()?;
+        if saved.date() != now.date_naive() {
+            // 跨天先展示历史，把模型趋势移到今天，避免把昨天当成今天。
+            let month = &usage.models[ModelRange::Month as usize];
+            let mut days = Vec::new();
+            for (date, entries) in &month.daily {
+                let mut tokens_by_model = BTreeMap::new();
+                for &(index, tokens) in entries {
+                    tokens_by_model.insert(month.ranked.get(index)?.0.clone(), tokens);
+                }
+                days.push(claude_config::AgentUsageDailyModelTokens {
+                    date: date.to_string(),
+                    tokens_by_model,
+                });
+            }
+            usage.models = ModelStats::summarize(days, now.date_naive());
+            usage.streak = 0;
+            return Some((usage, age.max(REFRESH_INTERVAL)));
+        }
+        Some((usage, age))
+    }
+
+    pub fn preview(&self) -> Option<(Usage, std::time::Duration)> {
+        self.cached().or_else(|| {
+            // 初次启动可先展示旧账本，明确标注来源，后续仍执行完整同步。
+            let (stats, _) = load_persisted_codex_stats(&self.db).ok()?;
+            if stats.total_messages() == 0 && stats.total_tokens() == 0 {
+                return None;
+            }
+            let mut usage = Usage::from_overview(claude_config::ledger_overview(stats));
+            usage.timestamp.clear();
+            Some((usage, REFRESH_INTERVAL))
+        })
+    }
+
+    fn save(path: &Path, scope: &str, usage: &Usage) -> std::io::Result<()> {
+        let Some(parent) = path.parent() else {
+            return Ok(());
+        };
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut file, &(scope, usage))?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    pub fn refresh(self) -> Usage {
+        // 同步可能在内存副本中新建随机盐，因此先取原账本的标识。
+        let scope = self.scope();
+        let usage = Usage::from_overview(usage_overview(&self.db));
+        if let (Some(path), Some(scope)) = (self.cache, scope) {
+            let _ = Self::save(&path, &scope, &usage);
+        }
+        usage
+    }
+}
+
+impl Usage {
     fn from_overview(data: AgentUsageOverview) -> Self {
         let s = data.summary;
         let b = data.token_breakdown;
@@ -132,18 +337,8 @@ impl Usage {
         for day in data.heatmap {
             out.days.entry(day.date).or_default()[2] = day.token_count;
         }
-        for day in data.daily_model_tokens {
-            for (name, count) in day.tokens_by_model {
-                if count > 0
-                    && !matches!(
-                        name.trim().to_ascii_lowercase().as_str(),
-                        "" | "unknown" | "n/a" | "null" | "undefined"
-                    )
-                {
-                    *out.models.entry(name).or_default() += count;
-                }
-            }
-        }
+        out.models =
+            ModelStats::summarize(data.daily_model_tokens, chrono::Local::now().date_naive());
         out
     }
 }
@@ -151,6 +346,83 @@ impl Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cached_usage_respects_clear_and_date() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("usage.json");
+        let source = UsageSource {
+            db: Database::snapshot(&dir.path().join("missing.db"))?,
+            cache: Some(path.clone()),
+        };
+        assert!(source.cached().is_none());
+        fs::write(&path, "broken")?;
+        assert!(source.cached().is_none());
+        let scope = source.scope().ok_or("missing scope")?;
+        let now = chrono::Local::now();
+        let mut usage = Usage {
+            timestamp: (now - chrono::Duration::days(1))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+            scale: [12, 34, 56],
+            ..Default::default()
+        };
+        let yesterday = now.date_naive() - chrono::Duration::days(1);
+        usage.models = ModelStats::summarize(
+            [0, 6, 29]
+                .map(|age| claude_config::AgentUsageDailyModelTokens {
+                    date: (yesterday - chrono::Duration::days(age)).to_string(),
+                    tokens_by_model: BTreeMap::from([("model".into(), 10)]),
+                })
+                .into(),
+            yesterday,
+        );
+        UsageSource::save(&path, &scope, &usage)?;
+        let (previous, age) = source.cached().ok_or("missing previous day")?;
+        assert!(age >= REFRESH_INTERVAL);
+        assert_eq!(previous.scale, usage.scale);
+        assert_eq!(previous.models[0].end, now.date_naive());
+        assert_eq!(previous.models[0].total, 20);
+        assert_eq!(previous.models[1].total, 10);
+        usage.timestamp = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        UsageSource::save(&path, &scope, &usage)?;
+        let (cached, age) = source.cached().ok_or("missing snapshot")?;
+        assert_eq!(cached.scale, usage.scale);
+        assert!(age < REFRESH_INTERVAL);
+        source.db.conn.lock().execute_batch(
+            "INSERT INTO agent_usage_control(agent,cleared_at_ms) VALUES ('codex',123);",
+        )?;
+        assert!(source.cached().is_none());
+        Ok(())
+    }
+    #[test]
+    fn model_ranges_include_today_and_ignore_unknown_models() {
+        let today = chrono::Local::now().date_naive();
+        let days = [0, 6, 7, 29, 30].map(|age| claude_config::AgentUsageDailyModelTokens {
+            date: (today - chrono::Duration::days(age)).to_string(),
+            tokens_by_model: BTreeMap::from([
+                ("a".into(), 1),
+                ("b".into(), 2),
+                ("Unknown".into(), 5),
+            ]),
+        });
+        let stats = ModelStats::summarize(days.into(), today);
+        for range in &stats {
+            let mut sums = vec![0; range.ranked.len()];
+            for &(index, count) in range.daily.values().flatten() {
+                sums[index] += count;
+            }
+            assert_eq!(sums, range.ranked.iter().map(|x| x.1).collect::<Vec<_>>());
+        }
+        assert_eq!(stats[ModelRange::Month as usize].total, 12);
+        assert_eq!(
+            stats[ModelRange::Week as usize].ranked,
+            vec![("b".into(), 4), ("a".into(), 2)]
+        );
+        assert_eq!(
+            stats[ModelRange::Week as usize].model_activity(),
+            vec![(2, Some(today)), (2, Some(today))]
+        );
+    }
     #[test]
     fn snapshot_isolated_and_respects_history() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -186,6 +458,20 @@ mod tests {
         let data = usage_overview(&Database::snapshot(&path)?);
         assert_eq!(data.providers.len(), 7);
         let view = Usage::from_overview(data.clone());
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let cache = dir.path().join("usage.json");
+        let scope = UsageSource::open()?.scope().ok_or("missing scope")?;
+        UsageSource::save(&cache, &scope, &view).map_err(|e| e.to_string())?;
+        let start = std::time::Instant::now();
+        let source = UsageSource {
+            cache: Some(cache),
+            ..UsageSource::open()?
+        };
+        let (cached, _) = source.cached().ok_or("cache miss")?;
+        println!("cached usage loaded in {:?}", start.elapsed());
+        assert_eq!(cached.days, view.days);
+        assert_eq!(cached.models[0].daily, view.models[0].daily);
+        assert_eq!(cached.scale, view.scale);
         let s = data.summary;
         let b = data.token_breakdown;
         assert_eq!(

@@ -5,8 +5,9 @@ use resvg::{tiny_skia, usvg};
 use std::{cell::RefCell, collections::VecDeque, io::Cursor, sync::Arc};
 
 const PNG: &str = "data:image/png;base64,";
+const ICO: &str = "data:image/x-icon;base64,";
 const MAX_SVG: usize = 96 * 1024;
-const MAX_DATA: usize = 192 * 1024;
+const MAX_DATA: usize = 384 * 1024;
 const MAX_SIDE: u32 = 256;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_ITEMS: usize = 128;
@@ -40,14 +41,14 @@ impl IconCache {
         h: u32,
         color: u32,
     ) -> Option<Arc<RenderImage>> {
-        let png = source.starts_with(PNG);
+        let raster = source.starts_with(PNG) || source.starts_with(ICO);
         if !(1..=MAX_SIDE).contains(&w)
             || !(1..=MAX_SIDE).contains(&h)
-            || source.len() > if png { MAX_DATA } else { MAX_SVG }
+            || source.len() > if raster { MAX_DATA } else { MAX_SVG }
         {
             return None;
         }
-        let target = (w, h, if png { color & 255 } else { color });
+        let target = (w, h, if raster { color & 255 } else { color });
         if let Some(i) = self
             .entries
             .iter()
@@ -59,7 +60,9 @@ impl IconCache {
             return image;
         }
         let data = if let Some(payload) = source.strip_prefix(PNG) {
-            decode_png(payload, w, h)
+            decode_raster(payload, ImageFormat::Png, w, h)
+        } else if let Some(payload) = source.strip_prefix(ICO) {
+            decode_raster(payload, ImageFormat::Ico, w, h)
         } else {
             rasterize_svg(source, w, h, color)
         };
@@ -89,9 +92,9 @@ impl IconCache {
     }
 }
 
-fn decode_png(payload: &str, w: u32, h: u32) -> Option<RgbaImage> {
+fn decode_raster(payload: &str, format: ImageFormat, w: u32, h: u32) -> Option<RgbaImage> {
     let data = STANDARD.decode(payload).ok()?;
-    let mut reader = ImageReader::with_format(Cursor::new(data), ImageFormat::Png);
+    let mut reader = ImageReader::with_format(Cursor::new(data), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(1024);
     limits.max_image_height = Some(1024);

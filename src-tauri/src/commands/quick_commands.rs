@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::database::Database;
+use crate::brand_migration::migrate_project_file;
+include!("quick_command_file.rs");
 use crate::path_utils::display_path;
 
 // 项目文件为权威来源；数据库仅用于迁移旧项目命令，旧全局记录原样保留但不再使用。
 static QUICK_COMMAND_LOCK: Mutex<()> = Mutex::new(());
-const FILE_NAME: &str = "quick-commands.json";
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const UPDATED_EVENT: &str = "quick-commands-updated";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -27,89 +27,10 @@ pub enum QuickCommandScope {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CommandDefinition {
-    id: String,
-    label: String,
-    action: String,
-    command: String,
-    #[serde(default = "default_append_enter")]
-    append_enter: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    agent_id: Option<String>,
-}
-
-fn default_append_enter() -> bool {
-    true
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QuickCommand {
     #[serde(flatten)]
     definition: CommandDefinition,
     scope: QuickCommandScope,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ProjectCommandFile {
-    version: u32,
-    commands: Vec<CommandDefinition>,
-}
-
-fn validate(commands: &[CommandDefinition]) -> Result<(), String> {
-    if commands.len() > 40 {
-        return Err("快捷命令数量不能超过 40 条".into());
-    }
-    let mut ids = HashSet::new();
-    for command in commands {
-        if command.id.trim().is_empty()
-            || command.id.chars().count() > 80
-            || !ids.insert(&command.id)
-        {
-            return Err("快捷命令 ID 为空、过长或重复".into());
-        }
-        if command.label.chars().count() > 80 || command.command.chars().count() > 4000 {
-            return Err("快捷命令名称或正文过长".into());
-        }
-        if command.action != "terminal-command" && command.action != "agent-prompt" {
-            return Err("快捷命令类型无效".into());
-        }
-        if let Some(agent) = &command.agent_id {
-            if !["claude", "codex", "antigravity", "opencode", "qoder", "pi", "grok"]
-                .contains(&agent.as_str())
-            {
-                return Err("快捷命令绑定的智能体类型无效".into());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn project_file(project_path: &str) -> Result<PathBuf, String> {
-    if project_path.trim().is_empty() {
-        return Err("快捷命令需要项目路径".into());
-    }
-    let root =
-        fs::canonicalize(project_path).map_err(|error| format!("无法打开项目目录: {error}"))?;
-    if !root.is_dir() {
-        return Err("项目路径不是目录".into());
-    }
-    crate::brand_migration::migrate_project_file(&root, FILE_NAME)?;
-    let directory = root.join(".krosna");
-    let file = directory.join(FILE_NAME);
-    // 不沿用指向项目外部的配置目录或文件。
-    for path in [&directory, &file] {
-        if path.exists() {
-            let resolved = fs::canonicalize(path).map_err(|error| error.to_string())?;
-            if !resolved.starts_with(&root) {
-                return Err(".krosna 配置路径必须位于项目目录内".into());
-            }
-        } else if fs::symlink_metadata(path).is_ok() {
-            return Err(".krosna 配置路径包含无效链接".into());
-        }
-    }
-    Ok(file)
 }
 
 fn same_project(first: &str, second: &str) -> bool {
@@ -169,40 +90,6 @@ fn legacy_commands(
         .collect()
 }
 
-fn write_file(path: &Path, commands: &[CommandDefinition]) -> Result<(), String> {
-    validate(commands)?;
-    let directory = path.parent().ok_or("配置文件路径无效")?;
-    fs::create_dir_all(directory).map_err(|error| format!("无法创建 .krosna 目录: {error}"))?;
-    let temporary = directory.join(format!(
-        ".quick-commands-{}-{}.tmp",
-        std::process::id(),
-        rand::random::<u64>()
-    ));
-    let result = (|| {
-        let bytes = serde_json::to_vec_pretty(&ProjectCommandFile {
-            version: 1,
-            commands: commands.to_vec(),
-        })
-        .map_err(|error| error.to_string())?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| format!("无法写入快捷命令: {error}"))?;
-        file.write_all(&bytes)
-            .and_then(|_| file.write_all(b"\n"))
-            .and_then(|_| file.sync_all())
-            .map_err(|error| format!("无法保存快捷命令: {error}"))?;
-        drop(file);
-        // 同目录替换，失败时保留旧配置，不先删除用户文件。
-        fs::rename(&temporary, path).map_err(|error| format!("无法替换快捷命令配置: {error}"))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
 fn load_scope(
     database: &Database,
     scope: &QuickCommandScope,
@@ -230,25 +117,6 @@ fn load_scope(
         write_local(database, &remaining)?;
     }
     Ok(commands)
-}
-
-fn read_project_file(path: &Path) -> Result<Option<Vec<CommandDefinition>>, String> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取快捷命令配置: {error}")),
-    };
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err("快捷命令配置文件过大".into());
-    }
-    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let file: ProjectCommandFile = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|error| format!("快捷命令配置格式错误: {error}"))?;
-    if file.version != 1 {
-        return Err("不支持此快捷命令配置版本".into());
-    }
-    validate(&file.commands)?;
-    Ok(Some(file.commands))
 }
 
 #[derive(Debug, Serialize)]

@@ -1,0 +1,837 @@
+pub(super) mod core {
+    use crate::path_utils::{display_path, normalize_input_path};
+    use serde::Serialize;
+    use std::{
+        cmp::Ordering,
+        fs,
+        path::{Path, PathBuf},
+    };
+    include!("../../../../src-tauri/src/commands/file_tree/core.rs");
+    pub(super) fn import(
+        root: &Path,
+        source: &Path,
+        dir: &Path,
+    ) -> Result<Option<PathBuf>, String> {
+        let target = resolve_create_parent_path(root, &display_path(dir))?;
+        Ok(
+            copy_entries_into_directory(&[source.to_owned()], &target, None)?
+                .into_iter()
+                .next()
+                .map(PathBuf::from),
+        )
+    }
+}
+
+use super::Workbench;
+use gpui::{AppContext, Context, Window};
+use std::path::{Path, PathBuf};
+
+fn apply_entry(
+    root: &Path,
+    key: &str,
+    target: &Path,
+    value: String,
+    clip: Option<(PathBuf, bool)>,
+) -> Result<Option<PathBuf>, String> {
+    use self::core::*;
+    let root = root.display().to_string();
+    let path = target.display().to_string();
+    let dest = match key {
+        "createFile" => create_project_file_blocking(root, path, value)?,
+        "createFolder" => create_project_directory_blocking(root, path, value)?,
+        "rename" => rename_project_entry_blocking(root, path, value)?,
+        "delete" => {
+            delete_project_entry_blocking(root, path)?;
+            return Ok(None);
+        }
+        "paste" => {
+            let Some((source, cut)) = clip else {
+                return Ok(None);
+            };
+            let op = if cut {
+                move_project_entries_blocking
+            } else {
+                copy_project_entries_blocking
+            };
+            return Ok(op(root, vec![source.display().to_string()], path)?
+                .into_iter()
+                .next()
+                .map(PathBuf::from));
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(dest.into()))
+}
+
+impl Workbench {
+    pub(super) fn entry_action(
+        &mut self,
+        key: &'static str,
+        path: PathBuf,
+        folder: bool,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chrome.file_busy {
+            return;
+        }
+        let dir = if folder {
+            path.clone()
+        } else {
+            path.parent().unwrap_or(&self.project.root).to_owned()
+        };
+        let paths = self.chrome.files.targets(&path);
+        if matches!(key, "rename" | "delete") && self.block_dirty(&paths) {
+            return;
+        }
+        match key {
+            "cut" | "copy" => self.chrome.file_clip = Some((paths, key == "cut")),
+            "paste" => self.mutate_entry(key, dir, String::new(), cx),
+            "delete" => {
+                let label = self.t("delete");
+                let cancel = self.t("cancel");
+                let detail = if paths.len() > 1 {
+                    self.t("resourceDeleteConfirmMultiple")
+                        .replace("{{count}}", &paths.len().to_string())
+                } else {
+                    self.t("resourceDeleteConfirm")
+                        .replace("{{name}}", &path.display().to_string())
+                };
+                let epoch = self.epoch;
+                self.show_confirm(
+                    label.clone(),
+                    Some(detail),
+                    cancel,
+                    label,
+                    crate::confirm::ConfirmTone::Danger,
+                    move |this, _, cx| {
+                        if this.epoch == epoch {
+                            this.batch_entries(paths, None, true, cx)
+                        }
+                    },
+                    cx,
+                );
+            }
+            "rename" => self.entry_form(key, path, cx),
+            _ => self.entry_form(key, dir, cx),
+        }
+    }
+    pub(super) fn mutate_entry(
+        &mut self,
+        key: &'static str,
+        path: PathBuf,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chrome.file_busy {
+            return;
+        }
+        if key == "paste" {
+            if let Some((paths, cut)) = self.chrome.file_clip.clone() {
+                self.batch_entries(paths, Some(path), cut, cx);
+            }
+            return;
+        }
+        if key == "rename" && self.block_dirty(std::slice::from_ref(&path)) {
+            return;
+        }
+        let root = self.project.root.clone();
+        self.run_entries(
+            move || {
+                let result = apply_entry(&root, key, &path, value, None);
+                vec![(path, result, key == "rename")]
+            },
+            cx,
+        )
+    }
+    fn block_dirty(&mut self, paths: &[PathBuf]) -> bool {
+        if self
+            .editors
+            .open
+            .iter()
+            .any(|(p, e)| e.dirty && paths.iter().any(|a| p.starts_with(a)))
+        {
+            self.chrome.files.error = self.labels["diffTools"]["dirty"]
+                .as_str()
+                .map(str::to_owned);
+            return true;
+        }
+        false
+    }
+    fn batch_entries(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dest: Option<PathBuf>,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if cut && self.block_dirty(&paths) {
+            return;
+        }
+        let root = self.project.root.clone();
+        self.run_entries(
+            move || {
+                let mut results = vec![];
+                for path in paths {
+                    let result = match &dest {
+                        Some(dir) => apply_entry(
+                            &root,
+                            "paste",
+                            dir,
+                            String::new(),
+                            Some((path.clone(), cut)),
+                        ),
+                        None => apply_entry(&root, "delete", &path, String::new(), None),
+                    };
+                    let failed = result.is_err();
+                    results.push((path, result, cut));
+                    if failed {
+                        break;
+                    }
+                }
+                results
+            },
+            cx,
+        )
+    }
+    fn run_entries(
+        &mut self,
+        work: impl FnOnce() -> Vec<(PathBuf, Result<Option<PathBuf>, String>, bool)> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chrome.file_busy {
+            return;
+        }
+        self.chrome.file_busy = true;
+        let epoch = self.epoch;
+        let task = cx.background_spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if epoch != this.epoch {
+                    return;
+                }
+                this.chrome.file_busy = false;
+                this.chrome.files.selected.clear();
+                let mut dir = this.project.dir.clone();
+                for (path, result, remove) in results {
+                    let dest = match result {
+                        Ok(v) => v,
+                        Err(e) => {
+                            this.chrome.files.error = Some(e);
+                            break;
+                        }
+                    };
+                    let old = remove.then_some(path);
+                    if let Some(ref old) = old {
+                        let remap = |p: &Path| match p.strip_prefix(&old) {
+                            Ok(tail) => dest.as_ref().map(|d| {
+                                if tail.as_os_str().is_empty() {
+                                    d.clone()
+                                } else {
+                                    d.join(tail)
+                                }
+                            }),
+                            Err(_) => Some(p.to_owned()),
+                        };
+                        let mut close = Vec::new();
+                        for pane in &mut this.project.model.panes {
+                            for (i, tab) in pane.tabs.iter_mut().enumerate().rev() {
+                                if let Some(p) = &tab.path {
+                                    if let Some(new) = remap(p) {
+                                        tab.path = Some(new)
+                                    } else {
+                                        close.push((pane.id, i))
+                                    }
+                                }
+                            }
+                        }
+                        for (id, i) in close {
+                            this.project.model.close(id, i)
+                        }
+                        this.chrome.expanded = this
+                            .chrome
+                            .expanded
+                            .iter()
+                            .filter_map(|p| remap(p))
+                            .collect();
+                        this.chrome.file_clip = None;
+                    }
+                    dir = dest
+                        .as_deref()
+                        .or(old.as_deref())
+                        .and_then(Path::parent)
+                        .unwrap_or(&this.project.root)
+                        .to_owned();
+                    if let Some(p) = &dest {
+                        this.chrome.files.selected.insert(p.clone());
+                    }
+                    this.chrome.reveal = dest;
+                }
+                this.project.dir = dir;
+                this.refresh_project_files(cx);
+                this.refresh_chrome(cx);
+                this.changed(cx);
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "需要 Windows 桌面和可用的回收站"]
+fn recycle_nested_folder() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = crate::path_utils::normalize_path_buf(tmp.path().to_owned());
+    let folder = root.join("回收测试 Walküre");
+    let child = folder.join("子目录");
+    std::fs::create_dir_all(&child).map_err(|e| e.to_string())?;
+    std::fs::write(child.join("test.txt"), "test").map_err(|e| e.to_string())?;
+    apply_entry(&root, "delete", &folder, String::new(), None)?;
+    assert!(!folder.exists());
+    assert!(root.is_dir());
+    Ok(())
+}
+
+#[test]
+fn shared_file_operations() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = crate::path_utils::normalize_path_buf(tmp.path().to_owned());
+    let run = |k: &str, p: &Path, v: &str| apply_entry(&root, k, p, v.into(), None);
+    run("createFolder", &root, "folder")?;
+    run("createFile", &root, "one")?;
+    run("rename", &root.join("one"), "two")?;
+    for (name, cut) in [("two", false), ("three", true)] {
+        if cut {
+            run("rename", &root.join("two"), "three")?;
+        }
+        apply_entry(
+            &root,
+            "paste",
+            &root.join("folder"),
+            String::new(),
+            Some((root.join(name), cut)),
+        )?;
+        assert!(root.join("folder").join(name).is_file());
+        assert_eq!(root.join(name).exists(), !cut);
+    }
+    assert!(run("createFile", &root, "folder").is_err());
+    let outside = tempfile::tempdir().map_err(|e| e.to_string())?;
+    assert!(run("createFile", outside.path(), "denied").is_err());
+    assert!(!outside.path().join("denied").exists());
+    assert!(run("rename", &root, "bad").is_err());
+    assert!(run("createFile", &root, "../bad").is_err());
+    Ok(())
+}
+
+use std::collections::BTreeSet;
+#[derive(Default)]
+pub(super) struct Selection {
+    pub selected: BTreeSet<PathBuf>,
+    anchor: Option<PathBuf>,
+    pub error: Option<String>,
+    pub target: Option<PathBuf>,
+    gesture: Option<Gesture>,
+    pub marquee: Option<(f32, f32, f32, f32)>,
+    pub suppress: bool,
+    pub focused: bool,
+    pub loading: std::collections::HashMap<PathBuf, std::sync::Arc<()>>,
+    pub(super) pending: Option<TreePreview>,
+    pub(super) waiting: std::collections::HashMap<usize, (gpui::Task<()>, bool)>,
+    pub watch: Option<notify::RecommendedWatcher>,
+    watched: BTreeSet<PathBuf>,
+}
+mod preview;
+pub(super) use preview::TreePreview;
+struct Gesture {
+    start: (f32, f32),
+    origin: Option<PathBuf>,
+    base: BTreeSet<PathBuf>,
+    moved: bool,
+}
+impl Selection {
+    fn targets(&self, path: &Path) -> Vec<PathBuf> {
+        if !self.selected.contains(path) {
+            return vec![path.to_owned()];
+        }
+        self.selected
+            .iter()
+            .filter(|p| !p.ancestors().skip(1).any(|a| self.selected.contains(a)))
+            .cloned()
+            .collect()
+    }
+    pub fn single(&mut self, path: PathBuf) {
+        self.selected.clear();
+        self.anchor = Some(path.clone());
+        self.selected.insert(path);
+    }
+    fn select(&mut self, rows: &[(PathBuf, bool)], i: usize, ctrl: bool, shift: bool) {
+        let path = rows[i].0.clone();
+        if shift {
+            let a = rows
+                .iter()
+                .position(|r| Some(&r.0) == self.anchor.as_ref())
+                .unwrap_or(i);
+            if !ctrl {
+                self.selected.clear()
+            }
+            self.selected
+                .extend(rows[a.min(i)..=a.max(i)].iter().map(|r| r.0.clone()));
+        } else if ctrl {
+            self.anchor = Some(path.clone());
+            if !self.selected.remove(&path) {
+                self.selected.insert(path);
+            }
+        } else if !self.selected.contains(&path) {
+            self.single(path)
+        }
+    }
+}
+impl Workbench {
+    pub(super) fn tree_down(
+        &mut self,
+        i: Option<usize>,
+        e: &gpui::MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let f = &mut self.chrome.files;
+        f.focused = true;
+        self.tools.commit_focus = false;
+        f.error = None;
+        f.suppress = false;
+        f.gesture = None;
+        f.target = None;
+        f.marquee = None;
+        let m = e.modifiers;
+        let origin = if let Some(i) = i.filter(|_| !m.alt) {
+            if i >= self.rows.len() {
+                return;
+            }
+            f.select(&self.rows, i, m.control, m.shift);
+            f.suppress = m.control || m.shift;
+            Some(self.rows[i].0.clone())
+        } else {
+            f.suppress = true;
+            if !(m.control || m.shift) {
+                f.selected.clear()
+            }
+            None
+        };
+        f.gesture = Some(Gesture {
+            start: (e.position.x.into(), e.position.y.into()),
+            origin,
+            base: f.selected.clone(),
+            moved: false,
+        });
+        cx.notify()
+    }
+    pub(super) fn tree_move(&mut self, e: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let f = &mut self.chrome.files;
+        let Some(g) = &mut f.gesture else { return };
+        if !e.dragging() {
+            f.gesture = None;
+            f.marquee = None;
+            f.target = None;
+            cx.notify();
+            return;
+        }
+        let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
+        let (sx, sy) = g.start;
+        if !g.moved && (x - sx).abs() + (y - sy).abs() < 5. {
+            return;
+        }
+        g.moved = true;
+        f.suppress = true;
+        let h = &self.chrome.tree_scroll.0.borrow().base_handle;
+        let b = h.bounds();
+        let top = f32::from(b.origin.y);
+        let bottom = top + f32::from(b.size.height);
+        let offset = f32::from(h.offset().y);
+        let row = |v: f32| ((v - top - offset) / 24.).floor().max(0.) as usize;
+        if g.origin.is_none() {
+            let y = y.clamp(top, bottom);
+            let x = x.clamp(b.origin.x.into(), (b.origin.x + b.size.width).into());
+            f.marquee = Some((sx.min(x), sy.min(y), (sx - x).abs(), (sy - y).abs()));
+            f.selected = g.base.clone();
+            f.selected.extend(
+                self.rows
+                    .iter()
+                    .take(row(sy.max(y)) + 1)
+                    .skip(row(sy.min(y)))
+                    .map(|r| r.0.clone()),
+            );
+        } else {
+            f.target = if b.contains(&e.position) {
+                let dir = match self.rows.get(row(y)) {
+                    Some((path, true)) => path.as_path(),
+                    Some((path, false)) => path.parent().unwrap_or(&self.project.root),
+                    None => &self.project.root,
+                };
+                (!f.selected.iter().any(|p| {
+                    dir.starts_with(p) || (!e.modifiers.control && p.parent() == Some(dir))
+                }))
+                .then(|| dir.to_owned())
+            } else {
+                None
+            };
+        }
+        cx.notify()
+    }
+    pub(super) fn tree_up(
+        &mut self,
+        e: &gpui::MouseUpEvent,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let f = &mut self.chrome.files;
+        let Some(g) = f.gesture.take() else { return };
+        f.marquee = None;
+        if g.moved && f.target.is_none() {
+            if let Some(path) = g.origin.as_ref() {
+                let paths = f.targets(path);
+                let m = &self.project.model;
+                let docks = &self.chrome.docks;
+                let visible = m.panes.iter().filter_map(|p| p.tab().session).chain(
+                    docks.session.into_iter().enumerate().filter_map(|(i, id)| {
+                        if docks.open[i] {
+                            id
+                        } else {
+                            None
+                        }
+                    }),
+                );
+                for id in visible {
+                    if let Some(term)=self.terminals.get(&self.project.root).and_then(|registry|registry.get(&id)){
+                        if term.read(cx).contains(e.position){
+                            f.focused=false;
+                            term.update(cx,|t,cx|t.insert_files(&paths,w,cx));
+                            cx.notify();
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        if let (Some(path), Some(dir)) = (g.origin, f.target.take()) {
+            if g.moved
+                && self
+                    .chrome
+                    .tree_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .bounds()
+                    .contains(&e.position)
+            {
+                let paths = f.targets(&path);
+                self.batch_entries(paths, Some(dir), !e.modifiers.control, cx)
+            }
+        }
+        cx.notify()
+    }
+}
+
+#[derive(Default)]
+struct FileBatch {
+    paths: BTreeSet<PathBuf>,
+    rescan: bool,
+}
+
+impl FileBatch {
+    fn record(&mut self, path: PathBuf) {
+        if !self.rescan {
+            self.paths.insert(path);
+            if self.paths.len() > 256 {
+                self.paths.clear();
+                self.rescan = true;
+            }
+        }
+    }
+
+    fn affects(&self, path: &Path) -> bool {
+        self.rescan || path.ancestors().any(|p| self.paths.contains(p))
+    }
+}
+
+#[test]
+fn watcher_coalesces_paths_and_rescans_after_overflow() {
+    let mut batch = FileBatch::default();
+    for _ in 0..500 {
+        batch.record("dir".into());
+    }
+    assert!(batch.affects(Path::new("dir/file")));
+    assert!(!batch.affects(Path::new("other")));
+    for i in 0..256 {
+        batch.record(i.to_string().into());
+    }
+    assert!(batch.affects(Path::new("other")));
+    assert!(batch.paths.is_empty());
+    let taken = std::mem::take(&mut batch);
+    assert!(taken.rescan && !batch.rescan);
+}
+
+impl Workbench {
+    fn refresh_watched_files(&mut self, changed: FileBatch, cx: &mut Context<Self>) {
+        let mut dir = self.project.dir.clone();
+        while !dir.is_dir() && dir != self.project.root && dir.pop() {}
+        self.navigate(dir, cx);
+        let paths: BTreeSet<_> = self.project.model.panes.iter()
+            .flat_map(|p| &p.tabs)
+            .filter_map(|t| t.path.clone())
+            .filter(|p| changed.affects(p))
+            .collect();
+        for path in paths {
+            if let Some(ed) = self.editors.open.get_mut(&path) {
+                ed.refresh();
+            }
+            self.editors.mirrors.retain(|_, v| v.path != path);
+            self.load_file(path, cx)
+        }
+        if self.diff.as_ref().is_some_and(|d| changed.affects(&d.root.join(&d.change.path))) {
+            self.reload_diff(cx);
+        }
+    }
+
+    pub(super) fn watch_files(&mut self, cx: &mut Context<Self>) {
+        use notify::{RecursiveMode, Watcher};
+        let root = self.project.root.clone();
+        let mut dirs = self.chrome.expanded.clone();
+        dirs.insert(root.clone());
+        for tab in self.project.model.panes.iter().flat_map(|p| &p.tabs) {
+            if let Some(p) = tab.path.as_deref().and_then(Path::parent) {
+                dirs.insert(p.to_owned());
+            }
+        }
+        if let Some(p) = self
+            .diff
+            .as_ref()
+            .and_then(|d| d.root.join(&d.change.path).parent().map(Path::to_owned))
+        {
+            dirs.insert(p);
+        }
+        let files = &mut self.chrome.files;
+        if files.watched == dirs {
+            return;
+        }
+        if files.watch.is_none() {
+            // 通道只负责唤醒，事件先合并到共享批次，忙碌时不丢弃。
+            let (tx, rx) = async_channel::bounded(1);
+            let pending = std::sync::Arc::new(std::sync::Mutex::new(FileBatch::default()));
+            let incoming = pending.clone();
+            let epoch = self.epoch;
+            let watcher =
+                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    let mut batch = incoming.lock().unwrap_or_else(|e| e.into_inner());
+                    match event {
+                        Ok(e) if e.need_rescan() => batch.rescan = true,
+                        Err(_) => batch.rescan = true,
+                        Ok(e) if !matches!(e.kind, notify::EventKind::Access(_)) => {
+                            for p in e.paths {
+                                if !p.components().any(|c| c.as_os_str() == ".git") {
+                                    batch.record(crate::path_utils::normalize_path_buf(p));
+                                }
+                            }
+                        }
+                        _ => return,
+                    }
+                    if batch.rescan || !batch.paths.is_empty() {
+                        let _ = tx.try_send(());
+                    }
+                });
+            match watcher {
+                Ok(w) => files.watch = Some(w),
+                Err(e) => {
+                    files.error = Some(e.to_string());
+                    return;
+                }
+            }
+            cx.spawn(async move |this, cx| {
+                let mut retry = false;
+                while retry || rx.recv().await.is_ok() {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(240))
+                        .await;
+                    let Ok(again) = this.update(cx, |this, cx| {
+                        if this.epoch != epoch {
+                            return false;
+                        }
+                        if this.chrome.file_busy {
+                            return true;
+                        }
+                        let changed = {
+                            let mut batch = pending.lock().unwrap_or_else(|e| e.into_inner());
+                            let _ = rx.try_recv();
+                            std::mem::take(&mut *batch)
+                        };
+                        if changed.rescan || !changed.paths.is_empty() {
+                            this.refresh_watched_files(changed, cx);
+                        }
+                        if this.tools.git_busy {
+                            return true;
+                        }
+                        this.refresh_chrome(cx);
+                        false
+                    }) else {
+                        break;
+                    };
+                    retry = again;
+                }
+            })
+            .detach();
+        }
+        if let Some(w) = files.watch.as_mut() {
+            for p in files.watched.difference(&dirs) {
+                let _ = w.unwatch(p);
+            }
+            let mut failed = Vec::new();
+            for p in dirs.difference(&files.watched) {
+                if super::model::inside(&root, p).is_ok_and(|safe| safe == *p) {
+                    if let Err(e) = w.watch(p, RecursiveMode::NonRecursive) {
+                        files.error = Some(e.to_string());
+                        failed.push(p.clone());
+                    }
+                }
+            }
+            for p in failed {
+                dirs.remove(&p);
+            }
+            files.watched = dirs;
+        }
+    }
+}
+
+impl Workbench {
+    pub(super) fn external_drop(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        dir: PathBuf,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        if paths.0.is_empty() || self.chrome.file_busy {
+            return;
+        }
+        let sources: Vec<_> = paths.0.iter().cloned().collect();
+        let detail = format!(
+            "{}\n→ {}",
+            sources
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            dir.display()
+        );
+        let copy_label = self.t("copy");
+        let cancel = self.t("cancel");
+        let epoch = self.epoch;
+        let root = self.project.root.clone();
+        self.show_confirm(
+            copy_label.clone(),
+            Some(detail),
+            cancel,
+            copy_label,
+            crate::confirm::ConfirmTone::Primary,
+            move |this, _, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                this.run_entries(
+                    move || {
+                        sources
+                            .into_iter()
+                            .map(|source| {
+                                let result = core::import(&root, &source, &dir);
+                                (source, result, false)
+                            })
+                            .collect()
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
+    }
+}
+#[test]
+fn selection_ranges_and_descendants() {
+    let rows = vec![
+        ("a".into(), true),
+        ("a/file".into(), false),
+        ("b".into(), false),
+        ("c".into(), false),
+    ];
+    let mut f = Selection::default();
+    f.select(&rows, 0, false, false);
+    f.select(&rows, 2, false, true);
+    assert_eq!(f.selected.len(), 3);
+    assert_eq!(
+        f.targets(Path::new("a/file")),
+        vec![PathBuf::from("a"), PathBuf::from("b")]
+    );
+    f.select(&rows, 2, true, false);
+    assert!(!f.selected.contains(Path::new("b")));
+    f.select(&rows, 3, true, false);
+    assert!(f.selected.contains(Path::new("c")));
+}
+#[test]
+fn import_checks_destination_and_does_not_overwrite() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let outside = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = dunce::canonicalize(tmp.path()).map_err(|e| e.to_string())?;
+    let source = outside.path().join("source.txt");
+    std::fs::write(&source, "hello").map_err(|e| e.to_string())?;
+    let a = core::import(&root, &source, &root)?;
+    let b = core::import(&root, &source, &root)?;
+    assert!(a.is_some() && b.is_some() && a != b && source.exists());
+    assert!(core::import(&root, &source, outside.path()).is_err());
+    Ok(())
+}
+
+impl Workbench {
+    pub(super) fn explorer_key(
+        &mut self,
+        k: &gpui::Keystroke,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.chrome.files.focused
+            || !matches!(self.panel, super::Panel::Files)
+            || !self.project.model.sidebar
+            || k.modifiers.alt
+            || k.modifiers.shift
+        {
+            return false;
+        }
+        let key = match (k.modifiers.control, k.key.as_str()) {
+            (true, "a") => {
+                self.chrome.files.selected = self.rows.iter().map(|r| r.0.clone()).collect();
+                return true;
+            }
+            (false, "escape") => {
+                self.chrome.files.selected.clear();
+                self.chrome.files.focused = false;
+                self.chrome.files.anchor = None;
+                return true;
+            }
+            (true, "c") => "copy",
+            (true, "x") => "cut",
+            (true, "v") => "paste",
+            (false, "delete") => "delete",
+            (false, "f2") if self.chrome.files.selected.len() == 1 => "rename",
+            _ => return false,
+        };
+        let Some((path, dir)) = self
+            .rows
+            .iter()
+            .find(|(p, _)| self.chrome.files.selected.contains(p))
+            .cloned()
+            .or_else(|| (key == "paste").then(|| (self.project.root.clone(), true)))
+        else {
+            return false;
+        };
+        self.entry_action(key, path, dir, w, cx);
+        true
+    }
+}

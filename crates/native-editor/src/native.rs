@@ -6,7 +6,8 @@ pub use diff::{DiffPlan, DiffSide};
 mod embedded;
 mod input;
 pub use embedded::{
-    control, run_diff, run_embedded, BlameInfo, EmbeddedAction, EmbeddedEvent, Occlusion,
+    control, run_diff, run_embedded, run_saved_view, BlameInfo, EmbeddedAction, EmbeddedEvent,
+    Occlusion,
 };
 mod locale;
 mod menu;
@@ -46,6 +47,10 @@ pub struct NativeConfig {
     pub recovery: bool,
     #[serde(default)]
     pub ligatures: bool,
+    #[serde(default)]
+    pub indent: u8,
+    #[serde(default)]
+    pub hide_numbers: bool,
     pub font_size: f32,
     pub dark: bool,
     pub line: u64,
@@ -848,16 +853,35 @@ fn clip_webview_sibling(owner: HWND) -> Result<()> {
     Ok(())
 }
 
+// 子窗口可能被输入法、取词和辅助功能组件同步查询。必须在创建 HWND 前
+// 进入 STA，让 COM 在等待外部调用时继续分发宿主发来的同步消息。
+struct EditorApartment;
+impl EditorApartment {
+    fn enter() -> windows::core::Result<Self> {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        Ok(Self)
+    }
+}
+impl Drop for EditorApartment {
+    fn drop(&mut self) {
+        // 包括 S_FALSE 在内，每次成功初始化都要在同一线程配对释放。
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+}
+
 fn run_window(
     path: PathBuf,
     config: NativeConfig,
     owner: HWND,
     listener: embedded::Listener,
     diff: Option<DiffSide>,
+    saved_view: bool,
 ) -> Result<()> {
     if !config.font_size.is_finite() {
         return Err("Invalid font size".into());
     }
+    let _apartment = EditorApartment::enter()?;
     // File filters and Windows class initialization can both be slow on first
     // use. Overlap them before showing the first, already painted window.
     let source = std::thread::Builder::new()
@@ -865,6 +889,10 @@ fn run_window(
         .spawn(move || -> std::io::Result<_> {
             let source = if let Some(side) = &diff {
                 (Document::comparison(path, &side.text)?, None)
+            } else if saved_view {
+                let mut doc = Document::open(path)?;
+                doc.read_only = true;
+                (doc, None)
             } else {
                 opening::start(&path)?
             };
@@ -909,6 +937,7 @@ fn run_window(
         let mut session = Session::new(doc, if opening.is_some() { 1 } else { config.line })?;
         session.diff = diff;
         session.locale = locale;
+        session.set_indent(config.indent);
         if opening.is_some() {
             session.message = locale.text("Preview · Preparing full document…").into();
         }

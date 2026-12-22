@@ -156,11 +156,31 @@ pub fn run_embedded(
     parent: isize,
     events: impl Fn(EmbeddedEvent) + 'static,
 ) -> std::result::Result<(), String> {
+    run_file(path, config, parent, events, false)
+}
+
+/// 同一文档只允许一个可写缓冲区，其他分屏独立滚动浏览已保存版本。
+pub fn run_saved_view(
+    path: PathBuf,
+    config: NativeConfig,
+    parent: isize,
+    events: impl Fn(EmbeddedEvent) + 'static,
+) -> std::result::Result<(), String> {
+    run_file(path, config, parent, events, true)
+}
+
+fn run_file(
+    path: PathBuf,
+    config: NativeConfig,
+    parent: isize,
+    events: impl Fn(EmbeddedEvent) + 'static,
+    saved_view: bool,
+) -> std::result::Result<(), String> {
     let owner = HWND(parent as *mut _);
     if parent == 0 || !unsafe { IsWindow(owner) }.as_bool() {
         return Err("Invalid editor parent".into());
     }
-    run_window(path, config, owner, Box::new(events), None).map_err(|e| e.to_string())
+    run_window(path, config, owner, Box::new(events), None, saved_view).map_err(|e| e.to_string())
 }
 
 pub fn run_diff(
@@ -176,7 +196,7 @@ pub fn run_diff(
     }
     config.recovery = false;
     config.line = 1;
-    run_window(path, config, owner, Box::new(events), Some(side)).map_err(|e| e.to_string())
+    run_window(path, config, owner, Box::new(events), Some(side), false).map_err(|e| e.to_string())
 }
 
 type Registry = HashMap<isize, VecDeque<EmbeddedAction>>;
@@ -455,6 +475,7 @@ impl Window {
                         self.session.doc.transfer_recovery_to(&mut next.doc)?;
                     }
                     next.locale = self.session.locale;
+                    next.set_indent(self.config.indent);
                     next.select(at, false);
                     self.session = next;
                     self.view.blame = Default::default();
@@ -475,6 +496,9 @@ impl Window {
                 }
                 self.view.configure(&next)?;
                 self.session.locale = locale::Locale::from_tag(&next.locale);
+                self.session.set_indent(next.indent);
+                self.config.indent = next.indent;
+                self.config.hide_numbers = next.hide_numbers;
                 self.config.colors = next.colors;
                 self.config.dark = next.dark;
                 self.config.ligatures = next.ligatures;

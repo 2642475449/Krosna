@@ -168,3 +168,22 @@ Git 使用 libgit2 读取仓库，通过本机 Git 执行操作。打开子目�
 - GPUI 管理窗口与工具栏，代码区复用 `crates/native-editor` 的 Windows 子窗口和 Tree-sitter 语法高亮。每次编辑一个文件，Ctrl+S 保存，Ctrl+W 返回。关闭有修改的文件时可选择保存、放弃或取消。返回后刷新文件预览和当前搜索。磁盘版本已发生变化时保存会失败，保留编辑器中的内容。未保存的编辑不写入工作区快照。即使启动时使用了 `--temporary`，保存仍会写入实际文件。
 - 在 Git 面板选择变更或提交，切换「并排」和「统一」。并排模式按差异块对齐行号和增删行。长行可切换统一模式横向滚动，预览最多显示 1500 行，每行最多 1500 个字符。
 - 选择标记为 U 的标准文本或 diff3 冲突，对每一块选择当前版本、传入版本或两者。全部选完后确认写回并暂存该文件。先核对工作区文件与 Git 索引，写入和暂存分两步执行，暂存失败时请检查工作区。所有冲突解决后，普通合并可提交暂存区。二进制、删除、非标准冲突和变基的后续步骤请使用终端。
+
+## 原生 UI 共享原语（`src/native/ui/`）
+
+`src/native/ui/` 收口了原生 GPUI 工作台的共享设计原语与语义常数（与仓库根目录 `DESIGN.md` 对齐），新增或重构原生页面时应优先调用 `crate::ui::*`，避免在业务模块里私自重复定义本地 `row`、`col`、`card`、`button`、`toggle` 或手拼浮层遮罩与投影：
+
+- `ui::tokens`：字号阶梯（`15/14/13/12/11/10px`）、圆角阶梯（`4/6/8/10/14px`）、控件高度与统一遮罩透明度。
+- `ui::primitives`：`row`、`row_gap`、`col`、`rect`、`heading`、`subheading`、`muted`、`mono`。
+- `ui::button`：`ButtonVariant::{Primary, Secondary, Ghost, Danger}`、`ControlSize`、`button`、`toggle_button`、`icon_button`（`Primary` 内置 `t.accent` 与 `t.on_primary` 配对对比度）。
+- `ui::surface`：`card`、`panel`、`count_badge`、`keycap`、`tooltip`。
+- `ui::overlay`：`modal_backdrop`、`dismiss_backdrop`、`modal_shell`、`modal_header`、`modal_footer`、`popup_surface`、`popup_menu`、`menu_item`（统一 `14px`/`8px` 圆角、`1px` `card_border`、`shadow_lg`、`.occlude()` 与内嵌圆角防露角）。
+- `ui::form`：`toggle`、`segmented_strip`、`segment`、`section_block`、`setting_row`、`select_trigger_box`、`select_trigger`、`select_dropdown`、`list_row`。
+
+完整构造规范与 GPUI 避坑细则见 [`NATIVE_UI_GUIDE.md`](NATIVE_UI_GUIDE.md)。
+
+校验原生入口单元测试：
+
+```powershell
+cargo +1.100.1 test --locked --manifest-path crates/gpui-shell/Cargo.toml --no-default-features --bin krosna-native
+```

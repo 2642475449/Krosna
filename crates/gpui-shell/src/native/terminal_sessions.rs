@@ -1,14 +1,116 @@
 use super::{
-    model::{self, Session},
-    terminal::{Event, Status, Terminal},
+    hook_ingest::{self, CliActivity, HookEvent, SessionRuntimeStatus},
+    hook_ingest_core,
+    model::{self, Agent, Session},
+    shell::{sized_agent_icon, symbol},
+    style::CODE,
+    terminal::{Event, HookEnv, Status, Terminal},
+    ui::{self, ButtonVariant, ControlSize},
     Workbench,
 };
-use gpui::{div, prelude::*, px, App, Context, Div, Entity, PromptLevel, Window};
-use std::{collections::HashMap, path::PathBuf};
+use gpui::{div, prelude::*, px, App, Context, Div, Entity, FontWeight, Rgba, Window};
+use std::{
+    collections::{HashMap, HashSet},
+    io::BufRead,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+fn normalize_path_key(path: &Path) -> String {
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn read_codex_rollout_meta(path: &Path, cutoff: SystemTime) -> Option<(String, String)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(file).read_line(&mut line).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if parsed.get("type").and_then(|v| v.as_str()) != Some("session_meta") {
+        return None;
+    }
+    let payload = parsed.get("payload")?;
+    // 旧对话继续输出也会更新文件修改时间，不能绑定到新标签。
+    if let Some(timestamp) = payload.get("timestamp").and_then(|v| v.as_str()) {
+        let created = chrono::DateTime::parse_from_rfc3339(timestamp).ok()?;
+        if SystemTime::from(created) < cutoff {
+            return None;
+        }
+    }
+    let id = payload.get("id")?.as_str()?.trim();
+    let cwd = payload.get("cwd")?.as_str()?.trim();
+    if !model::valid_session_id(id) || cwd.is_empty() {
+        return None;
+    }
+    Some((id.to_owned(), cwd.to_owned()))
+}
+
+fn discover_codex_session_id(
+    codex_home: &Path,
+    target_cwd: &Path,
+    started_at: SystemTime,
+    taken: &HashSet<String>,
+) -> Option<String> {
+    let sessions_root = codex_home.join("sessions");
+    let target = normalize_path_key(target_cwd);
+    let cutoff = started_at
+        .checked_sub(Duration::from_secs(5))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let now = chrono::Local::now().date_naive();
+    let mut best: Option<(SystemTime, String)> = None;
+    for offset in [0i64, 1] {
+        let Some(date) = now.checked_sub_days(chrono::Days::new(offset as u64)) else {
+            continue;
+        };
+        let dir = sessions_root
+            .join(date.format("%Y").to_string())
+            .join(date.format("%m").to_string())
+            .join(date.format("%d").to_string());
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            if modified < cutoff {
+                continue;
+            }
+            let Some((id, cwd)) = read_codex_rollout_meta(&path, cutoff) else {
+                continue;
+            };
+            if taken.contains(&id) || normalize_path_key(Path::new(&cwd)) != target {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(prev, _)| modified > *prev) {
+                best = Some((modified, id));
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
 
 // 运行时句柄不进入 SQLite。项目内 ID 可以重复，必须以项目根路径隔离。
 pub(super) type Registry = HashMap<PathBuf, HashMap<usize, Entity<Terminal>>>;
 impl Workbench {
+    pub(super) fn launch_new(&mut self, id: usize, cx: &mut Context<Self>) {
+        if let Some(s) = self.project.model.sessions.iter_mut().find(|s| s.id == id) {
+            s.yolo = self.agent_panel.yolo(s.agent);
+            s.options = self.agent_panel.options(s.agent);
+        }
+        self.launch(id, cx);
+    }
     pub(super) fn terminal(&self, id: usize) -> Option<&Entity<Terminal>> {
         self.terminals.get(&self.project.root)?.get(&id)
     }
@@ -16,6 +118,7 @@ impl Workbench {
         let m = &self.project.model;
         self.terminal(self.chrome.docks.focus.or(m.pane(m.active).tab().session)?)
     }
+    #[allow(dead_code)]
     pub(super) fn live_count(&self, cx: &App) -> usize {
         self.terminals
             .values()
@@ -33,33 +136,239 @@ impl Workbench {
         let Some(s) = self.project.model.session(id).filter(|s| !s.archived) else {
             return;
         };
+        self.launch_term(id, s.cwd.clone(), s.agent, s.effort, None, cx)
+    }
+    pub(super) fn launch_term(
+        &mut self,
+        id: usize,
+        cwd: PathBuf,
+        agent: model::Agent,
+        effort: usize,
+        script: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let root = self.project.root.clone();
+        // 恢复未绑定的旧标签时只接受该终端的 hook 回报，避免按目录和
+        // 修改时间误绑同时恢复的另一个 Codex 对话。
+        let needs_codex_capture = agent == Agent::Codex
+            && self.project.model.session(id).is_some_and(|s| {
+                !s.launched_once && !s.session_uuid.is_empty() && s.agent_session_id.is_none()
+            });
+        if let Some(s) = self
+            .project
+            .model
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.agent == agent)
+        {
+            if s.session_uuid.is_empty() {
+                s.session_uuid = model::new_uuid();
+            }
+        }
+        let session_uuid = self
+            .project
+            .model
+            .session(id)
+            .filter(|s| s.agent == agent)
+            .map(|s| s.session_uuid.clone())
+            .unwrap_or_default();
+        let is_ai_agent = !matches!(agent, Agent::PowerShell | Agent::Cmd);
+        let hook_env = if is_ai_agent && !session_uuid.is_empty() {
+            self.hook_ingest.as_ref().map(|server| {
+                server.runtime.reset_session(&session_uuid);
+                self.session_status.remove(&session_uuid);
+                HookEnv {
+                    session_id: session_uuid.clone(),
+                    project_path: root.clone(),
+                    port: server.config.port,
+                    token: server.config.token.clone(),
+                }
+            })
+        } else {
+            None
+        };
+        if is_ai_agent && !matches!(agent, Agent::OpenCode | Agent::Pi) {
+            self.ensure_agent_hook_async(agent, cx);
+        }
+        let session_args = self
+            .project
+            .model
+            .session(id)
+            .filter(|s| s.agent == agent)
+            .map(|s| {
+                let resume = script.is_none() && s.can_resume_memory();
+                s.resume_args(resume)
+            })
+            .unwrap_or_default();
+        let record = is_ai_agent && script.is_none() && !session_uuid.is_empty()
+            && self.project.preferences.restore_tabs;
+        let started_at = SystemTime::now();
         match Terminal::start(
             root.clone(),
-            s.cwd.clone(),
-            s.agent,
-            s.effort,
+            cwd.clone(),
+            agent,
+            effort,
             self.project.palette,
             self.labels.clone(),
+            script,
+            self.project
+                .model
+                .session(id)
+                .filter(|s| s.agent == agent)
+                .map(|s| s.options.args(agent, s.yolo, effort))
+                .unwrap_or_default(),
+            session_args,
+            hook_env,
+            &self.project.preferences,
             cx,
         ) {
             Ok(term) => {
+                if let Some(s) = self
+                    .project
+                    .model
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.id == id && s.agent == agent)
+                {
+                    if !s.launched_once {
+                        s.launched_once = true;
+                        self.changed(cx);
+                    }
+                }
                 term.update(cx, |t, _| {
-                    t.font_size = self.project.preferences.font_size as f32
+                    t.apply_display(&self.project.preferences);
+                    t.set_paste_session(&session_uuid);
+                    if self.project.model.session(id).is_some_and(|s| s.needs_first_title()) {
+                        t.capture_first_title();
+                    }
+                    if record {
+                        t.record_history(&root, &session_uuid);
+                    }
                 });
                 self.terminals
                     .entry(root.clone())
                     .or_default()
                     .insert(id, term.clone());
+                if needs_codex_capture {
+                    self.capture_codex_session(root.clone(), id, cwd.clone(), started_at, cx);
+                }
+                let exit_cwd = cwd;
+                let exit_uuid = session_uuid;
                 cx.subscribe(&term, move |this, source, event: &Event, cx| {
-                    if let Event::File(path) = event {
-                        if this.project.root != root || this.terminal(id) != Some(&source) {
+                    if let Event::CommandFinished(duration, exit) = event {
+                        if this.terminals.get(&root).and_then(|terms| terms.get(&id)) == Some(&source) {
+                            this.notify_command(&root, id, *duration, *exit);
+                        }
+                        return;
+                    }
+                    if let Event::Title(title) = event {
+                        if this.project.root == root && this.terminal(id) == Some(&source) {
+                            this.apply_first_title(id, title, cx);
+                            // Codex 可能等到首条输入才创建会话文件。
+                            if agent == Agent::Codex {
+                                if this.project.model.session(id)
+                                    .is_some_and(|s| s.agent_session_id.is_some())
+                                {
+                                    this.watch_titles(cx);
+                                } else if needs_codex_capture {
+                                    this.capture_codex_session(
+                                        root.clone(), id, exit_cwd.clone(), started_at, cx,
+                                    );
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if let Event::Input(signal) = event {
+                        if this.terminals.get(&root).and_then(|m| m.get(&id)) == Some(&source) {
+                            this.handle_terminal_input(&root, id, &source, *signal, cx);
+                        }
+                        return;
+                    }
+                    if matches!(event, Event::State)
+                        && this.terminals.get(&root).and_then(|m| m.get(&id)) == Some(&source)
+                        && !source.read(cx).status.running()
+                    {
+                        if !exit_uuid.is_empty() {
+                            if let Some(server) = &this.hook_ingest {
+                                server.runtime.reset_session(&exit_uuid);
+                            }
+                            this.session_status.remove(&exit_uuid);
+                        }
+                        if this.project.root != root {
+                            cx.notify();
                             return;
                         }
-                        if let Ok(file) = model::inside(&root, path) {
-                            if file.is_file() {
-                                this.file(file, cx);
+                        this.project.model.touch_session(id);
+                        if needs_codex_capture
+                            && this
+                                .project
+                                .model
+                                .session(id)
+                                .is_some_and(|s| s.agent_session_id.is_none())
+                        {
+                            this.capture_codex_session_once(
+                                root.clone(),
+                                id,
+                                exit_cwd.clone(),
+                                started_at,
+                                cx,
+                            );
+                        }
+                        if this.project.preferences.notify_exit {
+                            if let Some(s) = this.project.model.session(id) {
+                                this.toast(
+                                    crate::ui::Toast::Info,
+                                    format!("{} · {}", this.t("terminalEnded"), s.label()),
+                                    cx,
+                                );
                             }
+                        }
+                        this.changed(cx);
+                    }
+                    if this.project.root == root && this.terminal(id) == Some(&source) {
+                        if matches!(event, Event::Dropped) {
+                            this.chrome.files.focused = false;
+                            this.tools.commit_focus = false;
+                            let m = &mut this.project.model;
+                            if let Some(pane) = m.panes.iter().find(|p| p.tab().session == Some(id)) {
+                                m.active = pane.id;
+                                this.chrome.docks.focus = None;
+                            } else if this.chrome.docks.session.contains(&Some(id)) {
+                                this.chrome.docks.focus = Some(id);
+                            }
+                        }
+                        if let Event::Confirm {
+                            title,
+                            detail,
+                            cancel,
+                            confirm,
+                            text,
+                        } = event
+                        {
+                            let title = title.clone();
+                            let detail = detail.clone();
+                            let cancel = cancel.clone();
+                            let confirm = confirm.clone();
+                            let text = text.clone();
+                            let source = source.clone();
+                            this.show_confirm(
+                                title,
+                                detail,
+                                cancel,
+                                confirm,
+                                crate::confirm::ConfirmTone::Primary,
+                                move |this, _, cx| {
+                                    if this.terminal(id) == Some(&source) {
+                                        source.update(cx, |term, cx| term.send(text, cx));
+                                    }
+                                },
+                                cx,
+                            );
+                        }
+                        this.terminal_event(&source, event, cx);
+                        if matches!(event, Event::State) {
+                            this.advance_restore(cx);
                         }
                     }
                     cx.notify();
@@ -70,26 +379,198 @@ impl Workbench {
         }
         cx.notify();
     }
+    fn notify_command(&self, root: &Path, id: usize, duration: Duration, exit: Option<i32>) {
+        use crate::notifications::{dispatch, format_duration, NoticeKind};
+        let prefs = &self.project.preferences;
+        let n = &prefs.notifications;
+        let current = self.project.root == root;
+        let model = &self.project.model;
+        let observed = current
+            && self.window_active
+            && self
+                .chrome
+                .docks
+                .focus
+                .or(model.pane(model.active).tab().session)
+                == Some(id);
+        if observed
+            || !prefs.system_notification
+            || !n.terminal_completion_enabled
+            || duration.as_millis() < n.terminal_completion_threshold_ms as u128
+        {
+            return;
+        }
+        let (prefix, kind) = match exit {
+            Some(0) => ("success", NoticeKind::Completed),
+            Some(_) => ("failure", NoticeKind::Error),
+            None => ("unknown", NoticeKind::Attention),
+        };
+        let labels = &self.labels["prefs"]["notifications"]["terminalCompletion"];
+        let session = model
+            .session(id)
+            .filter(|_| current)
+            .map(|s| s.label())
+            .unwrap_or_else(|| {
+                labels["defaultSession"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            });
+        let title = labels[format!("{prefix}Title")]
+            .as_str()
+            .unwrap_or_default()
+            .replace("{{session}}", &session);
+        let body = labels[format!("{prefix}Body")]
+            .as_str()
+            .unwrap_or_default()
+            .replace(
+                "{{duration}}",
+                &format_duration(&self.labels, duration.as_millis() as i64, true),
+            )
+            .replace("{{exitCode}}", &exit.unwrap_or_default().to_string());
+        dispatch(
+            !self.window_active,
+            prefs.sound_enabled,
+            n.sound_for(kind).to_owned(),
+            title,
+            body,
+            None,
+        );
+    }
+
+    fn taken_codex_ids(&self, exclude_id: usize) -> HashSet<String> {
+        self.project
+            .model
+            .sessions
+            .iter()
+            .filter(|s| s.id != exclude_id && !s.archived && s.agent == Agent::Codex)
+            .filter_map(|s| s.agent_session_id.clone())
+            .collect()
+    }
+    fn capture_codex_session_once(
+        &mut self,
+        root: PathBuf,
+        id: usize,
+        cwd: PathBuf,
+        started_at: SystemTime,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(codex_home) = crate::agent_paths::user_path(crate::agent_paths::AgentPath::Codex)
+        else {
+            return;
+        };
+        let taken = self.taken_codex_ids(id);
+        let source = self.terminal(id).cloned();
+        let task = cx.background_spawn(async move {
+            discover_codex_session_id(&codex_home, &cwd, started_at, &taken)
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(found) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.project.root != root || this.terminal(id) != source.as_ref() {
+                    return;
+                }
+                if this.taken_codex_ids(id).contains(&found) {
+                    return;
+                }
+                if let Some(s) = this
+                    .project
+                    .model
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.id == id && s.agent == Agent::Codex && s.agent_session_id.is_none())
+                {
+                    s.agent_session_id = Some(found);
+                    this.watch_titles(cx);
+                    this.changed(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn capture_codex_session(
+        &mut self,
+        root: PathBuf,
+        id: usize,
+        cwd: PathBuf,
+        started_at: SystemTime,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.terminal(id).map(Entity::entity_id);
+        cx.spawn(async move |this, cx| {
+            for wait_secs in [1u64, 2, 6, 12] {
+                cx.background_executor()
+                    .timer(Duration::from_secs(wait_secs))
+                    .await;
+                let done = this
+                    .update(cx, |this, cx| {
+                        if this.project.root != root
+                            || this.terminal(id).map(Entity::entity_id) != source
+                        {
+                            return true;
+                        }
+                        let Some(s) = this.project.model.session(id) else {
+                            return true;
+                        };
+                        if s.agent != Agent::Codex || s.agent_session_id.is_some() {
+                            return true;
+                        }
+                        this.capture_codex_session_once(
+                            root.clone(),
+                            id,
+                            cwd.clone(),
+                            started_at,
+                            cx,
+                        );
+                        false
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
     pub(super) fn terminal_appearance(&self, cx: &mut Context<Self>) {
+        for preview in self.history.values() {
+            if let crate::terminal::recovery::Preview::Ready(view) = preview {
+                view.update(cx, |t, cx| {
+                    t.appearance(self.project.palette, self.labels.clone(), cx)
+                });
+            }
+        }
         if let Some(terms) = self.terminals.get(&self.project.root) {
             for terminal in terms.values() {
                 terminal.update(cx, |t, cx| {
-                    t.font_size = self.project.preferences.font_size as f32;
+                    t.apply_display(&self.project.preferences);
                     t.appearance(self.project.palette, self.labels.clone(), cx)
                 });
             }
         }
     }
-    fn remove_process(&mut self, id: usize, archive: bool, cx: &mut Context<Self>) {
+    pub(super) fn remove_process(&mut self, id: usize, archive: bool, cx: &mut Context<Self>) {
         if let Some(terms) = self.terminals.get_mut(&self.project.root) {
             terms.remove(&id);
         }
+        self.restore_queue.retain(|&pending| pending != id);
         self.chrome.docks.detach(id);
-        if archive {
-            self.project.model.archive(id);
+        if let Some(session) = self.project.model.session(id) {
+            self.session_status.remove(&session.session_uuid);
+        }
+        if archive && self.project.model.archive(id) {
+            if let Some(session) = self.project.model.session(id) {
+                let uuid = session.session_uuid.clone();
+                self.set_attention(&crate::database::projects::key(&self.project.root), &uuid, None, hook_ingest_core::now_ms());
+            }
             self.changed(cx);
+            self.toast(ui::Toast::Success, self.t("sessionArchived"), cx);
         }
         cx.notify();
+        self.advance_restore(cx);
     }
     pub(super) fn stop_terminal(
         &mut self,
@@ -98,54 +579,263 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 归档会话与旧版 archiveSessionRuntime 一致，直接结束并归档（可在已归档会话中恢复）。
+        if archive {
+            self.remove_process(id, true, cx);
+            return;
+        }
         let Some(term) = self.terminal(id).filter(|t| t.read(cx).status.running()) else {
             self.remove_process(id, archive, cx);
             return;
         };
         let identity = term.entity_id();
-        let answer = w.prompt(
-            PromptLevel::Warning,
-            &self.t("confirmStop"),
+        let title = self.t("confirmStop");
+        let cancel = self.t("cancel");
+        let confirm = self.t("stop");
+        let _ = w;
+        self.show_confirm(
+            title,
             None,
-            &[self.t("cancel").as_str(), self.t("stop").as_str()],
+            cancel,
+            confirm,
+            crate::confirm::ConfirmTone::Danger,
+            move |this, _, cx| {
+                if this.terminal(id).is_some_and(|t| t.entity_id() == identity) {
+                    this.remove_process(id, archive, cx);
+                }
+            },
             cx,
         );
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(1) {
-                let _ = this.update(cx, |this, cx| {
-                    if this.terminal(id).is_some_and(|t| t.entity_id() == identity) {
-                        this.remove_process(id, archive, cx);
-                    }
-                });
-            }
-        })
-        .detach();
     }
-    pub(super) fn confirm_quit(&self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.live_count(cx) == 0 {
-            return true;
+    fn bg_label(&self, key: &str) -> String {
+        self.labels["background"][key]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+    pub(super) fn hide_to_tray(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.flush() {
+            self.chrome.close_dialog = None;
+            cx.notify();
+            return;
         }
-        if !w.has_active_prompt() {
-            let answer = w.prompt(
-                PromptLevel::Warning,
-                &self.t("quitTerminals"),
-                None,
-                &[self.t("cancel").as_str(), self.t("quit").as_str()],
-                cx,
-            );
+        self.chrome.close_dialog = None;
+        let show_text = self.bg_label("trayShow");
+        let quit_text = self.bg_label("trayQuit");
+        if let Some(tray) = &self.tray {
+            tray.update_labels(show_text, quit_text);
+        } else {
+            let (tray, rx) = crate::tray::Tray::start(show_text, quit_text);
+            self.tray = Some(tray);
             cx.spawn_in(w, async move |this, cx| {
-                if answer.await == Ok(1) {
-                    let _ = this.update_in(cx, |this, w, cx| {
-                        this.terminals.clear();
-                        this.flush();
-                        w.remove_window();
-                        cx.quit();
+                while let Ok(action) = rx.recv().await {
+                    let _ = this.update_in(cx, |this, w, cx| match action {
+                        crate::tray::TrayAction::Show => {
+                            crate::tray::show_window(w);
+                            this.tray = None;
+                            cx.notify();
+                        }
+                        crate::tray::TrayAction::Quit => {
+                            this.quit_immediately(w, cx);
+                        }
                     });
                 }
             })
             .detach();
         }
+        crate::tray::hide_window(w);
+        cx.notify();
+    }
+    pub(super) fn quit_immediately(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.prepare_quit(w, cx) {
+            return;
+        }
+        w.remove_window();
+        cx.quit();
+    }
+    fn prepare_quit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmTone};
+        self.chrome.close_dialog = None;
+        self.save_task = None;
+        if self.flush() {
+            self.tray = None;
+            self.terminals.clear();
+            return true;
+        }
+        // 从托盘退出失败时，先恢复窗口再显示处理选项。
+        if self.tray.take().is_some() {
+            crate::tray::show_window(w);
+        }
+        let detail = match self.failure.as_deref() {
+            Some("WORKSPACE_CONFLICT") => self.t("conflict"),
+            _ => self.failure.clone().unwrap_or_default(),
+        };
+        self.show_confirm_choices(
+            ConfirmDialog {
+                title: self.t("unsaved"),
+                detail: Some(format!("{detail}\n{}", self.t("quitTerminals"))),
+                cancel: self.t("cancel"),
+                actions: vec![
+                    ConfirmAction {
+                        label: self.bg_label("discardAndClose"),
+                        tone: ConfirmTone::Danger,
+                        run: Box::new(|this, w, cx| {
+                            // 用户明确放弃时，避免 Drop 再次保存。
+                            this.dirty = false;
+                            this.quit_immediately(w, cx);
+                        }),
+                    },
+                    ConfirmAction {
+                        label: self.t("retry"),
+                        tone: ConfirmTone::Primary,
+                        run: Box::new(|this, w, cx| this.quit_immediately(w, cx)),
+                    },
+                ],
+                default_action: 1,
+            },
+            cx,
+        );
         false
+    }
+
+    pub(super) fn confirm_quit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.project.preferences.close_behavior {
+            crate::database::CloseBehavior::Close => self.prepare_quit(w, cx),
+            crate::database::CloseBehavior::Background => {
+                self.hide_to_tray(w, cx);
+                false
+            }
+            crate::database::CloseBehavior::Ask => {
+                self.chrome.close_dialog = Some(false);
+                cx.notify();
+                false
+            }
+        }
+    }
+    pub(super) fn close_modal(
+        &self,
+        remember: bool,
+        root: Div,
+        w: f32,
+        h: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        let width = (w - 32.).clamp(280., 440.);
+        let modal = ui::modal_shell(t, width)
+            .id("close-confirm-modal")
+            .left(px((w - width) / 2.))
+            .top(px(((h - 240.) / 2.).max(12.)))
+            .p_5()
+            .child(ui::col().gap_3()
+                .child(ui::heading(self.bg_label("closeTitle")))
+                .child(
+                    ui::col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(ui::tokens::TEXT_BODY))
+                                .text_color(t.muted)
+                                .child(self.bg_label("closeDescription")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(ui::tokens::TEXT_LABEL))
+                                .text_color(t.tertiary)
+                                .child(self.bg_label("closeStopDescription")),
+                        ),
+                )
+                .child(
+                    ui::row()
+                        .id("close-remember")
+                        .gap_2()
+                        .pt_1()
+                        .cursor_pointer()
+                        .child(
+                            ui::row()
+                                .justify_center()
+                                .size(px(16.))
+                                .rounded(px(ui::tokens::RADIUS_SEGMENT))
+                                .border_1()
+                                .border_color(if remember { t.accent } else { t.border })
+                                .bg(if remember { t.accent } else { t.panel })
+                                .text_color(t.on_primary)
+                                .when(remember, |d| d.child(symbol("check", 11.))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(ui::tokens::TEXT_BODY))
+                                .text_color(t.text)
+                                .child(self.bg_label("remember")),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.chrome.close_dialog = Some(!remember);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    ui::row_gap()
+                        .pt_2()
+                        .justify_end()
+                        .child(
+                            ui::button(
+                                t,
+                                "close-cancel",
+                                ButtonVariant::Secondary,
+                                ControlSize::Regular,
+                                self.t("cancel"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.chrome.close_dialog = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            ui::button(
+                                t,
+                                "close-stop-now",
+                                ButtonVariant::Danger,
+                                ControlSize::Regular,
+                                self.bg_label("closeNow"),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if remember {
+                                    this.project.preferences.close_behavior =
+                                        crate::database::CloseBehavior::Close;
+                                    this.project.preferences.confirm_close = false;
+                                    this.changed(cx);
+                                }
+                                this.quit_immediately(w, cx);
+                            })),
+                        )
+                        .child(
+                            ui::button(
+                                t,
+                                "close-hide-tray",
+                                ButtonVariant::Primary,
+                                ControlSize::Regular,
+                                self.bg_label("keepRunning"),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if remember {
+                                    this.project.preferences.close_behavior =
+                                        crate::database::CloseBehavior::Background;
+                                    this.project.preferences.confirm_close = false;
+                                    this.changed(cx);
+                                }
+                                this.hide_to_tray(w, cx);
+                            })),
+                        ),
+                ));
+        root.child(ui::modal_backdrop().on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.chrome.close_dialog = None;
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        ))
+        .child(modal)
     }
     pub(super) fn session_view(&self, s: &Session, pane: usize, cx: &Context<Self>) -> Div {
         let id = s.id;
@@ -166,7 +856,14 @@ impl Workbench {
         }
         let status = term.map(|term| &term.read(cx).status);
         let live = status.is_some_and(Status::running);
-        let label = match status {
+        let can_resume = s.can_resume_memory();
+        let term_label = |key: &str| {
+            self.labels["links"][key]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let status_text = match status {
             Some(Status::Failed(reason)) => format!(
                 "{} · {}",
                 self.t("launchError"),
@@ -176,49 +873,128 @@ impl Workbench {
                     reason.clone()
                 }
             ),
-            Some(Status::Starting) => self.t("starting"),
+            Some(Status::Starting) => term_label("resumeConnecting"),
             Some(Status::Exited(code)) => format!("{} · {code}", self.t("exited")),
             Some(Status::Live) => s.cwd.display().to_string(),
+            None if can_resume => term_label("resumeSession"),
             None => self.t("inactive"),
         };
-        let button = |key: &'static str| {
-            div()
-                .id(key)
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(move |d| d.bg(t.hover))
-                .child(self.t(key))
+        let cta_label = if can_resume {
+            term_label("resumeSession")
+        } else {
+            self.t("start")
         };
+        let cwd_text = s.cwd.display().to_string();
         if !live {
+            let badge_bg = if can_resume {
+                Rgba {
+                    a: 0.12,
+                    ..t.accent
+                }
+            } else {
+                t.hover
+            };
+            let badge_fg = if can_resume { t.accent } else { t.muted };
             body = body.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .px_2()
-                    .h(px(32.))
-                    .text_size(px(12.))
-                    .gap_1()
+                ui::row()
+                    .justify_between()
+                    .gap_3()
+                    .px_4()
+                    .py(px(10.))
+                    .bg(t.app)
                     .border_b_1()
                     .border_color(t.border)
-                    .child(div().flex_1().truncate().text_color(t.muted).child(label))
-                    .when(live, |d| {
-                        d.child(button("stop").on_click(
-                            cx.listener(move |this, _, w, cx| this.stop_terminal(id, false, w, cx)),
-                        ))
-                    })
-                    .when(!live, |d| {
-                        d.child(
-                            button("start")
+                    .child(
+                        ui::row()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(10.))
+                            .child(sized_agent_icon(s.agent, 18.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(ui::tokens::TEXT_INPUT))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text)
+                                    .child(s.label()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(ui::tokens::TEXT_LABEL))
+                                    .text_color(t.tertiary)
+                                    .child(s.agent.name()),
+                            )
+                            .child(
+                                ui::row()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded(px(ui::tokens::RADIUS_CONTROL))
+                                    .bg(badge_bg)
+                                    .text_color(badge_fg)
+                                    .text_size(px(ui::tokens::TEXT_LABEL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(status_text.clone()),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(320.))
+                                    .truncate()
+                                    .font_family(CODE)
+                                    .text_size(px(ui::tokens::TEXT_LABEL))
+                                    .text_color(t.tertiary)
+                                    .child(cwd_text.clone()),
+                            ),
+                    )
+                    .child(
+                        ui::row_gap()
+                            .child(
+                                ui::button(
+                                    t,
+                                    "start",
+                                    ButtonVariant::Primary,
+                                    ControlSize::Regular,
+                                    ui::row()
+                                        .gap(px(6.))
+                                        .child(symbol("play", 12.))
+                                        .child(cta_label.clone()),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| this.launch(id, cx))),
-                        )
-                    })
-                    .child(button("archive").on_click(
-                        cx.listener(move |this, _, w, cx| this.stop_terminal(id, true, w, cx)),
-                    )),
+                            )
+                            .child(
+                                ui::button(
+                                    t,
+                                    "archive",
+                                    ButtonVariant::Secondary,
+                                    ControlSize::Regular,
+                                    self.t("archive"),
+                                )
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.stop_terminal(id, true, w, cx)
+                                })),
+                            ),
+                    ),
             );
+        }
+        if let Some(preview) = self.history.get(&id) {
+            use crate::terminal::recovery::Preview;
+            let hint = match preview {
+                Preview::Ready(view) => {
+                    body = body.child(div().flex_1().min_h_0().min_w_0().p_1()
+                        .overflow_hidden().child(view.clone()));
+                    Some(if live { "resumeConnecting" } else { "historyReadOnlyHint" })
+                }
+                Preview::Loading { .. } => Some("historyLoading"),
+                Preview::Failed => Some("historyLoadFailed"),
+                Preview::Missing => None,
+            };
+            if let Some(key) = hint {
+                body = body.child(div().px_4().py_1().text_color(t.muted)
+                    .text_size(px(ui::tokens::TEXT_LABEL)).child(term_label(key)));
+            }
+            if matches!(preview, Preview::Ready(_)) || (!live && matches!(preview, Preview::Loading { .. })) {
+                return body;
+            }
         }
         if let Some(term) = term {
             body.child(
@@ -231,12 +1007,652 @@ impl Workbench {
                     .child(term.clone()),
             )
         } else {
+            let desc = if can_resume {
+                term_label("resumeWelcomeDesc")
+            } else {
+                self.t("inactive")
+            };
             body.child(
-                div()
-                    .p_3()
-                    .child(self.t("working"))
-                    .child(s.cwd.display().to_string()),
+                ui::col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .p_6()
+                    .child(
+                        ui::col()
+                            .w_full()
+                            .max_w(px(448.))
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                ui::row()
+                                    .justify_center()
+                                    .size(px(48.))
+                                    .rounded(px(ui::tokens::RADIUS_PANEL))
+                                    .bg(t.app)
+                                    .border_1()
+                                    .border_color(t.card_border)
+                                    .child(sized_agent_icon(s.agent, 24.)),
+                            )
+                            .child(
+                                ui::col()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text)
+                                            .child(s.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(ui::tokens::TEXT_BODY))
+                                            .text_color(t.muted)
+                                            .child(desc),
+                                    )
+                                    .child(
+                                        div()
+                                            .max_w_full()
+                                            .truncate()
+                                            .font_family(CODE)
+                                            .text_size(px(ui::tokens::TEXT_LABEL))
+                                            .text_color(t.tertiary)
+                                            .child(cwd_text),
+                                    ),
+                            )
+                            .child(
+                                ui::col()
+                                    .items_center()
+                                    .gap_2()
+                                    .pt_1()
+                                    .child(
+                                        ui::button(
+                                            t,
+                                            "start-empty",
+                                            ButtonVariant::Primary,
+                                            ControlSize::Regular,
+                                            ui::row()
+                                                .gap(px(6.))
+                                                .child(symbol("play", 12.))
+                                                .child(cta_label),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.launch(id, cx)),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(ui::tokens::TEXT_LABEL))
+                                            .text_color(t.tertiary)
+                                            .child(term_label("resumeManualHint")),
+                                    ),
+                            ),
+                    ),
             )
         }
+    }
+
+    fn visible_session_uuids(&self) -> impl Iterator<Item = &str> {
+        let model = &self.project.model;
+        let docks = &self.chrome.docks;
+        let visible =
+            self.window_active && self.tools.page.is_none_or(|p| p == crate::Command::Search);
+        let workspace = visible && !self.tools.inline_diff && !(docks.open[1] && docks.maximized);
+        let panes = model
+            .panes
+            .iter()
+            .filter(move |_| workspace)
+            .filter_map(|p| p.tab().session);
+        let side = self.chrome.links.side.is_none();
+        let docked = docks.session.iter().enumerate().filter_map(move |(i, id)| {
+            (visible && docks.open[i] && (i != 0 || side))
+                .then_some(*id)
+                .flatten()
+        });
+        panes
+            .chain(docked)
+            .filter_map(|id| model.session(id))
+            .map(|s| s.session_uuid.as_str())
+            .filter(|id| !id.is_empty())
+    }
+
+    fn set_attention(
+        &mut self,
+        project: &str,
+        uuid: &str,
+        notice: Option<crate::database::attention::Notice>,
+        at: i64,
+    ) {
+        if self.attention.get(uuid).copied() == notice {
+            return;
+        }
+        if let Some(n) = notice {
+            self.attention.insert(uuid.to_owned(), n);
+        } else {
+            self.attention.remove(uuid);
+        }
+        if let Err(error) = self.database.save_attention(project, uuid, notice, at) {
+            eprintln!("session attention: {error}");
+        }
+    }
+
+    fn schedule_completed_expiry(
+        &self,
+        session_uuid: String,
+        until_ms: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let delay = (until_ms - hook_ingest_core::now_ms()).max(50) as u64;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let expired = this.session_status.get(&session_uuid).is_some_and(|st| {
+                    matches!(
+                        st.activity,
+                        CliActivity::Completed {
+                            unread: false,
+                            seen_until_ms: Some(until),
+                        } if hook_ingest_core::now_ms() >= until
+                    )
+                });
+                if expired {
+                    this.session_status.remove(&session_uuid);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn mark_active_session_read(&mut self, cx: &mut Context<Self>) {
+        if self.attention.is_empty() {
+            return;
+        }
+        let read = self
+            .visible_session_uuids()
+            .filter(|id| self.attention.get(*id).is_some_and(|n| !n.failed))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if read.is_empty() {
+            return;
+        }
+        let project = crate::database::projects::key(&self.project.root);
+        for uuid in read {
+            self.set_attention(&project, &uuid, None, hook_ingest_core::now_ms());
+            if self.session_status.get(&uuid).is_some_and(|st| {
+                matches!(st.activity, CliActivity::Completed { unread: true, .. })
+            }) {
+                self.session_status.remove(&uuid);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn handle_hook_event(&mut self, event: HookEvent, cx: &mut Context<Self>) {
+        let update = &event.update;
+        let project = crate::database::projects::key(Path::new(&update.project_path));
+        let terminal = self
+            .terminals
+            .iter()
+            .find(|(root, _)| crate::database::projects::key(root) == project)
+            .and_then(|(_, terms)| {
+                terms
+                    .values()
+                    .find(|t| t.read(cx).session_uuid() == update.session_id)
+            })
+            .cloned();
+        if let Some(term) = terminal.filter(|term| term.read(cx).status.running()) {
+            self.apply_hook_event(event, project, Some(term), cx);
+        }
+    }
+
+    pub(super) fn apply_hook_event(
+        &mut self,
+        event: HookEvent,
+        project: String,
+        terminal: Option<Entity<Terminal>>,
+        cx: &mut Context<Self>,
+    ) {
+        let update = event.update;
+        let current_project = crate::database::projects::key(&self.project.root) == project;
+        if self
+            .session_status
+            .get(&update.session_id)
+            .is_some_and(|old| {
+                update.revision <= old.revision || update.created_at < old.updated_at
+            })
+        {
+            return;
+        }
+        let mut binding_changed = false;
+        let mut activity_changed = false;
+        if let Some(s) = self
+            .project
+            .model
+            .sessions
+            .iter_mut()
+            .find(|s| current_project && s.session_uuid == update.session_id)
+        {
+            if let Some(provider_id) = update
+                .agent_session_id
+                .as_deref()
+                .filter(|id| model::valid_session_id(id))
+            {
+                if s.agent_session_id.as_deref() != Some(provider_id) {
+                    s.agent_session_id = Some(provider_id.to_owned());
+                    binding_changed = true;
+                }
+            }
+            let started = update.state == "running"
+                && !self
+                    .session_status
+                    .get(&update.session_id)
+                    .is_some_and(|st| st.activity == CliActivity::Running);
+            let completed = update.state == "completed"
+                && update.event_type.as_deref() == Some("assistant_complete");
+            if started || completed {
+                if let Ok(at) = u64::try_from(update.created_at) {
+                    activity_changed = s.record_activity(at);
+                }
+            }
+        }
+
+        let now = hook_ingest_core::now_ms();
+        let foreground = current_project
+            && self
+                .visible_session_uuids()
+                .any(|id| id == update.session_id);
+        match hook_ingest::status_from_update(&update, foreground, now) {
+            Some(status) => {
+                let activity = status.activity;
+                let expiry = match activity {
+                    CliActivity::Completed {
+                        unread: false,
+                        seen_until_ms: Some(until),
+                    } => Some(until),
+                    _ => None,
+                };
+                let uuid = update.session_id.clone();
+                if let Some(term) = &terminal {
+                    term.read(cx)
+                        .track_status(Some((activity, status.revision)));
+                }
+                let notice = crate::database::attention::Notice::next(
+                    self.attention.get(&uuid).copied(),
+                    activity,
+                    update.created_at,
+                );
+                self.set_attention(&project, &uuid, notice, update.created_at);
+                self.session_status.insert(uuid.clone(), status);
+                if let Some(until) = expiry {
+                    self.schedule_completed_expiry(uuid, until, cx);
+                }
+                if event.emit_attention {
+                    if let Some(kind) = crate::notifications::NoticeKind::from_activity(activity) {
+                        let agent_name = hook_ingest_core::agent_label(&update.agent);
+                        let title = format!("{agent_name} · {}", self.feedback_label(activity));
+                        let session_label = self
+                            .project
+                            .model
+                            .sessions
+                            .iter()
+                            .find(|s| current_project && s.session_uuid == update.session_id)
+                            .map(|s| s.label())
+                            .unwrap_or_else(|| update.session_name.clone());
+                        let project_name = Path::new(&update.project_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&update.project_path);
+                        let body = format!("{session_label} · {project_name}");
+                        let prefs = &self.project.preferences;
+                        let sound_name = prefs.notifications.sound_for(kind).to_owned();
+                        let (local, remote_event) = prefs.notifications.routes(
+                            activity,
+                            update.duration_ms,
+                            foreground,
+                            prefs.system_notification,
+                        );
+                        let remote = remote_event.map(|event_type| {
+                            let card = &self.labels["prefs"]["notifications"]["feishu"]["card"];
+                            let label = |k: &str| card[k].as_str().unwrap_or(k).to_owned();
+                            let field =
+                                |key: &str, value: String| crate::notifications::RemoteField {
+                                    label: label(key),
+                                    value,
+                                };
+                            let mut fields = vec![
+                                field("project", project_name.to_owned()),
+                                field("task", session_label.clone()),
+                                field("agent", agent_name.to_owned()),
+                            ];
+                            if let Some(ms) = update.duration_ms {
+                                fields.push(field(
+                                    "duration",
+                                    crate::notifications::format_duration(&self.labels, ms, false),
+                                ));
+                            }
+                            if let Some(time) =
+                                chrono::DateTime::from_timestamp_millis(update.created_at)
+                            {
+                                let pattern = if self.project.language == 2 {
+                                    "%-m/%-d/%y, %-I:%M %p"
+                                } else {
+                                    "%Y/%m/%d %H:%M"
+                                };
+                                fields.push(field(
+                                    "occurredAt",
+                                    time.with_timezone(&chrono::Local)
+                                        .format(pattern)
+                                        .to_string(),
+                                ));
+                            }
+                            (
+                                crate::notifications::RemotePayload {
+                                    event_type: event_type.to_owned(),
+                                    title: label(event_type),
+                                    fields,
+                                },
+                                prefs.network_proxy.clone(),
+                            )
+                        });
+                        crate::notifications::dispatch(
+                            local,
+                            local && prefs.sound_enabled,
+                            sound_name,
+                            title,
+                            body,
+                            remote,
+                        );
+                    }
+                }
+            }
+            None => {
+                if let Some(term) = terminal {
+                    term.read(cx).track_status(None);
+                }
+                self.session_status.remove(&update.session_id);
+            }
+        }
+        if binding_changed {
+            self.watch_titles(cx);
+        }
+        if binding_changed || activity_changed {
+            self.changed(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn handle_terminal_input(
+        &mut self,
+        root: &Path,
+        id: usize,
+        source: &Entity<Terminal>,
+        signal: crate::terminal::activity::Signal,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::terminal::activity::Signal;
+        let term = source.read(cx);
+        let uuid = term.session_uuid().to_owned();
+        if uuid.is_empty() || !term.status.running() {
+            return;
+        }
+        let now = hook_ingest_core::now_ms();
+        match signal {
+            Signal::Submitted => {}
+            Signal::Interrupted(rev, _) => {
+                if self
+                    .hook_ingest
+                    .as_ref()
+                    .and_then(|server| server.runtime.infer_interrupt(&uuid, Some(rev)))
+                    .is_some()
+                {
+                    term.track_status(None);
+                    self.session_status.remove(&uuid);
+                    cx.notify();
+                }
+                return;
+            }
+            Signal::Response(rev, kind) => {
+                let Some(revision) = self
+                    .hook_ingest
+                    .as_ref()
+                    .and_then(|server| server.runtime.infer_user_response(&uuid, rev, kind))
+                else {
+                    return;
+                };
+                term.track_status(Some((CliActivity::Running, revision)));
+                self.session_status.insert(
+                    uuid.clone(),
+                    SessionRuntimeStatus {
+                        activity: CliActivity::Running,
+                        revision,
+                        last_event_type: Some("user_response".to_owned()),
+                        updated_at: now,
+                        duration_ms: None,
+                    },
+                );
+                cx.notify();
+            }
+        }
+        if self.project.root == root {
+            if let Some(session) = self
+                .project
+                .model
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == id && s.session_uuid == uuid && !s.archived)
+            {
+                if session.record_activity(now as u64) {
+                    self.changed(cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn session_feedback(&self, session: &Session, cx: &App) -> Option<CliActivity> {
+        if matches!(session.agent, Agent::PowerShell | Agent::Cmd) {
+            return None;
+        }
+        self.resolve_activity_for(&self.project.root, session.id, &session.session_uuid, cx)
+    }
+
+    pub(super) fn feedback_tip(&self, agent: Agent, activity: CliActivity, uuid: &str) -> String {
+        let label = self.feedback_label(activity);
+        let detail = match activity {
+            CliActivity::Permission => "permission",
+            CliActivity::WaitingInput => "input",
+            CliActivity::Error => match self
+                .session_status
+                .get(uuid)
+                .and_then(|s| s.last_event_type.as_deref())
+            {
+                Some("hook_error") => "hook",
+                None if !uuid.is_empty() && !self.attention.contains_key(uuid) => "start",
+                _ => "error",
+            },
+            _ => return label,
+        };
+        let text = self.labels["sessionDetail"][detail]
+            .as_str()
+            .unwrap_or_default()
+            .replace("{{agent}}", agent.name());
+        format!("{label}\n{text}")
+    }
+
+    pub(super) fn feedback_label(&self, activity: CliActivity) -> String {
+        let key = match activity {
+            CliActivity::Starting => "starting",
+            CliActivity::Running => "running",
+            CliActivity::Permission => "permission",
+            CliActivity::WaitingInput => "waiting",
+            CliActivity::Completed { unread: true, .. } => "completedUnread",
+            CliActivity::Completed { unread: false, .. } => "completed",
+            CliActivity::Error => "error",
+        };
+        self.labels["sessionFeedback"][key]
+            .as_str()
+            .unwrap_or(key)
+            .to_owned()
+    }
+
+    pub(super) fn ensure_agent_hook_async(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        if matches!(agent, Agent::PowerShell | Agent::Cmd) || !self.ensured_hooks.insert(agent) {
+            return;
+        }
+        cx.background_spawn(async move {
+            if let Err(err) = crate::agent_hooks::ensure_agent_hook(agent) {
+                eprintln!("ensure_agent_hook({agent:?}): {err}");
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session(agent: Agent) -> Session {
+        Session {
+            pinned: false,
+            title: String::new(),
+            titles: Default::default(),
+            effort: 0,
+            yolo: false,
+            options: Default::default(),
+            session_uuid: "11111111-2222-4333-8444-555555555555".to_owned(),
+            agent_session_id: None,
+            launched_once: false,
+            id: 1,
+            agent,
+            archived: false,
+            last_used: 0,
+            last_activity_at: None,
+            created_at: 0,
+            cwd: PathBuf::from(r"E:\project"),
+        }
+    }
+
+    #[test]
+    fn session_activity_survives_restore_and_ignores_navigation() {
+        let mut session = sample_session(Agent::Codex);
+        session.created_at = 100;
+        session.last_used = 500;
+        let json = serde_json::to_string(&session).expect("legacy session");
+        assert!(!json.contains("last_activity_at"));
+        let mut session: Session = serde_json::from_str(&json).expect("load");
+        assert_eq!(session.last_activity_at, None);
+        assert!(!session.record_activity(99));
+        assert!(session.record_activity(200));
+        assert!(!session.record_activity(180));
+        let saved = serde_json::to_string(&session).expect("save");
+        let restored: Session = serde_json::from_str(&saved).expect("reload");
+        assert_eq!(restored.last_activity_at, Some(200));
+    }
+
+    #[test]
+    fn auto_resume_requires_an_exact_session() {
+        let mut s = sample_session(Agent::Grok);
+        s.launched_once = true;
+        assert!(s.can_resume_memory());
+        assert!(!s.can_auto_resume());
+        s.agent_session_id = Some("grok-123".into());
+        assert!(s.can_auto_resume());
+        s.archived = true;
+        assert!(!s.can_auto_resume());
+        let mut claude = sample_session(Agent::Claude);
+        assert!(!claude.can_auto_resume());
+        claude.launched_once = true;
+        assert!(claude.can_auto_resume());
+    }
+
+    #[test]
+    fn session_resume_args_match_each_agent_contract() {
+        let mut claude = sample_session(Agent::Claude);
+        assert!(!claude.can_resume_memory());
+        assert_eq!(
+            claude.resume_args(false),
+            vec!["--session-id", "11111111-2222-4333-8444-555555555555"]
+        );
+        claude.launched_once = true;
+        assert!(claude.can_resume_memory());
+        assert_eq!(
+            claude.resume_args(true),
+            vec!["--resume", "11111111-2222-4333-8444-555555555555"]
+        );
+
+        let mut pi = sample_session(Agent::Pi);
+        pi.launched_once = true;
+        assert!(pi.can_resume_memory());
+        assert_eq!(
+            pi.resume_args(true),
+            vec!["--session-id", "11111111-2222-4333-8444-555555555555"]
+        );
+
+        let mut codex = sample_session(Agent::Codex);
+        codex.launched_once = true;
+        assert!(!codex.can_resume_memory());
+        assert!(codex.resume_args(true).is_empty());
+        codex.agent_session_id = Some("019d0000-1111-7222-8333-444444444444".to_owned());
+        assert!(codex.can_resume_memory());
+        assert_eq!(
+            codex.resume_args(true),
+            vec!["resume", "019d0000-1111-7222-8333-444444444444"]
+        );
+
+        let mut agy = sample_session(Agent::Antigravity);
+        agy.launched_once = true;
+        assert!(agy.can_resume_memory());
+        assert_eq!(agy.resume_args(true), vec!["--continue"]);
+        agy.agent_session_id = Some("conv-42".to_owned());
+        assert_eq!(agy.resume_args(true), vec!["--resume", "conv-42"]);
+
+        let shell = sample_session(Agent::PowerShell);
+        assert!(!shell.can_resume_memory());
+        assert!(shell.resume_args(true).is_empty());
+    }
+
+    #[test]
+    fn codex_rollout_discovery_matches_cwd_and_skips_bound_sessions() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path().join("demo");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&project)?;
+        std::fs::create_dir_all(&other)?;
+        let today = chrono::Local::now().date_naive();
+        let sessions_dir = dir
+            .path()
+            .join("sessions")
+            .join(today.format("%Y").to_string())
+            .join(today.format("%m").to_string())
+            .join(today.format("%d").to_string());
+        std::fs::create_dir_all(&sessions_dir)?;
+
+        let started_at = SystemTime::now();
+        let write_rollout = |name: &str, id: &str, cwd: &Path| -> std::io::Result<()> {
+            let line = serde_json::json!({
+                "type": "session_meta",
+                "payload": { "id": id, "cwd": cwd.to_string_lossy() }
+            });
+            std::fs::write(sessions_dir.join(name), format!("{line}\n"))
+        };
+        write_rollout("rollout-1.jsonl", "bound-id", &project)?;
+        write_rollout("rollout-2.jsonl", "other-project-id", &other)?;
+        write_rollout("rollout-3.jsonl", "fresh-codex-id", &project)?;
+        let old = serde_json::json!({
+            "type": "session_meta",
+            "payload": { "id": "old", "cwd": project, "timestamp": "2020-01-01T00:00:00Z" }
+        });
+        std::fs::write(sessions_dir.join("rollout-old.jsonl"), old.to_string())?;
+
+        let taken = HashSet::from(["bound-id".to_owned()]);
+        let found = discover_codex_session_id(dir.path(), &project, started_at, &taken);
+        assert_eq!(found.as_deref(), Some("fresh-codex-id"));
+        Ok(())
     }
 }

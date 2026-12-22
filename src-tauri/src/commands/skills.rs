@@ -27,7 +27,7 @@ pub enum SkillAgent {
 }
 
 impl SkillAgent {
-    const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Claude,
         Self::Codex,
         Self::Qoder,
@@ -37,7 +37,7 @@ impl SkillAgent {
         Self::Grok,
     ];
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
@@ -127,7 +127,7 @@ pub(crate) fn parse_skill_frontmatter(content: &str) -> (String, String) {
     super::skill_editor::skill_metadata(content).unwrap_or_default()
 }
 
-#[tauri::command]
+#[cfg_attr(not(krosna_gpui), tauri::command)]
 pub fn list_skills(project_path: Option<String>) -> Result<SkillCatalog, String> {
     let mut skills = Vec::new();
     let mut root_infos = Vec::new();
@@ -170,7 +170,7 @@ pub fn list_skills(project_path: Option<String>) -> Result<SkillCatalog, String>
     })
 }
 
-#[tauri::command]
+#[cfg_attr(not(krosna_gpui), tauri::command)]
 pub fn get_skill_detail(
     agent: SkillAgent,
     scope: SkillScope,
@@ -189,7 +189,7 @@ pub fn get_skill_detail(
     Ok(SkillDetail { skill, content })
 }
 
-#[tauri::command]
+#[cfg_attr(not(krosna_gpui), tauri::command)]
 pub fn set_skill_enabled(
     agent: SkillAgent,
     scope: SkillScope,
@@ -250,7 +250,7 @@ pub fn set_skill_enabled(
     build_skill_info(agent, scope, next_enabled, &target_dir, &content)
 }
 
-#[tauri::command]
+#[cfg_attr(not(krosna_gpui), tauri::command)]
 pub fn create_skill(
     agent: SkillAgent,
     scope: SkillScope,
@@ -290,7 +290,7 @@ pub fn create_skill(
     build_skill_info(agent, scope, true, &skill_dir, &content)
 }
 
-#[tauri::command]
+#[cfg_attr(not(krosna_gpui), tauri::command)]
 pub fn ensure_skill_directory(
     agent: SkillAgent,
     scope: SkillScope,
@@ -320,7 +320,7 @@ pub struct SkillInstallRequest {
 }
 
 // 只写入选定的原生目录；共享目录只写一次，其他目录为明确标注的独立副本。
-#[tauri::command]
+#[cfg_attr(not(krosna_gpui), tauri::command)]
 pub fn install_skill(request: SkillInstallRequest) -> Result<Vec<SkillInfo>, String> {
     if request.agents.is_empty() {
         return Err("Select at least one agent".into());

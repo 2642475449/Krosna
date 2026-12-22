@@ -11,31 +11,168 @@ use std::{
     time::Duration,
 };
 
+pub(crate) mod clipboard;
+pub(super) mod projects;
 #[path = "../../../../src-tauri/src/database/workspace_store.rs"]
 mod store;
-pub(super) mod projects;
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseBehavior {
+    #[default]
+    Ask,
+    Background,
+    Close,
+}
+
+impl CloseBehavior {
+    pub fn from_index(i: usize) -> Self {
+        match i {
+            1 => Self::Background,
+            2 => Self::Close,
+            _ => Self::Ask,
+        }
+    }
+
+    pub fn as_index(self) -> usize {
+        match self {
+            Self::Ask => 0,
+            Self::Background => 1,
+            Self::Close => 2,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Background => "background",
+            Self::Close => "close",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayPrefs {
+    pub cmd: bool,
+    pub font: usize,
+    pub leading: usize,
+    pub cursor: usize,
+    pub blink: bool,
+    pub editor_size: u8,
+    pub indent: u8,
+    pub hide_numbers: bool,
+    pub markdown_source: bool,
+    pub pet_skin: usize,
+    pub pet_size: usize,
+    pub pet_activity: bool,
+}
+impl Default for DisplayPrefs {
+    fn default() -> Self {
+        Self {
+            cmd: false,
+            font: 0,
+            leading: 0,
+            cursor: 0,
+            blink: false,
+            editor_size: 14,
+            indent: 0,
+            hide_numbers: false,
+            markdown_source: false,
+            pet_skin: 0,
+            pet_size: 2,
+            pet_activity: false,
+        }
+    }
+}
+impl DisplayPrefs {
+    pub fn shell(&self) -> super::model::Agent {
+        if self.cmd {
+            super::model::Agent::Cmd
+        } else {
+            super::model::Agent::PowerShell
+        }
+    }
+    pub fn line_factor(&self) -> f32 {
+        match self.leading {
+            12 => 1.2,
+            14 => 1.4,
+            16 => 1.6,
+            18 => 1.8,
+            _ => 8. / 7.,
+        }
+    }
+    pub fn family(&self) -> Option<&'static str> {
+        match self.font {
+            1 => Some("Cascadia Mono"),
+            2 => Some("Consolas"),
+            3 => Some("JetBrains Mono"),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub follow_system: bool,
+    pub scrollback: usize,
+    pub stale_days: u16,
+    pub confirm_close: bool,
+    pub close_behavior: CloseBehavior,
+    pub restore_tabs: bool,
+    pub disable_proxy: bool,
+    pub network_proxy: super::network_proxy::NetworkProxySettings,
+    pub notify_exit: bool,
+    pub system_notification: bool,
+    pub sound_enabled: bool,
+    pub notifications: super::notifications::NotificationPrefs,
+    pub show_pet: bool,
+    pub search_excludes: String,
     pub hidden: bool,
     pub wrap: bool,
+    pub git: super::git::preferences::Settings,
     pub unified_diff: bool,
     pub font_size: u8,
+    pub display: DisplayPrefs,
     pub agent: super::model::Agent,
     pub commands: Vec<String>,
+    pub runner_wrap: bool,
+    pub runner_height: Option<f32>,
+    pub selected_command: String,
+    pub command_usage: std::collections::BTreeMap<String, u64>,
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            follow_system: false,
+            scrollback: 10000,
+            stale_days: 0,
+            confirm_close: false,
+            close_behavior: CloseBehavior::Ask,
+            restore_tabs: true,
+            disable_proxy: false,
+            network_proxy: Default::default(),
+            notify_exit: false,
+            system_notification: true,
+            sound_enabled: true,
+            notifications: Default::default(),
+            show_pet: false,
+            search_excludes: String::new(),
             hidden: true,
             wrap: false,
+            git: Default::default(),
             unified_diff: false,
             font_size: 14,
+            display: Default::default(),
             agent: super::model::Agent::PowerShell,
             commands: vec![],
+            runner_wrap: false,
+            runner_height: None,
+            selected_command: Default::default(),
+            command_usage: Default::default(),
         }
     }
 }
@@ -54,6 +191,16 @@ pub struct Project {
 }
 
 impl Project {
+    pub(super) fn apply_startup_preferences(&mut self) {
+        if !self.preferences.restore_tabs {
+            let m = &mut self.model;
+            let fresh = Model::default();
+            m.tree = fresh.tree;
+            m.panes = fresh.panes;
+            m.active = fresh.active;
+            self.dir = self.root.clone();
+        }
+    }
     pub fn is_new(&self) -> bool {
         self.revision.is_none()
     }
@@ -84,6 +231,7 @@ impl Project {
         {
             return false;
         }
+        self.preferences.scrollback = self.preferences.scrollback.clamp(1000, 1_000_000);
         self.preferences.font_size = self.preferences.font_size.clamp(10, 26);
         self.preferences
             .commands
@@ -112,6 +260,17 @@ impl Project {
             for t in &mut p.tabs {
                 if !valid(t.id) || !tabs.insert(t.id) {
                     return false;
+                }
+                if let Some(c) = &t.diff {
+                    if t.path.is_some()
+                        || t.session.is_some()
+                        || c.path.is_empty()
+                        || !Path::new(&c.path)
+                            .components()
+                            .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    {
+                        return false;
+                    }
                 }
                 if let Some(id) = t.session {
                     if t.path.is_some() || !m.sessions.iter().any(|s| s.id == id && !s.archived) {
@@ -154,6 +313,8 @@ impl Project {
             && panes.is_empty()
     }
 }
+mod notification_settings;
+pub(crate) mod attention;
 pub struct Database(Connection);
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -169,7 +330,68 @@ impl Database {
     pub fn connect(db: Connection) -> Result<Self, String> {
         db.busy_timeout(Duration::from_millis(75)).map_err(error)?;
         store::ensure_table(&db).map_err(error)?;
-        Ok(Self(db))
+        let database = Self(db);
+        database.init_attention(crate::hook_ingest_core::now_ms())?;
+        Ok(database)
+    }
+    pub(crate) fn shortcut_settings(&self) -> Result<String, String> {
+        self.0.execute_batch("CREATE TABLE IF NOT EXISTS native_shortcuts (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)").map_err(error)?;
+        self.0
+            .query_row("SELECT value FROM native_shortcuts WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map(|v| v.unwrap_or_else(|| "{}".to_owned()))
+            .map_err(error)
+    }
+    pub(crate) fn save_shortcuts(&self, value: &str) -> Result<(), String> {
+        self.0
+            .execute(
+                "INSERT OR REPLACE INTO native_shortcuts VALUES (1,?1)",
+                [value],
+            )
+            .map(|_| ())
+            .map_err(error)
+    }
+    pub(crate) fn voice_settings(&self) -> Result<Option<String>, String> {
+        self.0.execute_batch("CREATE TABLE IF NOT EXISTS native_voice_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)").map_err(error)?;
+        self.0
+            .query_row(
+                "SELECT value FROM native_voice_settings WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(error)
+    }
+    pub(crate) fn save_voice_settings(&self, value: &str) -> Result<(), String> {
+        self.0
+            .execute(
+                "INSERT OR REPLACE INTO native_voice_settings VALUES (1,?1)",
+                [value],
+            )
+            .map(|_| ())
+            .map_err(error)
+    }
+    pub(crate) fn agent_settings(&self) -> Result<Option<String>, String> {
+        self.0.execute_batch("CREATE TABLE IF NOT EXISTS native_agent_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)").map_err(error)?;
+        self.0
+            .query_row(
+                "SELECT value FROM native_agent_settings WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(error)
+    }
+    pub(crate) fn save_agent_settings(&self, value: &str) -> Result<(), String> {
+        self.0
+            .execute(
+                "INSERT OR REPLACE INTO native_agent_settings VALUES (1,?1)",
+                [value],
+            )
+            .map(|_| ())
+            .map_err(error)
     }
     pub fn recent(&self) -> Result<Vec<PathBuf>, String> {
         let mut stmt = self

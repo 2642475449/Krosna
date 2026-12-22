@@ -1,6 +1,24 @@
 use super::*;
 use git::Action;
 impl Workbench {
+    pub(crate) fn git_error_toast(&self, action: &Action, error: &str, cx: &mut Context<Self>) {
+        // 普通目录由 Git 面板展示初始化入口，后台刷新无需报错。
+        if matches!(action, Action::Refresh) && error == "noRepo" {
+            return;
+        }
+        let reason = self.translated_error(error);
+        let reason = if reason.trim().is_empty() {
+            self.t("error")
+        } else {
+            reason
+        };
+        self.toast(
+            crate::ui::Toast::Error,
+            format!("{} · {}", self.t(action.label()), reason.trim()),
+            cx,
+        );
+    }
+
     pub(crate) fn git_confirm(
         &mut self,
         action: Action,
@@ -13,6 +31,7 @@ impl Workbench {
         }
         let Some(repo) = &self.tools.git else { return };
         let label = self.t(action.label());
+        let cancel = self.t("cancel");
         let description = format!(
             "{}\n{} → {}\n{}",
             repo.root.display(),
@@ -20,25 +39,35 @@ impl Workbench {
             repo.upstream.as_deref().unwrap_or("—"),
             detail
         );
-        let answer = w.prompt(
-            gpui::PromptLevel::Warning,
-            &label,
-            Some(&description),
-            &[self.t("cancel").as_str(), label.as_str()],
-            cx,
-        );
         let epoch = self.epoch;
         let serial = self.tools.serial;
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(1) {
-                let _ = this.update(cx, |this, cx| {
-                    if this.epoch == epoch && this.tools.serial == serial {
-                        this.git_run(action, cx)
+        let stamp = repo.stamp.clone();
+        let _ = w;
+        self.show_confirm(
+            label.clone(),
+            Some(description),
+            cancel,
+            label,
+            crate::confirm::ConfirmTone::Primary,
+            move |this, _, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                let same_commit = !this.tools.git_busy && this.tools.git.as_ref().is_some_and(|s| {
+                    s.stamp == stamp && match &action {
+                        Action::Commit(_) => true,
+                        Action::StageAllAndCommit(_, reviewed) => s.worktree == *reviewed,
+                        _ => false,
                     }
                 });
-            }
-        })
-        .detach();
+                if this.tools.serial == serial || same_commit {
+                    this.git_run(action, cx)
+                } else {
+                    this.toast(crate::ui::Toast::Info, this.translated_error("stale"), cx);
+                }
+            },
+            cx,
+        );
     }
     pub(super) fn git_submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.tools.field() else {
@@ -56,17 +85,24 @@ impl Workbench {
         self.git_confirm(action, text, w, cx)
     }
     pub(crate) fn git_run(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.git_run_at(self.project.root.clone(), action, cx)
+    }
+
+    pub(super) fn git_run_at(&mut self, root: std::path::PathBuf, action: Action, cx: &mut Context<Self>) {
         if self.tools.git_busy {
             return;
+        }
+        if let Action::Diff(change) = &action {
+            if change.code != 'U' {
+                self.open_diff(change.clone(), cx);
+                return;
+            }
         }
         self.tools.git_busy = true;
         self.tools.hunk = 0;
         self.tools.diff_scroll = gpui::ScrollHandle::new();
-        self.tools.git_error.clear();
-        self.tools.git_message.clear();
         self.tools.serial += 1;
         let epoch = self.epoch;
-        let root = self.project.root.clone();
         let stamp = self
             .tools
             .git
@@ -95,11 +131,14 @@ impl Workbench {
                     return;
                 }
                 this.tools.git_busy = false;
+                let refresh_failed = matches!(snapshot, Some(Err(_)));
                 if let Some(snapshot) = snapshot {
-                    this.tools.conflicts = None;
-                    this.tools.patch.clear();
-                    this.tools.selected.clear();
-                    this.tools.inline_diff = false;
+                    if !matches!(action, Action::Refresh) || !this.tools.inline_diff {
+                        this.tools.conflicts = None;
+                        this.tools.patch.clear();
+                        this.tools.selected.clear();
+                        this.tools.inline_diff = false;
+                    }
                     match snapshot {
                         Ok(s) => {
                             let hint = this
@@ -112,8 +151,12 @@ impl Workbench {
                             this.tools.git = Some(s)
                         }
                         Err(e) => {
-                            this.tools.git = None;
-                            this.tools.git_error = this.translated_error(&e);
+                            if e == "noRepo" {
+                                this.tools.git = None;
+                            }
+                            if result.is_ok() {
+                                this.git_error_toast(&Action::Refresh, &e, cx);
+                            }
                         }
                     }
                 }
@@ -129,6 +172,9 @@ impl Workbench {
                             this.tools.selected = c.path;
                             this.tools.patch = out;
                         }
+                        Action::FileHistory(_) | Action::ShowFile(..) => {
+                            this.tools.patch = out;
+                        }
                         Action::Show(hash) => {
                             this.tools.conflicts = None;
                             this.tools.selected_stage = None;
@@ -137,10 +183,18 @@ impl Workbench {
                         }
                         Action::Refresh => {}
                         _ => {
-                            this.tools.git_message = this.t("done");
+                            if !refresh_failed {
+                                this.toast(
+                                    crate::ui::Toast::Success,
+                                    format!("{} · {}", this.t(action.label()), this.t("done")),
+                                    cx,
+                                );
+                            }
                             let submitted = match action {
                                 Action::Create(ref text) => Some((1, text)),
-                                Action::Commit(ref text) => Some((0, text)),
+                                Action::Commit(ref text) | Action::StageAllAndCommit(ref text, _) => {
+                                    Some((0, text))
+                                }
                                 _ => None,
                             };
                             if let Some((i, text)) = submitted {
@@ -161,9 +215,7 @@ impl Workbench {
                             }
                         }
                     },
-                    Err(e) => {
-                        this.tools.git_error = this.translated_error(&e);
-                    }
+                    Err(e) => this.git_error_toast(&action, &e, cx),
                 }
                 cx.notify();
             });
@@ -214,20 +266,10 @@ impl Workbench {
         }
         body = body
             .child(bar)
-            .when(state.git_busy, |d| d.child(self.t("loading")))
-            .when(!state.git_error.is_empty(), |d| {
-                d.child(
-                    div()
-                        .max_h(px(72.))
-                        .id("git-error")
-                        .overflow_y_scroll()
-                        .child(state.git_error.clone()),
-                )
-            })
-            .when(!state.git_message.is_empty(), |d| {
-                d.child(state.git_message.clone())
-            });
-        let Some(repo) = &state.git else { return body };
+            .when(state.git_busy, |d| d.child(self.t("loading")));
+        let Some(repo) = &state.git else {
+            return body.when(!state.git_busy, |d| d.child(self.t("noRepo")));
+        };
         let mut nav = row();
         for (section, key) in [
             (Section::Changes, "changes"),
@@ -302,6 +344,7 @@ impl Workbench {
                         let toggle = Action::Toggle(c.clone());
                         list = list.child(
                             row()
+                                .group("git-change-item")
                                 .h(px(34.))
                                 .child(div().child(c.code.to_string()).text_color(t.muted))
                                 .child(
@@ -319,6 +362,8 @@ impl Workbench {
                                 .when(!repo.blocked, |d| {
                                     d.child(
                                         button(t, ("stage", i), self.t(toggle.label()), false)
+                                            .invisible()
+                                            .group_hover("git-change-item", |style| style.visible())
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.git_run(toggle.clone(), cx)
                                             })),
@@ -355,12 +400,15 @@ impl Workbench {
                     let name = branch.clone();
                     list = list.child(
                         row()
+                            .group("git-branch-item")
                             .h(px(34.))
                             .child(div().flex_1().truncate().child(branch.clone()))
                             .when(branch == &repo.branch, |d| d.child("✓"))
                             .when(branch != &repo.branch, |d| {
                                 d.child(
                                     button(t, ("branch", i), self.t("switchBranch"), false)
+                                        .invisible()
+                                        .group_hover("git-branch-item", |style| style.visible())
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             this.git_confirm(
                                                 Action::Switch(name.clone()),

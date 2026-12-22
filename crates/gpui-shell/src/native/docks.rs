@@ -3,6 +3,12 @@ use gpui::{div, prelude::*, px, Context, Div, MouseButton};
 
 #[derive(Default)]
 pub(super) struct Docks {
+    pub shell: Option<Agent>,
+    pub jobs: Vec<super::quick_commands::Job>,
+    pub serial: usize,
+    pub resizing: bool,
+    pub height: Option<f32>,
+    pub maximized: bool,
     pub open: [bool; 2],
     pub session: [Option<usize>; 2],
     pub focus: Option<usize>,
@@ -31,7 +37,13 @@ impl Docks {
             0.
         };
         let bottom = if self.open[1] {
-            (h * 0.35).clamp(180., 480.)
+            if self.maximized {
+                (h - STATUS - TITLE).max(0.)
+            } else {
+                self.height
+                    .unwrap_or(260.)
+                    .clamp(120., (h - 220.).clamp(120., 650.))
+            }
         } else {
             0.
         };
@@ -43,7 +55,7 @@ impl Workbench {
         let id = self
             .project
             .model
-            .register_session(Agent::PowerShell, self.project.root.clone());
+            .register_session(self.project.preferences.display.shell(), self.project.root.clone());
         self.chrome.docks.session[i] = Some(id);
         self.chrome.docks.focus = Some(id);
         self.chrome.docks.open[i] = true;
@@ -53,6 +65,11 @@ impl Workbench {
     }
     pub(super) fn dock_view(&self, i: usize, r: Rect, cx: &Context<Self>) -> Div {
         let t = self.theme;
+        if i == 0 {
+            if let Some(tab) = &self.chrome.links.side {
+                return self.link_side(tab, r, cx);
+            }
+        }
         let id = self.chrome.docks.session[i];
         let mut bar = div()
             .flex()
@@ -63,42 +80,56 @@ impl Workbench {
             .gap_2()
             .border_b_1()
             .border_color(t.card_border)
-            .when(i == 1 && r.x > crate::layout::RAIL, |d| d.rounded_l(px(0.)).border_l(px(0.)))
+            .when(i == 1 && r.x > crate::layout::RAIL, |d| {
+                d.rounded_l(px(0.)).border_l(px(0.))
+            })
             .child(div().flex_1().truncate().child(self.t(if i == 0 {
                 "terminalMenu"
             } else {
                 "runnerTitle"
             })));
-        let button = |key: &'static str| {
-            div()
-                .id((key, i))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded_md()
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.hover))
-        };
         if let Some(session) = id {
-            bar =
-                bar.child(
-                    button("stop-dock")
-                        .child(symbol("max", 14.))
-                        .tooltip(super::shell::tip(self.t("stop"), t))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.stop_terminal(session, false, w, cx)
-                        })),
-                );
+            let dock_feedback = self
+                .project
+                .model
+                .session(session)
+                .and_then(|s| self.session_feedback(s, cx).map(|activity| (s, activity)));
+            if let Some((s, activity)) = dock_feedback {
+                bar = bar.child(super::ui::session_status_indicator(
+                    t,
+                    ("dock-status", i),
+                    activity,
+                    self.feedback_tip(s.agent, activity, &s.session_uuid),
+                ));
+            }
+            bar = bar.child(
+                super::ui::icon_button(
+                    t,
+                    ("stop-dock", i),
+                    super::ui::ControlSize::IconSm,
+                    symbol("max", 14.),
+                )
+                .tooltip(super::shell::tip(self.t("stop"), t))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.stop_terminal(session, false, w, cx)
+                })),
+            );
         }
         bar = bar.child(
-            button("close-dock")
-                .child(symbol("close", 14.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.chrome.docks.toggle(i);
-                    cx.notify();
-                })),
+            super::ui::icon_button(
+                t,
+                ("close-dock", i),
+                super::ui::ControlSize::IconSm,
+                symbol("close", 14.),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.chrome.docks.toggle(i);
+                cx.notify();
+            })),
         );
+        if i == 1 {
+            bar = self.runner_bar(r, cx);
+        }
         let mut panel = div()
             .absolute()
             .left(px(r.x))
@@ -106,15 +137,20 @@ impl Workbench {
             .w(px(r.w))
             .h(px(r.h))
             .bg(t.panel)
-            .rounded_lg()
+            .when(i == 0, |d| d.rounded_lg())
+            .when(i == 1, |d| {
+                d.border_t(px(0.)).when(r.x > RAIL, |d| d.border_l(px(0.)))
+            })
             .border_1()
             .border_color(t.card_border)
             .flex()
             .flex_col()
             .overflow_hidden()
             .child(bar);
-        if let Some(term) = id.and_then(|id| self.terminal(id)) {
-            panel = panel.child(
+        if let Some((session, term)) = id.and_then(|id| Some((id, self.terminal(id)?))) {
+            let key = if i == 0 { "aux-terminal" } else { "runner-terminal" };
+            panel = panel.child(crate::ui::motion::enter(
+                (key, session),
                 div()
                     .flex_1()
                     .min_h_0()
@@ -123,12 +159,14 @@ impl Workbench {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
+                            this.chrome.files.focused = false;
+                            this.tools.commit_focus = false;
                             this.chrome.docks.focus = id;
                             cx.notify();
                         }),
                     )
                     .child(term.clone()),
-            );
+            ));
         } else {
             panel = panel.child(
                 div()
@@ -157,7 +195,24 @@ impl Workbench {
                     ),
             );
         }
-        panel
+        panel.when(i == 1, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .h(px(5.))
+                    .w_full()
+                    .cursor(gpui::CursorStyle::ResizeUpDown)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.chrome.docks.maximized = false;
+                            this.chrome.docks.resizing = true;
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+        })
     }
 }
 #[test]

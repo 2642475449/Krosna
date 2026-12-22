@@ -8,7 +8,11 @@ use std::path::{Path, PathBuf};
 pub enum Preview {
     #[default]
     Empty,
+    GitLog(gpui::Entity<crate::git_log::Log>),
     Loading,
+    NativeText,
+    Image(crate::documents::picture::Picture),
+    Office(SharedString),
     Text(SharedString),
     Pdf(std::sync::Arc<super::documents::Page>),
     Markdown(SharedString, std::sync::Arc<Vec<super::documents::Block>>),
@@ -23,12 +27,28 @@ pub fn inside(root: &Path, path: &Path) -> io::Result<PathBuf> {
     Ok(canonical)
 }
 pub fn read(path: &Path) -> io::Result<Preview> {
+    read_text(path, false)
+}
+pub fn read_text(path: &Path, native: bool) -> io::Result<Preview> {
     const LIMIT: u64 = 512 * 1024;
     let file = std::fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Ok(Preview::Unsupported);
     }
     let mut bytes = Vec::new();
+    // 仅探测文件头，完整校验和大文件分阶段载入由原生编辑器负责。
+    if native && file.metadata()?.len() > LIMIT {
+        file.take(65536).read_to_end(&mut bytes)?;
+        return Ok(
+            if bytes.contains(&0)
+                || std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_some())
+            {
+                Preview::Unsupported
+            } else {
+                Preview::NativeText
+            },
+        );
+    }
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT || bytes.contains(&0) {
         return Ok(Preview::Unsupported);
@@ -38,43 +58,57 @@ pub fn read(path: &Path) -> io::Result<Preview> {
         Err(_) => Preview::Unsupported,
     })
 }
+#[cfg(test)]
 pub fn tree_rows(
     root: &Path,
     expanded: &std::collections::BTreeSet<PathBuf>,
     hidden: bool,
+    reveal: Option<&Path>,
 ) -> io::Result<Vec<(PathBuf, bool)>> {
+    Ok(tree_listing(root, expanded, hidden, reveal)?.0)
+}
+type Listing = (Vec<(PathBuf, bool)>, std::collections::HashSet<PathBuf>);
+pub fn tree_listing(
+    root: &Path,
+    expanded: &std::collections::BTreeSet<PathBuf>,
+    hidden: bool,
+    reveal: Option<&Path>,
+) -> io::Result<Listing> {
+    use crate::explorer::core::{list_project_directory_blocking, FileTreeEntryKind};
+    let load = |dir: &Path| {
+        list_project_directory_blocking(root.display().to_string(), Some(dir.display().to_string()))
+            .map(|v| v.entries)
+            .map_err(io::Error::other)
+    };
     let mut rows = vec![];
-    let mut pending = list(root)?;
+    let mut ignored = std::collections::HashSet::new();
+    let mut pending = load(root)?;
     pending.reverse();
-    while let Some((path, dir)) = pending.pop() {
-        if path
-            .file_name()
-            .is_some_and(|f| f == ".git" || (!hidden && f.to_string_lossy().starts_with('.')))
+    while let Some(entry) = pending.pop() {
+        let path = PathBuf::from(entry.path);
+        if entry.name == ".git"
+            || (!hidden
+                && entry.name.starts_with('.')
+                && !reveal.is_some_and(|p| p.starts_with(&path)))
         {
             continue;
         }
-        if dir && expanded.contains(&path) {
-            if let Ok(entries) = inside(root, &path).and_then(|safe| list(&safe)) {
-                pending.extend(entries.into_iter().rev());
-            }
+        let dir = entry.kind == FileTreeEntryKind::Directory;
+        if dir && expanded.contains(&path) && inside(root, &path).is_ok_and(|safe| safe == path) {
+            pending.extend(load(&path)?.into_iter().rev());
+        }
+        if entry.ignored {
+            ignored.insert(path.clone());
         }
         rows.push((path, dir));
     }
-    Ok(rows)
+    Ok((rows, ignored))
 }
-pub fn list(dir: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
-    let mut rows = Vec::new();
-    for item in dir.read_dir()? {
-        let entry = item?;
-        let kind = entry.file_type()?;
-        if kind.is_dir() || kind.is_file() {
-            rows.push((entry.path(), kind.is_dir()));
-        }
-    }
-    rows.sort_by(|(p, d), (q, e)| e.cmp(d).then_with(|| p.cmp(q)));
-    Ok(rows)
+#[cfg(test)]
+fn list(dir: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
+    tree_rows(dir, &Default::default(), true, None)
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum Agent {
     Codex,
     Claude,
@@ -112,34 +146,211 @@ impl Agent {
         }
     }
 }
+pub fn new_uuid() -> String {
+    use std::{
+        collections::hash_map::RandomState,
+        hash::{BuildHasher, Hasher},
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u128(now);
+    h1.write_u64(seq);
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    h2.write_u32(std::process::id());
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&h1.finish().to_be_bytes());
+    bytes[8..].copy_from_slice(&h2.finish().to_be_bytes());
+    // RFC-4122 v4 标识位
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3],
+        bytes[4], bytes[5],
+        bytes[6], bytes[7],
+        bytes[8], bytes[9],
+        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    )
+}
+
+pub fn valid_session_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    id.len() <= 256
+        && first.is_ascii_alphanumeric()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Session {
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
+    pub titles: crate::session_titles::Titles,
+    #[serde(default)]
     pub effort: usize,
+    #[serde(default)]
+    pub yolo: bool,
+    #[serde(default)]
+    pub options: crate::agent_options::Options,
+    #[serde(default)]
+    pub session_uuid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    #[serde(default)]
+    pub launched_once: bool,
     pub id: usize,
     pub agent: Agent,
     pub archived: bool,
+    #[serde(default)]
+    pub last_used: u64,
+    // 切换标签也会更新 last_used，不能当作最近对话时间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<u64>,
     pub created_at: u64,
     pub cwd: PathBuf,
 }
 
+impl Session {
+    pub fn record_activity(&mut self, at: u64) -> bool {
+        if at < self.created_at || self.last_activity_at.is_some_and(|last| last >= at) {
+            return false;
+        }
+        self.last_activity_at = Some(at);
+        true
+    }
+
+    // 自动启动时必须能定位原会话，--continue 可能指向同一目录的其他会话。
+    pub fn can_auto_resume(&self) -> bool {
+        self.can_resume_memory()
+            && (matches!(self.agent, Agent::Claude | Agent::Pi)
+                || self.agent_session_id.as_deref().is_some_and(valid_session_id))
+    }
+
+    pub fn can_resume_memory(&self) -> bool {
+        if self.archived {
+            return false;
+        }
+        self.has_saved_memory()
+    }
+    pub fn has_saved_memory(&self) -> bool {
+        let native = self.agent_session_id.as_deref().filter(|s| valid_session_id(s));
+        match self.agent {
+            Agent::Claude | Agent::Pi => self.launched_once && valid_session_id(&self.session_uuid),
+            Agent::Codex | Agent::OpenCode => native.is_some(),
+            Agent::Antigravity | Agent::Qoder | Agent::Grok => native.is_some() || self.launched_once,
+            Agent::PowerShell | Agent::Cmd => false,
+        }
+    }
+
+    pub fn resume_args(&self, resume: bool) -> Vec<String> {
+        let native = self
+            .agent_session_id
+            .as_deref()
+            .filter(|s| valid_session_id(s));
+        match self.agent {
+            Agent::Claude => {
+                if valid_session_id(&self.session_uuid) {
+                    vec![
+                        if resume { "--resume" } else { "--session-id" }.to_owned(),
+                        self.session_uuid.clone(),
+                    ]
+                } else {
+                    vec![]
+                }
+            }
+            Agent::Pi => {
+                if valid_session_id(&self.session_uuid) {
+                    vec!["--session-id".to_owned(), self.session_uuid.clone()]
+                } else {
+                    vec![]
+                }
+            }
+            Agent::Codex => {
+                if resume {
+                    native
+                        .map(|id| vec!["resume".to_owned(), id.to_owned()])
+                        .unwrap_or_default()
+                } else {
+                    vec![]
+                }
+            }
+            Agent::OpenCode => {
+                if resume {
+                    native
+                        .map(|id| vec!["--session".to_owned(), id.to_owned()])
+                        .unwrap_or_default()
+                } else {
+                    vec![]
+                }
+            }
+            Agent::Antigravity | Agent::Qoder | Agent::Grok => {
+                if !resume {
+                    vec![]
+                } else if let Some(id) = native {
+                    vec!["--resume".to_owned(), id.to_owned()]
+                } else if self.launched_once {
+                    vec!["--continue".to_owned()]
+                } else {
+                    vec![]
+                }
+            }
+            Agent::PowerShell | Agent::Cmd => vec![],
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Tab {
+    #[serde(default)]
+    pub temporary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<super::git::Change>,
     pub session: Option<usize>,
     pub id: usize,
     pub path: Option<PathBuf>,
     #[serde(skip)]
     pub preview: Preview,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 pub struct Pane {
     pub id: usize,
     #[serde(skip)]
     pub strip: gpui::ScrollHandle,
     pub tabs: Vec<Tab>,
     pub selected: usize,
+}
+// 日志是临时视图。保存工作区时跳过它，避免重启后留下空白标签。
+impl Serialize for Pane {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut pane = serializer.serialize_struct("Pane", 3)?;
+        pane.serialize_field("id", &self.id)?;
+        let keep = |tab: &Tab| !matches!(tab.preview, Preview::GitLog(_));
+        let tabs: Vec<_> = self.tabs.iter().filter(|tab| keep(tab)).collect();
+        if tabs.is_empty() {
+            pane.serialize_field("tabs", &self.tabs[..self.tabs.len().min(1)])?;
+            pane.serialize_field("selected", &0usize)?;
+        } else {
+            let selected = self.tabs.iter().take(self.selected.saturating_add(1))
+                .filter(|tab| keep(tab)).count().saturating_sub(1);
+            pane.serialize_field("tabs", &tabs)?;
+            pane.serialize_field("selected", &selected)?;
+        }
+        pane.end()
+    }
 }
 impl Pane {
     pub fn tab(&self) -> &Tab {
@@ -165,6 +376,8 @@ impl Default for Model {
                 id: 1,
                 strip: Default::default(),
                 tabs: vec![Tab {
+                    temporary: false,
+                    diff: None,
                     id: 1,
                     session: None,
                     path: None,
@@ -184,6 +397,9 @@ impl Model {
         self.panes.iter().find(|p| p.id == id).expect("live pane")
     }
     pub fn select(&mut self, id: usize, index: usize) {
+        self.select_tab(id, index, false);
+    }
+    pub fn select_tab(&mut self, id: usize, index: usize, keep: bool) {
         if let Some(p) = self
             .panes
             .iter_mut()
@@ -191,7 +407,13 @@ impl Model {
         {
             self.active = id;
             p.selected = index;
+            if keep {
+                p.tabs[index].temporary = false;
+            }
             p.strip.scroll_to_item(index);
+            if let Some(id) = p.tabs[index].session {
+                self.touch_session(id);
+            }
         }
     }
     pub fn create_session(&mut self, agent: Agent, cwd: PathBuf) -> usize {
@@ -203,12 +425,21 @@ impl Model {
         self.serial += 1;
         let id = self.serial;
         self.sessions.push(Session {
+            pinned: false,
             title: String::new(),
+            titles: Default::default(),
             effort: 0,
+            yolo: false,
+            options: Default::default(),
+            session_uuid: new_uuid(),
+            agent_session_id: None,
+            launched_once: false,
             id,
             agent,
             cwd,
             archived: false,
+            last_used: 0,
+            last_activity_at: None,
             created_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -216,10 +447,32 @@ impl Model {
         });
         id
     }
+    // 对齐 src/lib/sessions.ts 的历史列表。辅助终端注册为 Shell，底部命令独立存储。
+    // 工作区仍需通过 session(id) 找到正在运行的普通终端。
+    pub fn history_sessions(&self) -> impl DoubleEndedIterator<Item = &Session> {
+        self.sessions.iter().filter(|s| match s.agent {
+            Agent::PowerShell | Agent::Cmd => false,
+            Agent::Claude | Agent::Codex | Agent::Antigravity | Agent::OpenCode
+            | Agent::Qoder | Agent::Pi | Agent::Grok => true,
+        })
+    }
+
+    pub fn sidebar_sessions(&self) -> impl DoubleEndedIterator<Item = &Session> {
+        self.history_sessions().filter(|s| !s.archived)
+    }
     pub fn session(&self, id: usize) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
     }
+    pub fn touch_session(&mut self, id: usize) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.last_used = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+        }
+    }
     pub fn resume(&mut self, id: usize) {
+        self.touch_session(id);
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return;
         };
@@ -232,12 +485,15 @@ impl Model {
         }) {
             self.select(pane, index);
         } else {
-            self.insert(None, Some(id));
+            self.insert(None, Some(id), false);
         }
     }
-    pub fn archive(&mut self, id: usize) {
-        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
-            return;
+    pub fn remove_archives(&mut self, ids: &std::collections::HashSet<usize>) {
+        self.sessions.retain(|s| !s.archived || !ids.contains(&s.id));
+    }
+    pub fn archive(&mut self, id: usize) -> bool {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && !s.archived) else {
+            return false;
         };
         s.archived = true;
         while let Some((pane, index)) = self.panes.iter().find_map(|p| {
@@ -248,11 +504,42 @@ impl Model {
         }) {
             self.close(pane, index);
         }
+        true
+    }
+    pub fn open_diff(&mut self, c: super::git::Change) {
+        let p = self.pane(self.active);
+        if let Some(i) = p.tabs.iter().position(|t| t.diff.as_ref() == Some(&c)) {
+            self.select(self.active, i);
+            return;
+        }
+        let empty = matches!(p.tab().preview, Preview::Empty) && p.tab().path.is_none() && p.tab().session.is_none() && p.tab().diff.is_none();
+        if !empty {
+            self.open(None);
+        }
+        let p = self
+            .panes
+            .iter_mut()
+            .find(|p| p.id == self.active)
+            .expect("active pane");
+        p.tabs[p.selected].diff = Some(c);
     }
     pub fn open(&mut self, path: Option<PathBuf>) -> bool {
-        self.insert(path, None)
+        self.insert(path, None, false)
     }
-    fn insert(&mut self, path: Option<PathBuf>, session: Option<usize>) -> bool {
+    pub fn preview_file(&mut self, path: PathBuf) -> bool {
+        self.insert(Some(path), None, true)
+    }
+    pub fn keep_file(&mut self, path: &Path) -> bool {
+        let mut changed = false;
+        for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+            if tab.temporary && tab.path.as_deref() == Some(path) {
+                tab.temporary = false;
+                changed = true;
+            }
+        }
+        changed
+    }
+    fn insert(&mut self, path: Option<PathBuf>, session: Option<usize>, temporary: bool) -> bool {
         let p = self
             .panes
             .iter_mut()
@@ -260,19 +547,28 @@ impl Model {
             .expect("active pane");
         if path.is_some() {
             if let Some(i) = p.tabs.iter().position(|t| t.path == path) {
+                if !temporary {
+                    p.tabs[i].temporary = false;
+                }
                 p.selected = i;
                 p.strip.scroll_to_item(i);
                 return false;
             }
         }
-        if (session.is_some() || path.is_some())
+        let replace = p.tabs.iter().position(|t| temporary && t.temporary);
+        if replace.is_none()
+            && (session.is_some() || path.is_some())
+            && matches!(p.tab().preview, Preview::Empty)
+            && p.tab().diff.is_none()
             && p.tab().path.is_none()
             && p.tab().session.is_none()
         {
             p.tabs.remove(p.selected);
         }
         self.serial += 1;
-        p.tabs.push(Tab {
+        let tab = Tab {
+            temporary,
+            diff: None,
             session,
             id: self.serial,
             preview: if path.is_some() {
@@ -281,8 +577,15 @@ impl Model {
                 Preview::Empty
             },
             path,
-        });
-        p.selected = p.tabs.len() - 1;
+        };
+        // 复用位置，分配新 ID，避免旧编辑器的异步关闭事件误关新文件。
+        p.selected = if let Some(i) = replace {
+            p.tabs[i] = tab;
+            i
+        } else {
+            p.tabs.push(tab);
+            p.tabs.len() - 1
+        };
         p.strip.scroll_to_item(p.selected);
         true
     }
@@ -307,9 +610,33 @@ impl Model {
             }
         } else {
             p.tabs[0].session = None;
+            p.tabs[0].temporary = false;
+            p.tabs[0].diff = None;
             p.tabs[0].path = None;
             p.tabs[0].preview = Preview::Empty;
         }
+    }
+    // 右键拆分移动原标签，保留标签 ID 和编辑器状态。快捷键拆分仍可复制视图。
+    pub fn move_to_split(&mut self, pane: usize, index: usize, axis: Axis) {
+        if self.panes.len() >= MAX_PANES
+            || !self
+                .panes
+                .iter()
+                .any(|p| p.id == pane && p.tabs.len() > 1 && index < p.tabs.len())
+        {
+            return;
+        }
+        let tab = self.pane(pane).tabs[index].clone();
+        self.close(pane, index);
+        self.serial += 1;
+        self.tree.split(pane, self.serial, axis);
+        self.active = self.serial;
+        self.panes.push(Pane {
+            id: self.serial,
+            strip: Default::default(),
+            tabs: vec![tab],
+            selected: 0,
+        });
     }
     pub fn split(&mut self, axis: Axis) {
         if self.panes.len() >= MAX_PANES {
@@ -333,6 +660,29 @@ impl Model {
 mod tests {
     use super::*;
     #[test]
+    fn native_preview_delegates_large_text_without_relaxing_other_readers() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("large.txt");
+        let mut bytes = vec![b'a'; 512 * 1024];
+        bytes[65535..65538].copy_from_slice("中".as_bytes());
+        std::fs::write(&path, &bytes)?;
+        assert!(matches!(read_text(&path, true)?, Preview::Text(_)));
+        bytes.push(b'b');
+        std::fs::write(&path, &bytes)?;
+        assert!(matches!(read_text(&path, true)?, Preview::NativeText));
+        assert!(matches!(read(&path)?, Preview::Unsupported));
+        // 头部探测未覆盖的二进制内容仍由完整快照校验拦截。
+        bytes.push(0);
+        std::fs::write(&path, &bytes)?;
+        assert!(krosna_native_editor::Document::open(&path).is_err());
+        for bad in [0, 0xff] {
+            bytes[13] = bad;
+            std::fs::write(&path, &bytes)?;
+            assert!(matches!(read_text(&path, true)?, Preview::Unsupported));
+        }
+        Ok(())
+    }
+    #[test]
     fn project_listing_and_read_only_preview() -> io::Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let entries = list(root)?;
@@ -341,6 +691,42 @@ mod tests {
         assert!(entries.contains(&(manifest.clone(), false)));
         assert!(matches!(read(&manifest)?,Preview::Text(s) if s.contains("krosna-native")));
         Ok(())
+    }
+    #[test]
+    fn browsing_replaces_only_the_preview_in_place() {
+        let mut m = Model::default();
+        assert!(m.preview_file("one".into()));
+        let old = m.pane(1).tab().id;
+        for i in 0..100 {
+            assert!(m.preview_file(format!("file-{i}").into()));
+            assert_eq!(m.pane(1).tabs.len(), 1);
+            assert!(m.pane(1).tab().temporary);
+        }
+        assert_ne!(m.pane(1).tab().id, old);
+        m.open(Some("kept".into()));
+        assert!(!m.preview_file("kept".into()));
+        assert!(!m.pane(1).tab().temporary);
+        m.preview_file("next".into());
+        assert_eq!(m.pane(1).selected, 0);
+        assert_eq!(m.pane(1).tabs.len(), 2);
+        assert_eq!(m.pane(1).tabs[1].path.as_deref(), Some(Path::new("kept")));
+    }
+    #[test]
+    fn double_click_and_edit_keep_previews_without_duplicates() {
+        let mut m = Model::default();
+        m.preview_file("one".into());
+        assert!(!m.open(Some("one".into())));
+        m.preview_file("two".into());
+        m.select_tab(1, 1, true);
+        m.preview_file("three".into());
+        assert!(m.keep_file(Path::new("three")));
+        m.preview_file("four".into());
+        assert_eq!(m.pane(1).tabs.len(), 4);
+        assert!(m.pane(1).tabs[..3].iter().all(|t| !t.temporary));
+        m.split(Axis::Y);
+        m.preview_file("five".into());
+        assert_eq!(m.pane(m.active).tabs.len(), 1);
+        assert_eq!(m.pane(1).tab().path.as_deref(), Some(Path::new("four")));
     }
     #[test]
     fn split_tabs_keep_independent_selection() {
@@ -377,12 +763,25 @@ mod tests {
 }
 
 impl Session {
+    pub fn stale(&self, days: u16, now: u64, running: bool) -> bool {
+        days > 0
+            && !self.pinned
+            && !self.archived
+            && !running
+            && now.saturating_sub(self.last_used.max(self.created_at))
+                >= u64::from(days) * 86_400_000
+    }
     pub fn label(&self) -> String {
-        if self.title.is_empty() {
-            format!("{} · {}", self.agent.name(), self.id)
-        } else {
-            self.title.clone()
+        if let Some(title) = self.display_title() {
+            return title.to_owned();
         }
+        if self.created_at > 0 {
+            if let Some(dt) = chrono::DateTime::from_timestamp_millis(self.created_at as i64) {
+                let stamp = dt.with_timezone(&chrono::Local).format("%H:%M:%S");
+                return format!("{} {stamp}", self.agent.name());
+            }
+        }
+        self.agent.name().to_owned()
     }
 }
 pub fn effort(i: usize) -> Option<&'static str> {
@@ -407,15 +806,114 @@ fn tree_preserves_siblings_and_hides_git_metadata() -> io::Result<()> {
     std::fs::create_dir(root.join(".git"))?;
     std::fs::create_dir(root.join(".hidden"))?;
     let mut expanded = std::collections::BTreeSet::from([first.clone(), second.clone()]);
-    let rows = tree_rows(&root, &expanded, false)?;
+    let rows = tree_rows(&root, &expanded, false, None)?;
     assert_eq!(rows.len(), 4);
+    assert_eq!(
+        tree_rows(&root, &expanded, false, Some(&root.join(".hidden/nested")))?.len(),
+        5
+    );
     assert_eq!(rows[1].0, first.join("nested"));
     expanded.remove(&first);
-    let rows = tree_rows(&root, &expanded, true)?;
+    let rows = tree_rows(&root, &expanded, true, None)?;
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[3].0, second.join("nested"));
     assert!(!rows
         .iter()
         .any(|(p, _)| p.ends_with(".git") || p.starts_with(&first) && p != &first));
     Ok(())
+}
+
+#[test]
+fn explorer_sort_matches_desktop() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for file in ["README.md", "alpha.ts", "Beta.ts"] {
+        std::fs::write(dir.path().join(file), "")?;
+    }
+    std::fs::create_dir(dir.path().join("src"))?;
+    let names = list(dir.path())?
+        .into_iter()
+        .map(|(p, _)| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["src", "alpha.ts", "Beta.ts", "README.md"]);
+    Ok(())
+}
+
+#[test]
+fn diff_tabs_reuse_and_restore_by_stage() {
+    let mut m = Model::default();
+    m.open(Some("sample.txt".into()));
+    let c = super::git::Change {
+        path: "sample.txt".into(),
+        code: 'M',
+        staged: false,
+    };
+    m.open_diff(c.clone());
+    m.open_diff(super::git::Change {
+        staged: true,
+        ..c.clone()
+    });
+    m.open_diff(c.clone());
+    assert_eq!(m.pane(1).tabs.len(), 3);
+    assert_eq!(m.pane(1).selected, 1);
+    let mut restored: Model =
+        serde_json::from_str(&serde_json::to_string(&m).expect("serialize")).expect("restore");
+    assert_eq!(restored.pane(1).tab().diff, Some(c));
+    restored.close(1, 1);
+    assert!(restored
+        .pane(1)
+        .tab()
+        .diff
+        .as_ref()
+        .is_some_and(|c| c.staged));
+    restored.close(1, 1);
+    assert_eq!(
+        restored.pane(1).tab().path.as_deref(),
+        Some(Path::new("sample.txt"))
+    );
+}
+
+#[test]
+fn sidebar_hides_archives_until_restored() {
+    let mut m = Model::default();
+    let id = m.create_session(Agent::Codex, ".".into());
+    m.sessions[0].pinned = true;
+    assert!(m.archive(id));
+    assert!(!m.archive(id));
+    assert!(!m.archive(usize::MAX));
+    assert!(m.sidebar_sessions().next().is_none());
+    assert!(m.history_sessions().any(|s| s.id == id && s.archived));
+    let other = m.create_session(Agent::Claude, ".".into());
+    assert_eq!(m.sidebar_sessions().map(|s| s.id).collect::<Vec<_>>(), [other]);
+    m.resume(id);
+    assert_eq!(m.sidebar_sessions().count(), 2);
+}
+
+#[test]
+fn history_excludes_shell_tabs_and_docks_even_after_restore() {
+    let mut m = Model::default();
+    let shell = m.create_session(Agent::PowerShell, ".".into());
+    m.sessions[0].pinned = true;
+    m.sessions[0].title = "Codex".into();
+    let cmd = m.register_session(Agent::Cmd, ".".into());
+    m.sessions[1].archived = true;
+    m.register_session(Agent::PowerShell, ".".into());
+    assert!(m.history_sessions().next().is_none());
+    assert_eq!(m.pane(1).tab().session, Some(shell));
+    for agent in crate::agent_panel::ORDER {
+        m.register_session(agent, ".".into());
+    }
+    m.sessions[3].title = "PowerShell".into();
+    m.sessions[3].archived = true;
+    let restored: Model =
+        serde_json::from_str(&serde_json::to_string(&m).expect("save")).expect("restore");
+    assert_eq!(restored.history_sessions().map(|s| s.agent).collect::<Vec<_>>(),
+        crate::agent_panel::ORDER);
+    assert_eq!(restored.history_sessions().filter(|s| s.archived).count(), 1);
+    assert_eq!(restored.pane(1).tab().session, Some(shell));
+    assert!(restored.session(cmd).is_some());
 }
