@@ -20,11 +20,11 @@ pub(super) enum Popup {
     CommitProfiles,
     Prefs(crate::quick_settings::Menu),
     Projects,
-    TaskMonitor,
     AuxAdd,
     AuxOverflow,
     AuxTab(usize),
     New,
+    Session(usize),
     Tab(usize, usize),
 }
 
@@ -44,7 +44,6 @@ enum Dialog {
 pub(crate) enum MenuTrigger {
     Projects,
     Settings,
-    Monitor,
     AuxAdd(f32),
     AuxOverflow(f32),
     Commands,
@@ -81,6 +80,7 @@ pub(super) struct Chrome {
     pub quick: Option<super::quick_find::QuickFind>,
     pub close_dialog: Option<bool>,
     pub confirm: Option<crate::confirm::ConfirmDialog>,
+    pub session_menu_index: Option<usize>,
     pub menu: Option<(Popup, f32, f32)>,
     pub menu_regions: MenuRegions,
     pub menu_fade: ui::motion::MenuFade<(Popup, f32, f32)>,
@@ -145,6 +145,8 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         "robot" => {
             r#"<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h1m6 0h1m-6 5h4M12 5V2M2 21h20"/>"#
         }
+        "paste" => r#"<rect x="8" y="2" width="8" height="5" rx="1.5"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M8 12h8m-8 4h5"/>"#,
+        "selectViewport" => r#"<path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M7 9h10M7 13h10M7 17h6"/>"#,
         "copy" => r#"<rect x="8" y="8" width="12" height="14" rx="1"/><path d="M5 17H3V2h12v3"/>"#,
         "users" => r#"<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0m0-17a4 4 0 0 1 0 8m2 2a7 7 0 0 1 4 7"/>"#,
         "shop" => r#"<path d="M4 10v10h16V10M3 9l2-5h14l2 5M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0ZM9 20v-5h6v5"/>"#,
@@ -184,6 +186,8 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
             r#"<circle cx="12" cy="12" r="3.3"/><path d="m10 2-.7 2.5-2 1.2-2.5-.6-2.1 3.6 1.8 2v2.6l-1.8 2 2.1 3.6 2.5-.6 2 1.2L10 22h4l.7-2.5 2-1.2 2.5.6 2.1-3.6-1.8-2v-2.6l1.8-2-2.1-3.6-2.5.6-2-1.2L14 2Z"/>"#
         }
         "create-folder" => r#"<path d="M2 20V5h8l3 3h9v12zM12 11v6m-3-3h6"/>"#,
+        "open-session" => r#"<path d="M20 5v9H4m5-5-5 5 5 5"/>"#,
+        "open-folder" => r#"<path d="M3 18V5h7l3 3h7v3M3 19l3-8h16l-3 8z"/>"#,
         "edit-icon" => r#"<path d="M3 21h18M5 16l1-4L17 1l4 4L10 16l-5 1zM14 4l4 4"/>"#,
         "right" => r#"<path d="m9 5 7 7-7 7"/>"#,
         "check" => r#"<path d="m4 12 6 6L21 5"/>"#,
@@ -339,7 +343,6 @@ impl Workbench {
                 (Popup::Prefs(Default::default()), 0., 0.)
             }
             Some(MenuTrigger::Projects) => (Popup::Projects, 108., TITLE + 6.),
-            Some(MenuTrigger::Monitor) => (Popup::TaskMonitor, (x - 280.).max(8.), 40.),
             Some(MenuTrigger::AuxAdd(top)) => (Popup::AuxAdd, (x - 160.).max(8.), top),
             Some(MenuTrigger::AuxOverflow(top)) => (Popup::AuxOverflow, (x - 200.).max(8.), top),
             Some(MenuTrigger::Profiles) => (Popup::CommitProfiles, x - 202., y + 14.),
@@ -370,6 +373,7 @@ impl Workbench {
             self.flush();
             self.refresh_recent(cx);
         }
+        self.chrome.session_menu_index = None;
         self.chrome.menu = Some((menu, x, y));
         self.hover = None;
         cx.notify();
@@ -485,21 +489,29 @@ impl Workbench {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             );
+        let aux_open = self.chrome.docks.open[0];
         bar = bar
-            .child(self.task_monitor_header(cx))
             .child(self.command_header(cx))
             .child(
-            btn("split-right")
-                .tooltip(tip(self.t("toggleDock"), t))
-                .w(px(40.))
-                .mr_1()
-                .child(symbol("split", 15.))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.tools.page = None;
-                    this.chrome.docks.toggle(0);
-                    cx.notify();
-                })),
-        );
+                btn("split-right")
+                    .tooltip(tip(self.t("toggleDock"), t))
+                    .w(px(40.))
+                    .mr_1()
+                    .text_color(if aux_open { t.accent } else { t.muted })
+                    .border_1()
+                    .border_color(if aux_open {
+                        t.border.into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(aux_open, |d| d.bg(t.active))
+                    .child(symbol("split", 15.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tools.page = None;
+                        this.chrome.docks.toggle(0);
+                        cx.notify();
+                    })),
+            );
         for (id, area, key) in [
             ("window-min", WindowControlArea::Min, "min"),
             (
@@ -761,8 +773,8 @@ impl Workbench {
                 .child(self.project_menu(h, max_h, cx));
             return self.panel_menu_layer(root, menu, cx);
         }
-        let width = if kind == Popup::TaskMonitor {
-            320f32.min((w - 12.).max(1.))
+        let width = if matches!(kind, Popup::Session(_)) {
+            248_f32.min((w - 12.).max(1.))
         } else if kind == Popup::AuxAdd {
             192.
         } else if kind == Popup::AuxOverflow {
@@ -798,7 +810,6 @@ impl Workbench {
                 None,
             ),
             Popup::Projects => unreachable!("handled before generic menus"),
-            Popup::TaskMonitor => ((h - y - 8.).clamp(120., 440.), None),
             Popup::AuxAdd => (
                 (MENU_CHROME_VERTICAL + 4. * MENU_ITEM_HEIGHT).min((h - 8.).max(1.)),
                 None,
@@ -815,6 +826,7 @@ impl Workbench {
                     .min((h - 12.).clamp(64., 420.)),
                 None,
             ),
+            Popup::Session(_) => (crate::session_menu::HEIGHT.min((h - 12.).max(1.)), None),
             Popup::Tab(pane, tab) => (self.tab_menu_height(pane, tab).min((h - 8.).max(1.)), None),
         };
         let item = |id: &'static str| ui::menu_item(t, id);
@@ -829,9 +841,6 @@ impl Workbench {
                 menu = menu.child(self.hide_voice_item(cx));
             }
             Popup::Prefs(_) | Popup::Projects => unreachable!("handled before generic menus"),
-            Popup::TaskMonitor => {
-                menu = menu.p_0().child(self.task_monitor_menu(cx));
-            }
             Popup::AuxAdd => {
                 menu = self.aux_add_menu(menu, cx);
             }
@@ -1003,6 +1012,7 @@ impl Workbench {
                     );
                 }
             }
+            Popup::Session(id) => menu = self.session_menu(menu, id, cx),
             Popup::Tab(pane, tab) => {
                 menu = self.tab_menu(menu, pane, tab, cx);
             }

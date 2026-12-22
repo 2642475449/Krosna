@@ -3938,6 +3938,7 @@ dependencies = [
  "sha2 0.10.9",
  "tauri",
  "tauri-winres",
+ "tauri-winrt-notification",
  "tempfile",
  "trash",
  "url",

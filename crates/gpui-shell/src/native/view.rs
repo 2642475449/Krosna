@@ -387,15 +387,14 @@ impl Workbench {
                                     )
                                     .child(actions),
                             )
+                            .on_mouse_down(MouseButton::Right, cx.listener(
+                                move |this, e: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.popup(Popup::Session(id), e.position.x.into(), e.position.y.into(), cx);
+                                },
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.chrome.docks.detach(id);
-                                this.chrome.docks.focus = None;
-                                this.project.model.resume(id);
-                                if this.project.can_restore_tab(id) {
-                                    this.launch(id, cx);
-                                }
-                                this.mark_active_session_read(cx);
-                                this.changed(cx);
+                                this.open_sidebar_session(id, cx);
                             })),
                     );
                 }

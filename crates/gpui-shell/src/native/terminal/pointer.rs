@@ -146,6 +146,34 @@ impl Terminal {
             cx.notify()
         }
     }
+    pub(super) fn context_menu(
+        &mut self,
+        e: &MouseDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(w, cx);
+        self.activation = None;
+        self.pending_click = None;
+        self.press = None;
+        cx.stop_propagation();
+        cx.emit(Event::ContextMenu(e.position));
+    }
+
+    pub(crate) fn selected_text(&self) -> Option<String> {
+        let range = self.selection?;
+        let p = self.process.grid.lock().ok()?;
+        grid::selection_text(p.screen(), range)
+    }
+
+    pub(crate) fn select_viewport(&mut self, cx: &mut Context<Self>) {
+        if let Ok(p) = self.process.grid.lock() {
+            let (rows, cols) = p.screen().size();
+            self.selection = Some(((0, 0), (rows.saturating_sub(1), cols.saturating_sub(1))));
+        }
+        cx.notify();
+    }
+
     pub(super) fn pointer_down(
         &mut self,
         e: &MouseDownEvent,

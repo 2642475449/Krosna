@@ -13,12 +13,14 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+pub(crate) mod context_menu;
 mod preview;
 pub(crate) use preview::special;
 type Anchor = Point<Pixels>;
 
 #[derive(Default)]
 pub(super) struct State {
+    context: Option<context_menu::Menu>,
     menu: Option<Menu>,
     pub(super) hover: Option<(Anchor, Arc<gpui::Image>)>,
     hover_task: Option<gpui::Task<()>>,
@@ -101,7 +103,7 @@ impl Menu {
 }
 impl State {
     pub fn visible(&self) -> bool {
-        self.menu.is_some()
+        self.context.is_some() || self.menu.is_some()
     }
 }
 
@@ -190,6 +192,14 @@ impl Workbench {
             | Event::Title(_)
             | Event::Dropped
             | Event::Confirm { .. } => return,
+            Event::ContextMenu(anchor) => {
+                state.hover_task = None;
+                state.hover = None;
+                state.lookup = None;
+                state.ready = None;
+                state.menu = None;
+                state.context = Some(context_menu::Menu::new(source, *anchor, cx));
+            }
             Event::PasteProgress => cx.notify(),
             Event::PasteError(key) => {
                 self.toast(crate::ui::Toast::Warning, self.link_label(key), cx);
@@ -433,6 +443,9 @@ impl Workbench {
     pub(super) fn link_overlay(&self, root: Div, w: f32, h: f32, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let s = &self.chrome.links;
+        if let Some(menu) = &s.context {
+            return self.terminal_context_overlay(root, menu, w, h, cx);
+        }
         let Some(m) = &s.menu else {
             if let Some((a, image)) = &s.hover {
                 let x = f32::from(a.x);

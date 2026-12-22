@@ -451,11 +451,6 @@ fn synth_wav(name: &str) -> Vec<u8> {
 mod win {
     use super::{FeishuCredentials, FEISHU_CREDENTIAL_TARGET, FEISHU_CREDENTIAL_USER};
     use std::ffi::c_void;
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    use std::sync::Once;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const SND_MEMORY: u32 = 0x0004;
     const SND_SYNC: u32 = 0x0000;
     const SND_NODEFAULT: u32 = 0x0002;
@@ -586,56 +581,34 @@ mod win {
         }
     }
 
-    pub(super) fn send_toast(title: &str, body: &str) -> bool {
-        static REGISTER_APP_ID: Once = Once::new();
-        let ensure_reg = {
-            let mut first = false;
-            REGISTER_APP_ID.call_once(|| first = true);
-            first
-        };
-        let exe = std::env::current_exe()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-$appId = 'com.krosna.desktop'
-if ($env:KROSNA_TOAST_REG -eq '1') {
-    $regPath = "HKCU:\SOFTWARE\Classes\AppUserModelId\$appId"
-    if (!(Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }
-    Set-ItemProperty -Path $regPath -Name 'DisplayName' -Value 'Krosna' | Out-Null
-    Set-ItemProperty -Path $regPath -Name 'IconBackgroundColor' -Value '0' | Out-Null
-    if ($env:KROSNA_TOAST_ICON) {
-        Set-ItemProperty -Path $regPath -Name 'IconUri' -Value $env:KROSNA_TOAST_ICON | Out-Null
-    }
-}
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$esc = { param($s) [System.Security.SecurityElement]::Escape([string]$s) }
-$t = & $esc $env:KROSNA_TOAST_TITLE
-$b = & $esc $env:KROSNA_TOAST_BODY
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml("<toast duration='short'><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual><audio silent='true'/></toast>")
-$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
-"#;
-        Command::new("powershell.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .env("KROSNA_TOAST_TITLE", title)
-            .env("KROSNA_TOAST_BODY", body)
-            .env("KROSNA_TOAST_REG", if ensure_reg { "1" } else { "0" })
-            .env("KROSNA_TOAST_ICON", exe)
-            .output()
-            .is_ok_and(|result| result.status.success())
+    pub(super) fn send_toast(
+        title: &str,
+        body: &str,
+        activation: Option<(async_channel::Sender<super::Target>, super::Target)>,
+    ) -> Result<(), String> {
+        use tauri_winrt_notification::{Duration, Toast};
+        const APP_ID: &str = "com.krosna.desktop";
+        let key = windows_registry::CURRENT_USER
+            .create(format!(r"SOFTWARE\Classes\AppUserModelId\{APP_ID}"))
+            .map_err(|e| e.to_string())?;
+        key.set_string("DisplayName", "Krosna")
+            .map_err(|e| e.to_string())?;
+        let _ = key.set_string("IconBackgroundColor", "0");
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = key.set_string("IconUri", &exe.to_string_lossy());
+        }
+        let mut toast = Toast::new(APP_ID)
+            .title(title)
+            .text1(body)
+            .sound(None)
+            .duration(Duration::Short);
+        if let Some((tx, target)) = activation {
+            toast = toast.on_activated(move |_| {
+                let _ = tx.try_send(target.clone());
+                Ok(())
+            });
+        }
+        toast.show().map_err(|e| e.to_string())
     }
 }
 
@@ -643,7 +616,7 @@ pub(crate) fn diagnose(title: &str, body: &str) -> (bool, bool) {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let sent = win::send_toast(title, body);
+        let sent = win::send_toast(title, body, None).is_ok();
         let registered = std::process::Command::new("reg.exe")
             .creation_flags(0x08000000)
             .args([
@@ -676,8 +649,31 @@ pub(crate) fn preview_sound(name: String) {
         });
 }
 
+#[derive(Clone)]
+pub(crate) struct Target {
+    pub project: String,
+    pub uuid: String,
+}
+
+impl Target {
+    pub(crate) fn session_id(
+        &self,
+        root: &std::path::Path,
+        sessions: &[crate::model::Session],
+    ) -> Option<usize> {
+        if self.uuid.is_empty() || crate::database::projects::key(root) != self.project {
+            return None;
+        }
+        sessions
+            .iter()
+            .find(|s| !s.archived && s.session_uuid == self.uuid)
+            .map(|s| s.id)
+    }
+}
+
 /// 异步触发后台系统通知、提示音及（可选）远程飞书卡片，永不阻塞 GPUI 渲染线程。
 pub(crate) fn dispatch(
+    activation: (async_channel::Sender<Target>, Target),
     system_notification: bool,
     sound_enabled: bool,
     sound_name: String,
@@ -696,12 +692,12 @@ pub(crate) fn dispatch(
         let _ = std::thread::Builder::new()
             .name("native-toast".into())
             .spawn(move || {
-                if !win::send_toast(&title, &body) {
-                    eprintln!("System notification failed");
+                if let Err(error) = win::send_toast(&title, &body, Some(activation)) {
+                    eprintln!("System notification failed: {error}");
                 }
             });
         #[cfg(not(target_os = "windows"))]
-        let _ = (title, body);
+        let _ = (title, body, activation);
     }
     if let Some((payload, proxy)) = remote {
         let _ = std::thread::Builder::new()

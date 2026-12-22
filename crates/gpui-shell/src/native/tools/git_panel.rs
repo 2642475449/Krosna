@@ -88,6 +88,86 @@ impl Workbench {
         self.git_run_at(self.project.root.clone(), action, cx)
     }
 
+    pub(super) fn load_comparison_at(
+        &mut self,
+        root: std::path::PathBuf,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools.diff_serial = self.tools.diff_serial.wrapping_add(1);
+        let req_serial = self.tools.diff_serial;
+        let epoch = self.epoch;
+        self.tools.diff_loading = true;
+        self.tools.diff_loading_slow = false;
+        self.tools.diff_delay_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(150))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch == epoch
+                    && this.tools.diff_serial == req_serial
+                    && this.tools.diff_loading
+                {
+                    this.tools.diff_loading_slow = true;
+                    cx.notify();
+                }
+            });
+        }));
+        let stamp = self
+            .tools
+            .git
+            .as_ref()
+            .map(|s| s.stamp.clone())
+            .unwrap_or_default();
+        let op = action.clone();
+        let task = cx.background_spawn(async move { git::execute(&root, &op, &stamp) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch || this.tools.diff_serial != req_serial {
+                    return;
+                }
+                this.tools.diff_loading = false;
+                this.tools.diff_loading_slow = false;
+                this.tools.diff_delay_task = None;
+                this.tools.hunk = 0;
+                this.tools.diff_scroll = gpui::ScrollHandle::new();
+                this.tools.serial = this.tools.serial.wrapping_add(1);
+                match result {
+                    Ok(out) => match action {
+                        Action::Diff(c) => {
+                            this.tools.conflicts = if c.code == 'U' {
+                                Some(git::conflict::parse(&out).unwrap_or_default())
+                            } else {
+                                None
+                            };
+                            this.tools.selected_stage = Some(c.staged);
+                            this.tools.selected = c.path;
+                            this.tools.patch = out;
+                        }
+                        Action::FileHistory(_) | Action::ShowFile(..) => {
+                            this.tools.patch = out;
+                        }
+                        Action::Show(hash) => {
+                            this.tools.conflicts = None;
+                            this.tools.selected_stage = None;
+                            this.tools.selected = hash;
+                            this.tools.patch = out;
+                        }
+                        _ => {}
+                    },
+                    Err(e) => {
+                        this.tools.patch.clear();
+                        this.git_error_toast(&action, &e, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn git_run_at(&mut self, root: std::path::PathBuf, action: Action, cx: &mut Context<Self>) {
         if self.tools.git_busy {
             return;

@@ -29,6 +29,7 @@ pub enum Event {
     State,
     Input(activity::Signal),
     Title(crate::session_titles::Submission),
+    ContextMenu(Point<Pixels>),
     PasteProgress,
     PasteError(&'static str),
     Dropped,
@@ -510,6 +511,11 @@ impl Terminal {
         }
         cx.notify();
     }
+    pub(crate) fn find_from_menu(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        self.search = Some(text.filter(|s| !s.contains(['\r', '\n'])).unwrap_or_default());
+        self.find(false, false, cx);
+    }
+
     pub fn find_output(&mut self, cx: &mut Context<Self>) {
         self.search_job = None;
         self.search = Some(String::new());
@@ -572,6 +578,10 @@ impl Terminal {
             ((p.x / self.width) as u16).min(cols - 1),
         )
     }
+    pub(crate) fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_item(cx.read_from_clipboard(), window, cx);
+    }
+
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window) || !self.preedit.is_empty() {
             return;
@@ -622,14 +632,13 @@ impl Terminal {
         if (m.control && !m.alt && k == "v") || (m.shift && k == "insert") {
             cx.stop_propagation();
             window.prevent_default();
-            self.paste_item(cx.read_from_clipboard(), window, cx);
+            self.paste_clipboard(window, cx);
             return;
         }
         let text = if m.control && k == "c" && (self.selection.is_some() || m.shift) {
-            if let Some(text) = self.selection.take().and_then(|range| {
-                let p = self.process.grid.lock().ok()?;
-                grid::selection_text(p.screen(), range)
-            }) {
+            let selected = self.selected_text();
+            self.selection = None;
+            if let Some(text) = selected {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             String::new()
@@ -1063,6 +1072,7 @@ impl Render for Terminal {
             .on_key_down(cx.listener(Self::key))
             .on_scroll(cx.listener(Self::scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pointer_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::context_menu))
             .on_mouse_move(cx.listener(Self::pointer_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::pointer_up))
             .child(

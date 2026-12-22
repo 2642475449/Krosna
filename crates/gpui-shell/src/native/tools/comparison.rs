@@ -130,7 +130,7 @@ impl Workbench {
     pub(super) fn comparison(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let state = &self.tools;
-        let mut title = row().when(
+        let mut title = row().min_h(px(28.)).when(
             !(state.inline_diff
                 && state.split
                 && state.selected_stage.is_some()
@@ -140,6 +140,7 @@ impl Workbench {
                     div()
                         .flex_1()
                         .truncate()
+                        .text_color(t.muted)
                         .child(if state.selected.is_empty() {
                             self.t("selectDiff")
                         } else {
@@ -153,12 +154,18 @@ impl Workbench {
         } else {
             card(t).flex_1().min_w_0()
         };
+        if state.diff_loading && state.diff_loading_slow {
+            return right
+                .child(title)
+                .child(crate::ui::code_skeleton(t, Some(self.t("loading"))));
+        }
         let mut diff = column()
             .id(("patch", state.serial))
             .track_scroll(&state.diff_scroll)
             .flex_1()
             .overflow_scroll()
-            .font_family(crate::style::CODE);
+            .font_family(crate::style::CODE)
+            .when(state.diff_loading, |d| d.opacity(0.68));
         if let Some(blocks) = &state.conflicts {
             if blocks.is_empty() {
                 return right.child(title).child(self.t("manualConflict"));

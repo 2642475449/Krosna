@@ -1835,6 +1835,8 @@
     "inputFailed": "终端输入失败，请重新打开该终端。",
     "copy": "复制",
     "paste": "粘贴",
+    "findInTerminal": "在终端中查找",
+    "selectViewport": "全选可见内容",
     "selectAll": "全选",
     "askInSidebar": "在侧边栏提问",
     "sideQuestionComposerTitle": "向 {{agent}} 提问",

@@ -1835,6 +1835,8 @@
     "inputFailed": "ターミナルへの入力に失敗しました。ターミナルを開き直してください。",
     "copy": "コピー",
     "paste": "貼り付け",
+    "findInTerminal": "ターミナル内を検索",
+    "selectViewport": "表示範囲をすべて選択",
     "selectAll": "すべて選択",
     "askInSidebar": "サイドバーで質問",
     "sideQuestionComposerTitle": "{{agent}} に質問",

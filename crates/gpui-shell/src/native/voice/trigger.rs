@@ -1,6 +1,6 @@
 use super::{Mode, Workbench};
 use crate::{shell::Popup, ui};
-use gpui::{prelude::*, px, rgba, svg, BoxShadow, Context, Div, MouseButton, Stateful};
+use gpui::{prelude::*, px, svg, Context, Div, MouseButton, Stateful};
 
 // 与 Web VoiceTrigger 共用 Ant Design Icons 的 outlined 图形。
 impl Workbench {
@@ -26,18 +26,6 @@ impl Workbench {
         if busy {
             icon = ui::rotating_icon(icon);
         }
-        // GPUI 使用高斯标准差，CSS 的模糊半径为其两倍。
-        let shadow = |y, blur: f32, color: gpui::Rgba| {
-            BoxShadow::new(px(0.), px(y), color.into()).blur_radius(px(blur * 0.5))
-        };
-        let shadows = if recording {
-            vec![
-                shadow(4., 20., rgba(0xf871714d)),
-                shadow(2., 8., rgba(0x00000040)),
-            ]
-        } else {
-            vec![shadow(2., 10., rgba(0x00000040))]
-        };
         ui::button::icon_base("voice-toggle", ui::ControlSize::IconSm)
             .child(icon)
             .absolute()
@@ -45,15 +33,11 @@ impl Workbench {
             .bottom(px(bottom + 14.))
             .size(px(40.))
             .rounded_full()
-            .bg(if recording { rgba(0xf871711f) } else { t.panel })
+            .bg(t.panel)
             .border_1()
-            .border_color(if recording {
-                rgba(0xf8717173)
-            } else {
-                t.card_border
-            })
+            .border_color(if recording { t.danger } else { t.card_border })
             .text_color(if recording { t.danger } else { t.text })
-            .shadow(shadows)
+            .shadow_md()
             .opacity(if busy { 0.8 } else { 1. })
             .when(self.chrome.menu.is_none(), |d| {
                 let label = if busy {

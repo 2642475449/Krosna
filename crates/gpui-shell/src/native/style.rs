@@ -172,8 +172,8 @@ pub fn locale(index: usize) -> serde_json::Value {
     labels["detecting"] = json["newSession"]["detecting"].clone();
     for (group, keys) in [
         ("tabBar", "restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
-        ("sidebar", "renameSession pinSession unpinSession archiveSession sessionArchived gitFileHistory"),
-        ("common", "openInExplorer openInAssociatedApp"),
+        ("sidebar", "openSession copyProjectPath renameSession pinSession unpinSession archiveSession sessionArchived gitFileHistory"),
+        ("common", "openInFileManager openInExplorer openInAssociatedApp"),
         ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut openFailed"),
     ] {
         for key in keys.split_whitespace() {

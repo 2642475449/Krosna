@@ -1835,6 +1835,8 @@
     "inputFailed": "Terminal input failed. Reopen this terminal to continue.",
     "copy": "Copy",
     "paste": "Paste",
+    "findInTerminal": "Find in Terminal",
+    "selectViewport": "Select Visible Text",
     "selectAll": "Select All",
     "askInSidebar": "Ask in Sidebar",
     "sideQuestionComposerTitle": "Ask {{agent}}",

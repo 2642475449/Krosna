@@ -1,4 +1,5 @@
 use super::{
+    button::mix_color,
     primitives::{col, row},
     tokens::{RADIUS_CONTROL, RADIUS_OVERLAY, RADIUS_PANEL, TEXT_BADGE, TEXT_LABEL},
 };
@@ -131,4 +132,64 @@ pub fn session_status_indicator(
         CliActivity::Completed { .. } => base.child(div().size(px(7.)).rounded_full().bg(t.green)),
         CliActivity::Error => base.child(div().size(px(7.)).rounded_full().bg(t.remove)),
     }
+}
+
+/// 轻量代码 diff 骨架屏（对齐四套主题配色，避免加载时裸文字贴边和布局抖动）。
+pub fn code_skeleton(t: Theme, label: Option<String>) -> Div {
+    const ROWS: [(f32, f32); 10] = [
+        (0.0, 0.42),
+        (0.0, 0.68),
+        (16.0, 0.54),
+        (16.0, 0.76),
+        (32.0, 0.48),
+        (32.0, 0.62),
+        (16.0, 0.36),
+        (0.0, 0.72),
+        (16.0, 0.58),
+        (0.0, 0.30),
+    ];
+    let bar = mix_color(t.panel, t.border, 0.55);
+    let gutter = mix_color(t.panel, t.border, 0.38);
+    let mut body = col().flex_1().min_w_0().px_3().py_3().gap(px(10.));
+    if let Some(text) = label.filter(|s| !s.is_empty()) {
+        body = body.child(
+            row()
+                .pb_1()
+                .gap(px(8.))
+                .text_size(px(TEXT_LABEL))
+                .text_color(t.muted)
+                .child(super::rotating_icon(
+                    gpui::svg()
+                        .data(include_bytes!("../voice/loading.svg").as_slice())
+                        .size(px(13.))
+                        .text_color(t.muted),
+                ))
+                .child(text),
+        );
+    }
+    for (indent, width) in ROWS {
+        body = body.child(
+            row()
+                .gap(px(12.))
+                .h(px(16.))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(10.))
+                        .flex_none()
+                        .rounded(px(4.))
+                        .bg(gutter),
+                )
+                .child(
+                    div().flex_1().min_w_0().pl(px(indent)).child(
+                        div()
+                            .w(gpui::relative(width))
+                            .h(px(10.))
+                            .rounded(px(4.))
+                            .bg(bar),
+                    ),
+                ),
+        );
+    }
+    body
 }

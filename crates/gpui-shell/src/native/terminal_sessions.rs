@@ -257,7 +257,7 @@ impl Workbench {
                 cx.subscribe(&term, move |this, source, event: &Event, cx| {
                     if let Event::CommandFinished(duration, exit) = event {
                         if this.terminals.get(&root).and_then(|terms| terms.get(&id)) == Some(&source) {
-                            this.notify_command(&root, id, *duration, *exit);
+                            this.notify_command(&root, id, &exit_uuid, *duration, *exit);
                         }
                         return;
                     }
@@ -327,7 +327,7 @@ impl Workbench {
                         this.changed(cx);
                     }
                     if this.project.root == root && this.terminal(id) == Some(&source) {
-                        if matches!(event, Event::Dropped) {
+                        if matches!(event, Event::Dropped | Event::ContextMenu(_)) {
                             this.chrome.files.focused = false;
                             this.tools.commit_focus = false;
                             let m = &mut this.project.model;
@@ -379,7 +379,7 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn notify_command(&self, root: &Path, id: usize, duration: Duration, exit: Option<i32>) {
+    fn notify_command(&self, root: &Path, id: usize, uuid: &str, duration: Duration, exit: Option<i32>) {
         use crate::notifications::{dispatch, format_duration, NoticeKind};
         let prefs = &self.project.preferences;
         let n = &prefs.notifications;
@@ -429,6 +429,13 @@ impl Workbench {
             )
             .replace("{{exitCode}}", &exit.unwrap_or_default().to_string());
         dispatch(
+            (
+                self.notification_tx.clone(),
+                crate::notifications::Target {
+                    project: crate::database::projects::key(root),
+                    uuid: uuid.to_owned(),
+                },
+            ),
             !self.window_active,
             prefs.sound_enabled,
             n.sound_for(kind).to_owned(),
@@ -1359,6 +1366,13 @@ impl Workbench {
                             )
                         });
                         crate::notifications::dispatch(
+                            (
+                                self.notification_tx.clone(),
+                                crate::notifications::Target {
+                                    project: project.clone(),
+                                    uuid: update.session_id.clone(),
+                                },
+                            ),
                             local,
                             local && prefs.sound_enabled,
                             sound_name,
@@ -1515,6 +1529,27 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_matches_only_live_project_and_session_identity() {
+        let mut s = sample_session(Agent::Codex);
+        let root = std::path::Path::new("project");
+        let target = crate::notifications::Target {
+            project: crate::database::projects::key(root),
+            uuid: s.session_uuid.clone(),
+        };
+        let resolve = |s: &Session| target.session_id(root, std::slice::from_ref(s));
+        assert_eq!(resolve(&s), Some(s.id));
+        assert_eq!(
+            target.session_id(std::path::Path::new("other"), std::slice::from_ref(&s)),
+            None
+        );
+        s.archived = true;
+        assert_eq!(resolve(&s), None);
+        s.archived = false;
+        s.session_uuid.push('2');
+        assert_eq!(resolve(&s), None);
+    }
 
     fn sample_session(agent: Agent) -> Session {
         Session {

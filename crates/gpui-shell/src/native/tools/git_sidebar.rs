@@ -183,13 +183,15 @@ impl Workbench {
         action: Action,
         cx: &mut Context<Self>,
     ) {
-        if self.tools.git_busy {
-            return;
+        if let Action::Diff(change) = &action {
+            if change.code != 'U' {
+                self.open_diff(change.clone(), cx);
+                return;
+            }
         }
         self.tools.page = None;
         self.tools.inline_diff = true;
         self.tools.commit_focus = false;
-        self.tools.patch.clear();
         self.tools.conflicts = None;
         self.tools.selected = match &action {
             Action::Diff(c) => {
@@ -206,7 +208,7 @@ impl Workbench {
             }
             _ => return,
         };
-        self.git_run_at(root, action, cx)
+        self.load_comparison_at(root, action, cx)
     }
     pub(crate) fn diff_surface(&self, r: Rect, cx: &Context<Self>) -> Div {
         let t = self.theme;
@@ -278,7 +280,6 @@ impl Workbench {
                             ),
                     ),
             )
-            .when(state.git_busy, |d| d.child(self.t("loading")))
             .child(self.comparison(cx))
     }
     pub(crate) fn git_sidebar(&self, r: Rect, cx: &Context<Self>) -> Div {

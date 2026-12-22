@@ -420,11 +420,11 @@ impl Docks {
         if self.aux_tabs.len() <= 1 {
             return false;
         }
-        // 右侧预留 `+`、溢出按钮和收起按钮的空间。
+        // 右侧预留 `+` 与溢出按钮的空间。
         let actions_w = match self.active_aux().map(|t| &t.content) {
-            Some(AuxContent::File(tab)) if is_html(tab.path.as_deref()) => 160.,
-            Some(AuxContent::File(_)) => 128.,
-            _ => 92.,
+            Some(AuxContent::File(tab)) if is_html(tab.path.as_deref()) => 130.,
+            Some(AuxContent::File(_)) => 98.,
+            _ => 62.,
         };
         let available = (dock_width - actions_w).max(0.);
         self.aux_tabs.len() as f32 * AUX_TAB_MIN_WIDTH > available + 1.
@@ -1438,16 +1438,7 @@ impl Workbench {
             }
         }
 
-        bar.child(
-            div().flex_none().pr_1().child(
-                ui::icon_button(t, "close-dock-0", ControlSize::IconSm, symbol("close", 14.))
-                    .tooltip(tip(self.aux_label("collapse"), t))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.chrome.docks.toggle(0);
-                        cx.notify();
-                    })),
-            ),
-        )
+        bar
     }
 
     pub(super) fn aux_dock_view(&self, r: Rect, cx: &Context<Self>) -> gpui::Stateful<Div> {

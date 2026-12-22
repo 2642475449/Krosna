@@ -88,6 +88,7 @@ mod search;
 mod shell;
 mod shortcuts;
 mod voice;
+mod session_menu;
 mod tab_menu;
 mod task_monitor;
 mod terminal;
@@ -153,6 +154,7 @@ struct Workbench {
     ensured_hooks: std::collections::HashSet<model::Agent>,
     window_active: bool,
     tray: Option<tray::Tray>,
+    notification_tx: async_channel::Sender<notifications::Target>,
     project: Project,
     database: Database,
     panel: Panel,
@@ -196,7 +198,22 @@ impl Workbench {
                 (None, None)
             }
         };
+        let (notification_tx, rx) = async_channel::unbounded();
+        cx.spawn_in(w, async move |this, cx| {
+            while let Ok(target) = rx.recv().await {
+                if this.update_in(cx, |this, w, cx| {
+                    crate::tray::show_window(w);
+                    this.tray = None;
+                    this.open_notification(target, w, cx);
+                    cx.notify();
+                }).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut this = Self {
+            notification_tx,
             toasts: cx.new(|_| ui::Toasts::default()),
             voice: voice::Voice::new(&database, Theme::load(project.palette),cx),
             bindings: shortcuts::Bindings::load(&database).unwrap_or_else(|e| {
@@ -527,6 +544,9 @@ impl Workbench {
             }
             return;
         }
+        if self.terminal_context_key(e, w, cx) {
+            return;
+        }
         if self.shortcut_key(e, w, cx) { return; }
         if self.link_key(e, cx) {
             return;
@@ -642,7 +662,9 @@ impl Workbench {
         }
         if let Some((kind, ..)) = self.chrome.menu {
             if !w.has_active_prompt() {
-                if kind == shell::Popup::Projects {
+                if let shell::Popup::Session(id) = kind {
+                    self.session_menu_key(id, &k.key, w, cx);
+                } else if kind == shell::Popup::Projects {
                     self.project_menu_key(&k.key, cx);
                 } else if k.key == "escape" {
                     self.chrome.menu = None;

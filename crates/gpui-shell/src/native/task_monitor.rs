@@ -1,12 +1,12 @@
-//! 标题栏跨项目任务监控按钮与弹层（对齐原版 `TaskMonitorPopover`）。
+//! 辅助停靠栏跨项目任务监控视图（复用原版 `TaskMonitorPopover` 语义）。
 use crate::ui::JoinRows;
 use super::{
     hook_ingest::CliActivity,
     hook_ingest_core,
     model::Agent,
-    shell::{agent_icon, symbol, tip, Popup},
+    shell::{agent_icon, symbol, tip},
     terminal::Status,
-    ui::{self, col, row, tokens, ControlSize},
+    ui::{self, col, row, ControlSize},
     Workbench,
 };
 use gpui::{div, prelude::*, px, App, Context, Div, FontWeight, Rgba};
@@ -299,58 +299,6 @@ impl Workbench {
         projects
     }
 
-    pub(super) fn task_monitor_header(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        let t = self.theme;
-        let open = matches!(self.chrome.menu, Some((Popup::TaskMonitor, ..)));
-        let projects = self.collect_monitored_projects(cx);
-        let summary = summarize(&projects);
-        let badge = if summary.error > 0 {
-            Some((t.remove, summary.error))
-        } else if summary.waiting > 0 {
-            Some((t.yellow, summary.waiting))
-        } else if summary.running > 0 {
-            Some((t.accent, summary.running))
-        } else if summary.completed_unread > 0 {
-            Some((t.green, summary.completed_unread))
-        } else {
-            None
-        };
-
-        let mut trigger = row()
-            .id("task-monitor-trigger")
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(5.))
-            .rounded(px(tokens::RADIUS_CONTROL))
-            .cursor_pointer()
-            .text_color(if open { t.accent } else { t.muted })
-            .when(open, |d| d.bg(t.active))
-            .hover(move |s| s.bg(t.hover).text_color(t.text))
-            .when(!open, |d| d.tooltip(tip(self.tm_label("title"), t)))
-            .child(symbol("grid", 14.));
-
-        if let Some((color, count)) = badge {
-            trigger = trigger.child(
-                row()
-                    .gap(px(3.))
-                    .child(div().size(px(6.)).rounded_full().bg(color))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
-                            .child(count.to_string()),
-                    ),
-            );
-        }
-
-        self.menu_button(trigger, crate::shell::MenuTrigger::Monitor, cx)
-    }
-
-    pub(super) fn task_monitor_menu(&self, cx: &Context<Self>) -> Div {
-        self.task_monitor_body(false, cx)
-    }
-
     pub(super) fn task_monitor_body(&self, embedded: bool, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let projects = self.collect_monitored_projects(cx);
@@ -566,6 +514,33 @@ impl Workbench {
         }
 
         col().w_full().h_full().child(summary_bar).child(body)
+    }
+
+    pub(super) fn open_notification(
+        &mut self,
+        target: crate::notifications::Target,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::database::projects::key;
+        if key(&self.project.root) != target.project {
+            let Some(root) = self
+                .terminals
+                .keys()
+                .chain(self.task_snapshots.keys())
+                .find(|root| key(root) == target.project)
+                .cloned()
+            else {
+                return;
+            };
+            self.switch(root, cx);
+        }
+        let Some(sid) = target.session_id(&self.project.root, &self.project.model.sessions) else {
+            return;
+        };
+        self.chrome.menu = None;
+        self.navigate_monitored_task(self.project.root.clone(), sid, cx);
+        self.focus.focus(w, cx);
     }
 
     fn navigate_monitored_task(&mut self, root: PathBuf, sid: usize, cx: &mut Context<Self>) {

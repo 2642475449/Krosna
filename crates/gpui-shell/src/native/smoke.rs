@@ -152,6 +152,59 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         });
         return;
     }
+    if std::env::var_os("KROSNA_SMOKE_SESSION_MENU").is_some() {
+        w.on_next_frame(move |w, cx| {
+            let (active, other) = view.update(cx, |v, cx| {
+                v.panel = crate::Panel::Sessions;
+                let m = &mut v.project.model;
+                m.sidebar = true;
+                let active = m.create_session(crate::model::Agent::Codex, v.project.root.clone());
+                let other = m.register_session(crate::model::Agent::Codex, v.project.root.clone());
+                cx.notify();
+                (active, other)
+            });
+            let window = w.window_handle();
+            cx.spawn(async move |cx| {
+                for action in ["escape", "pin", "rename"] {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let r = view.update(cx, |v, _| v.chrome.side_rect.expect("sidebar"));
+                    let position = point(px(r.x + 66.), px(r.y + 92.));
+                    window.update(cx, |_, w, cx| {
+                        w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Right, position, click_count: 1,
+                            modifiers: Default::default(), first_mouse: false,
+                        }), cx);
+                        w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                            button: MouseButton::Right, position, click_count: 1,
+                            modifiers: Default::default(),
+                        }), cx);
+                    }).expect("right click");
+                    cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+                    view.update(cx, |v, _| {
+                        assert!(matches!(v.chrome.menu, Some((crate::shell::Popup::Session(id), ..)) if id == other));
+                        let m = &v.project.model;
+                        assert_eq!(m.pane(m.active).tab().session, Some(active));
+                    });
+                    window.update(cx, |_, w, cx| match action {
+                        "escape" => keys(w, cx, &["escape"]),
+                        "pin" => drag(w, cx, r.x + 100., r.y + 97. + 2.5 * crate::ui::tokens::MENU_ITEM_H, 0., 0.),
+                        _ => keys(w, cx, &["down", "down", "enter"]),
+                    }).expect("menu action");
+                    view.update(cx, |v, _| {
+                        assert!(v.chrome.menu.is_none());
+                        assert_eq!(v.project.model.session(other).expect("target").pinned, action != "escape");
+                        assert!(!v.project.model.session(active).expect("active").pinned);
+                        assert_eq!(v.chrome.project_form.is_some(), action == "rename");
+                    });
+                }
+                window.update(cx, |_, w, cx| keys(w, cx, &["escape"])).expect("cancel");
+                assert!(view.update(cx, |v, _| v.chrome.project_form.is_none()));
+                println!("SESSION_MENU_OK right-click inactive escape pin rename cancel");
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_SESSION_FEEDBACK").is_some() {
         w.on_next_frame(move |_, cx| {
             view.update(cx, |this, cx| {
@@ -816,6 +869,57 @@ async fn check_terminal_link(
         "drag should only select text"
     );
     println!("TERMINAL_HOVER_OK image drag-selection");
+    let selected = term.update(cx, |t, _| t.selected_text().expect("drag selection"));
+    for action in ["escape", "find", "select"] {
+        window.update(cx, |_, w, cx| {
+            w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                click_count: 1,
+                modifiers: Default::default(),
+                first_mouse: false,
+            }), cx);
+            w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Right,
+                position,
+                click_count: 1,
+                modifiers: Default::default(),
+            }), cx);
+        })?;
+        cx.background_executor().timer(delay()).await;
+        assert!(view.update(cx, |v, _| v.chrome.links.visible()));
+        assert_eq!(term.update(cx, |t, _| t.selected_text()), Some(selected.clone()));
+        window.update(cx, |_, w, cx| {
+            if action == "find" {
+                keys(w, cx, &["up", "enter"]);
+            } else if action == "escape" {
+                keys(w, cx, &["escape"]);
+            } else {
+                let row = crate::ui::tokens::MENU_ITEM_H;
+                let size = w.viewport_size();
+                let (x, y, _, height) = crate::terminal_links::context_menu::menu_bounds(
+                    position, size.width.into(), size.height.into(),
+                );
+                drag(w, cx, x + 30., y + height - 5. - 1.5 * row, 0., 0.);
+            }
+        })?;
+        cx.background_executor().timer(delay()).await;
+        assert!(view.update(cx, |v, _| !v.chrome.links.visible()));
+        window.update(cx, |_, w, cx| assert!(term.focus_handle(cx).is_focused(w)))?;
+        if action == "find" {
+            assert_eq!(term.update(cx, |t, _| t.selected_text()), Some(selected.clone()));
+            window.update(cx, |_, w, cx| keys(w, cx, &["escape"]))?;
+            assert!(term.update(cx, |t, _| t.selected_text().is_none()));
+            window.update(cx, |_, w, cx| {
+                drag(w, cx, position.x.into(), position.y.into(), 40., 0.)
+            })?;
+            cx.background_executor().timer(delay()).await;
+        }
+    }
+    assert!(term.update(cx, |t, _| t.selected_text().is_some_and(|text| {
+        text.contains(&selected) && text.len() > selected.len()
+    })));
+    println!("TERMINAL_CONTEXT_OK drag right-click escape reopen find-selection select-viewport focus");
     let file = tempfile::Builder::new()
         .prefix("link-")
         .suffix(".txt")
