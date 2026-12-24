@@ -85,44 +85,58 @@ impl ModelStats {
         }
         activity
     }
+}
 
-    // 在后台刷新时一次生成两个时间范围（30 天 / 7 天），避免重绘时遍历历史记录。
-    fn summarize(
-        days: Vec<claude_config::AgentUsageDailyModelTokens>,
-        end: chrono::NaiveDate,
-    ) -> [Self; 2] {
-        let mut daily = BTreeMap::<_, BTreeMap<String, u64>>::new();
-        for day in days {
-            let Ok(date) = chrono::NaiveDate::parse_from_str(&day.date, "%Y-%m-%d") else {
-                continue;
-            };
-            if date > end {
-                continue;
-            }
-            for (name, count) in day.tokens_by_model {
-                let name = name.trim();
-                if count == 0
-                    || matches!(
-                        name.to_ascii_lowercase().as_str(),
-                        "" | "unknown" | "n/a" | "null" | "undefined"
-                    )
-                {
-                    continue;
-                }
-                *daily
-                    .entry(date)
-                    .or_default()
-                    .entry(name.to_owned())
-                    .or_default() += count;
-            }
+type DailyModels = BTreeMap<chrono::NaiveDate, Vec<(String, u64)>>;
+fn daily_models(
+    days: Vec<claude_config::AgentUsageDailyModelTokens>,
+    end: chrono::NaiveDate,
+) -> DailyModels {
+    let mut daily = BTreeMap::<_, BTreeMap<String, u64>>::new();
+    for day in days {
+        let Ok(date) = chrono::NaiveDate::parse_from_str(&day.date, "%Y-%m-%d") else {
+            continue;
+        };
+        if date > end {
+            continue;
         }
+        for (name, count) in day.tokens_by_model {
+            let name = name.trim();
+            if count == 0
+                || matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "" | "unknown" | "n/a" | "null" | "undefined"
+                )
+            {
+                continue;
+            }
+            *daily
+                .entry(date)
+                .or_default()
+                .entry(name.to_owned())
+                .or_default() += count;
+        }
+    }
+    daily
+        .into_iter()
+        .map(|(date, counts)| {
+            let mut rows: Vec<_> = counts.into_iter().collect();
+            rows.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            (date, rows)
+        })
+        .collect()
+}
+
+impl ModelStats {
+    // 热力图保留每日明细，趋势图只统计近 30 天和 7 天。
+    fn summarize(daily: &DailyModels, end: chrono::NaiveDate) -> [Self; 2] {
         [
             end - chrono::Duration::days(29),
             end - chrono::Duration::days(6),
         ]
         .map(|start| {
             let mut counts = BTreeMap::<String, u64>::new();
-            for (_, models) in daily.range(start..) {
+            for (_, models) in daily.range(start..=end) {
                 for (name, count) in models {
                     *counts.entry(name.clone()).or_default() += count;
                 }
@@ -136,13 +150,13 @@ impl ModelStats {
                 .map(|(i, (name, _))| (name, i))
                 .collect();
             let daily = daily
-                .range(start..)
+                .range(start..=end)
                 .map(|(&date, models)| {
                     (
                         date,
                         models
                             .iter()
-                            .map(|(name, &count)| (indices[name], count))
+                            .map(|(name, count)| (indices[name], *count))
                             .collect(),
                     )
                 })
@@ -161,6 +175,7 @@ impl ModelStats {
 #[derive(Default, Serialize, serde::Deserialize)]
 pub struct Usage {
     pub days: BTreeMap<String, [u64; 3]>,
+    pub daily_models: DailyModels,
     pub models: [ModelStats; 2],
     pub scale: [u64; 3],
     pub tokens: [u64; 6],
@@ -228,19 +243,7 @@ impl UsageSource {
         let age = (now.naive_local() - saved).to_std().ok()?;
         if saved.date() != now.date_naive() {
             // 跨天先展示历史，把模型趋势移到今天，避免把昨天当成今天。
-            let month = &usage.models[ModelRange::Month as usize];
-            let mut days = Vec::new();
-            for (date, entries) in &month.daily {
-                let mut tokens_by_model = BTreeMap::new();
-                for &(index, tokens) in entries {
-                    tokens_by_model.insert(month.ranked.get(index)?.0.clone(), tokens);
-                }
-                days.push(claude_config::AgentUsageDailyModelTokens {
-                    date: date.to_string(),
-                    tokens_by_model,
-                });
-            }
-            usage.models = ModelStats::summarize(days, now.date_naive());
+            usage.models = ModelStats::summarize(&usage.daily_models, now.date_naive());
             usage.streak = 0;
             return Some((usage, age.max(REFRESH_INTERVAL)));
         }
@@ -337,8 +340,9 @@ impl Usage {
         for day in data.heatmap {
             out.days.entry(day.date).or_default()[2] = day.token_count;
         }
-        out.models =
-            ModelStats::summarize(data.daily_model_tokens, chrono::Local::now().date_naive());
+        let today = chrono::Local::now().date_naive();
+        out.daily_models = daily_models(data.daily_model_tokens, today);
+        out.models = ModelStats::summarize(&out.daily_models, today);
         out
     }
 }
@@ -367,7 +371,7 @@ mod tests {
             ..Default::default()
         };
         let yesterday = now.date_naive() - chrono::Duration::days(1);
-        usage.models = ModelStats::summarize(
+        usage.daily_models = daily_models(
             [0, 6, 29]
                 .map(|age| claude_config::AgentUsageDailyModelTokens {
                     date: (yesterday - chrono::Duration::days(age)).to_string(),
@@ -376,6 +380,7 @@ mod tests {
                 .into(),
             yesterday,
         );
+        usage.models = ModelStats::summarize(&usage.daily_models, yesterday);
         UsageSource::save(&path, &scope, &usage)?;
         let (previous, age) = source.cached().ok_or("missing previous day")?;
         assert!(age >= REFRESH_INTERVAL);
@@ -405,7 +410,12 @@ mod tests {
                 ("Unknown".into(), 5),
             ]),
         });
-        let stats = ModelStats::summarize(days.into(), today);
+        let daily = daily_models(days.into(), today);
+        assert_eq!(
+            daily[&(today - chrono::Duration::days(30))],
+            vec![("b".into(), 2), ("a".into(), 1)]
+        );
+        let stats = ModelStats::summarize(&daily, today);
         for range in &stats {
             let mut sums = vec![0; range.ranked.len()];
             for &(index, count) in range.daily.values().flatten() {

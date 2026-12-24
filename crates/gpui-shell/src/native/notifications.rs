@@ -385,14 +385,37 @@ pub(crate) fn feishu_send(
     payload: &RemotePayload,
     proxy: &NetworkProxySettings,
 ) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let creds =
-        win::load_credentials()?.ok_or_else(|| "Feishu webhook is not configured".to_string())?;
-    #[cfg(not(target_os = "windows"))]
-    let creds: FeishuCredentials = return Err("Feishu webhook is not configured".into());
+    let creds = feishu_credentials()?
+        .ok_or_else(|| "Feishu webhook is not configured".to_string())?;
+    send_card(&creds, payload, proxy)
+}
 
+fn feishu_credentials() -> Result<Option<FeishuCredentials>, String> {
+    #[cfg(target_os = "windows")]
+    return win::load_credentials();
+    #[cfg(not(target_os = "windows"))]
+    Ok(None)
+}
+
+// 后台事件允许未配置，设置页的主动测试仍需明确报告缺失凭据。
+fn send_background_card(
+    creds: Option<&FeishuCredentials>,
+    payload: &RemotePayload,
+    proxy: &NetworkProxySettings,
+) -> Result<(), String> {
+    match creds {
+        Some(creds) => send_card(creds, payload, proxy),
+        None => Ok(()),
+    }
+}
+
+fn send_card(
+    creds: &FeishuCredentials,
+    payload: &RemotePayload,
+    proxy: &NetworkProxySettings,
+) -> Result<(), String> {
     validate_webhook_url(&creds.webhook_url)?;
-    let request_body = build_request_body(&creds, payload);
+    let request_body = build_request_body(creds, payload);
     let client = build_http_client(proxy)?;
     for attempt in 0..2 {
         match client.post(&creds.webhook_url).json(&request_body).send() {
@@ -703,8 +726,10 @@ pub(crate) fn dispatch(
         let _ = std::thread::Builder::new()
             .name("native-feishu".into())
             .spawn(move || {
-                if let Err(error) = feishu_send(&payload, &proxy) {
-                    eprintln!("Feishu notification failed: {error}");
+                if let Err(error) = feishu_credentials()
+                    .and_then(|creds| send_background_card(creds.as_ref(), &payload, &proxy))
+                {
+                    crate::log_limit::warn(&format!("Feishu notification failed: {error}"));
                 }
             });
     }
@@ -782,6 +807,22 @@ mod tests {
             NoticeKind::from_activity(CliActivity::Error),
             Some(NoticeKind::Error)
         );
+    }
+
+    #[test]
+    fn background_feishu_skips_missing_but_reports_invalid_credentials() {
+        let payload = RemotePayload {
+            event_type: "completed".into(),
+            title: "test".into(),
+            fields: vec![],
+        };
+        let proxy = NetworkProxySettings::default();
+        assert!(send_background_card(None, &payload, &proxy).is_ok());
+        let invalid = FeishuCredentials {
+            webhook_url: "invalid".into(),
+            signing_secret: None,
+        };
+        assert!(send_background_card(Some(&invalid), &payload, &proxy).is_err());
     }
 
     #[test]

@@ -17,6 +17,17 @@ pub(crate) const ORDER: [Agent; 7] = [
     Agent::Grok,
 ];
 
+pub(crate) fn catalog() -> impl Iterator<Item = (&'static str, Agent)> {
+    AGENT_DEFINITIONS
+        .iter()
+        .zip(ORDER)
+        .map(|(definition, agent)| (definition.id, agent))
+}
+
+pub(crate) fn available(found: &[Agent]) -> Vec<Agent> {
+    ORDER.into_iter().filter(|a| found.contains(a)).collect()
+}
+
 pub(crate) fn permission_args(a: Agent, enabled: bool) -> &'static [&'static str] {
     if !enabled {
         return &[];
@@ -148,6 +159,9 @@ impl Workbench {
         {
             Ok(()) => {
                 self.agent_panel.defaults = next;
+                self.share(cx, |other, _| {
+                    other.agent_panel.defaults.clone_from(&self.agent_panel.defaults);
+                });
                 self.agent_panel.error = None;
             }
             Err(e) => self.agent_panel.error = Some(e),

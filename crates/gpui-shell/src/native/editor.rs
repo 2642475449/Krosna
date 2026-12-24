@@ -64,6 +64,8 @@ pub(super) fn dirty_file(path: &Path) -> bool {
 }
 pub(super) enum Exit {
     Quit,
+    Application,
+    CloseProject,
     Project(PathBuf),
 }
 type Bounds = (i32, i32, i32, i32, bool);
@@ -297,6 +299,7 @@ impl Workbench {
         if self.editors.exit.is_some()
             || self.chrome.close_dialog.is_some()
             || self.chrome.confirm.is_some()
+            || self.chrome.project_open.is_some()
             || self.editors.open.contains_key(&path)
         {
             return;
@@ -447,6 +450,7 @@ impl Workbench {
                                 ed.close_tab = None;
                                 ed.pending_tabs.clear();
                                 this.editors.exit = None;
+                                this.chrome.project_open = None;
                             }
                             Event::Focused => {
                                 if let Some(id) = ed.pane {
@@ -527,11 +531,11 @@ impl Workbench {
                 if this.editors.exit.is_some() && !this.drain_editors() {
                     match this.editors.exit.take() {
                         Some(Exit::Quit) => {
-                            if this.confirm_quit(w, cx) {
-                                w.remove_window();
-                                return;
-                            }
+                            this.quit_immediately(w, cx);
+                            return;
                         }
+                        Some(Exit::CloseProject) => this.finish_monitor_close(w,cx),
+                        Some(Exit::Application) => this.editors.exit = Some(Exit::Application),
                         Some(Exit::Project(next)) => this.switch(next, cx),
                         None => {}
                     }
@@ -579,6 +583,23 @@ impl Workbench {
         self.changed(cx)
     }
     pub(super) fn sync_editors(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // 隐藏子窗口不会自动转交 Win32 键盘焦点，菜单打开时交还给当前工作台。
+        if self.chrome.menu.is_some() {
+            use windows::Win32::UI::{
+                Input::KeyboardAndMouse::{GetFocus, SetFocus},
+                WindowsAndMessaging::IsChild,
+            };
+            if let Ok(RawWindowHandle::Win32(handle)) =
+                HasWindowHandle::window_handle(w).map(|h| h.as_raw())
+            {
+                let owner = HWND(handle.hwnd.get() as *mut _);
+                unsafe {
+                    if IsChild(owner, GetFocus()).as_bool() {
+                        let _ = SetFocus(owner);
+                    }
+                }
+            }
+        }
         if self.editors.open.is_empty()
             && self.editors.mirrors.is_empty()
             && !self.project.model.panes.iter().any(|p| {
@@ -729,6 +750,7 @@ impl Workbench {
 fn editor_obscures_overlay(chrome: &super::shell::Chrome) -> bool {
     chrome.close_dialog.is_some()
         || chrome.confirm.is_some()
+        || chrome.project_open.is_some()
         || chrome.menu.is_some()
         || chrome.links.visible()
         || chrome.quick.is_some()

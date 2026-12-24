@@ -97,6 +97,11 @@ impl Screen {
         (size.rows, size.cols)
     }
 
+    /// Pack recent scrollback without changing the viewport or the live screen.
+    pub fn compact_history(&mut self) {
+        self.grid.scrollback.compact();
+    }
+
     /// Resize primary history, retaining the newest rows and the live screen.
     pub fn resize_history(&mut self, limit: usize) {
         self.grid.resize_history(limit);

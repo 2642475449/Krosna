@@ -9,6 +9,8 @@ pub enum Preview {
     #[default]
     Empty,
     GitLog(gpui::Entity<crate::git_log::Log>),
+    FileHistory(PathBuf, gpui::Entity<crate::file_history::Page>),
+    Revision(String, std::sync::Arc<crate::git::file_history::Content>, bool),
     Loading,
     NativeText,
     Image(crate::documents::picture::Picture),
@@ -214,6 +216,8 @@ pub struct Session {
     pub id: usize,
     pub agent: Agent,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<u64>,
     #[serde(default)]
     pub last_used: u64,
     // 切换标签也会更新 last_used，不能当作最近对话时间。
@@ -338,7 +342,7 @@ impl Serialize for Pane {
         use serde::ser::SerializeStruct;
         let mut pane = serializer.serialize_struct("Pane", 3)?;
         pane.serialize_field("id", &self.id)?;
-        let keep = |tab: &Tab| !matches!(tab.preview, Preview::GitLog(_));
+        let keep = |tab: &Tab| !matches!(tab.preview, Preview::GitLog(_) | Preview::FileHistory(..) | Preview::Revision(..));
         let tabs: Vec<_> = self.tabs.iter().filter(|tab| keep(tab)).collect();
         if tabs.is_empty() {
             pane.serialize_field("tabs", &self.tabs[..self.tabs.len().min(1)])?;
@@ -438,6 +442,7 @@ impl Model {
             agent,
             cwd,
             archived: false,
+            archived_at: None,
             last_used: 0,
             last_activity_at: None,
             created_at: std::time::SystemTime::now()
@@ -477,6 +482,7 @@ impl Model {
             return;
         };
         s.archived = false;
+        s.archived_at = None;
         if let Some((pane, index)) = self.panes.iter().find_map(|p| {
             p.tabs
                 .iter()
@@ -496,6 +502,7 @@ impl Model {
             return false;
         };
         s.archived = true;
+        s.archived_at = u64::try_from(crate::hook_ingest_core::now_ms()).ok();
         while let Some((pane, index)) = self.panes.iter().find_map(|p| {
             p.tabs
                 .iter()

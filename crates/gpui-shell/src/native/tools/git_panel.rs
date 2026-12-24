@@ -1,5 +1,49 @@
 use super::*;
+use crate::ui::{button_state, ButtonVariant, ControlSize};
 use git::Action;
+
+#[derive(Clone, Copy)]
+pub(super) enum SubmitSource {
+    Sidebar,
+    Panel(Section),
+}
+
+pub(super) struct SubmitPlan {
+    pub(super) label: &'static str,
+    pub(super) action: Option<Action>,
+}
+
+impl SubmitSource {
+    pub(super) fn plan(self, repo: &git::Snapshot, busy: bool, draft: &str) -> SubmitPlan {
+        let text = draft.trim();
+        let ready = !busy && !text.is_empty();
+        if let Self::Panel(Section::Branches) = self {
+            return SubmitPlan {
+                label: "createBranch",
+                action: (ready && !repo.blocked).then(|| Action::Create(text.to_owned())),
+            };
+        }
+
+        let sidebar = matches!(self, Self::Sidebar);
+        let staged = repo.changes.iter().any(|c| c.staged);
+        // 只有侧栏明确提供「全部暂存并提交」，合并收尾始终只提交索引。
+        if sidebar && !repo.finish_merge && !staged && !repo.changes.is_empty() {
+            return SubmitPlan {
+                label: "gitStageAllAndCommit",
+                action: (ready && !repo.blocked)
+                    .then(|| Action::StageAllAndCommit(text.to_owned(), repo.worktree)),
+            };
+        }
+
+        let allowed = !matches!(self, Self::Panel(Section::History))
+            && (repo.finish_merge || (!repo.blocked && staged));
+        SubmitPlan {
+            label: if sidebar { "gitCommit" } else { "commit" },
+            action: (ready && allowed).then(|| Action::Commit(text.to_owned())),
+        }
+    }
+}
+
 impl Workbench {
     pub(crate) fn git_error_toast(&self, action: &Action, error: &str, cx: &mut Context<Self>) {
         // 普通目录由 Git 面板展示初始化入口，后台刷新无需报错。
@@ -73,17 +117,23 @@ impl Workbench {
         let Some(field) = self.tools.field() else {
             return;
         };
-        let text = field.read(cx).text().trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        let action = match self.tools.section {
-            Section::Changes => Action::Commit(text.clone()),
-            Section::Branches => Action::Create(text.clone()),
-            _ => return,
-        };
-        self.git_confirm(action, text, w, cx)
+        let draft = field.read(cx).text();
+        self.submit_from(SubmitSource::Panel(self.tools.section), draft, w, cx);
     }
+
+    pub(super) fn submit_from(
+        &mut self,
+        source: SubmitSource,
+        draft: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = &self.tools.git else { return };
+        if let Some(action) = source.plan(repo, self.tools.git_busy, &draft).action {
+            self.git_confirm(action, draft.trim().to_owned(), w, cx);
+        }
+    }
+
     pub(crate) fn git_run(&mut self, action: Action, cx: &mut Context<Self>) {
         self.git_run_at(self.project.root.clone(), action, cx)
     }
@@ -145,7 +195,7 @@ impl Workbench {
                             this.tools.selected = c.path;
                             this.tools.patch = out;
                         }
-                        Action::FileHistory(_) | Action::ShowFile(..) => {
+                        Action::ShowFile(..) => {
                             this.tools.patch = out;
                         }
                         Action::Show(hash) => {
@@ -221,9 +271,7 @@ impl Workbench {
                     }
                     match snapshot {
                         Ok(s) => {
-                            let hint = this
-                                .t("gitCommitPlaceholderShort")
-                                .replace("{{branch}}", &s.branch);
+                            let hint = commit_placeholder(&this.t("gitCommitPlaceholderShort"));
                             this.tools.fields[0].update(cx, |f, cx| {
                                 f.placeholder = hint;
                                 cx.notify()
@@ -252,7 +300,7 @@ impl Workbench {
                             this.tools.selected = c.path;
                             this.tools.patch = out;
                         }
-                        Action::FileHistory(_) | Action::ShowFile(..) => {
+                        Action::ShowFile(..) => {
                             this.tools.patch = out;
                         }
                         Action::Show(hash) => {
@@ -371,10 +419,12 @@ impl Workbench {
         }
         if let Some(input) = state.field() {
             let change = state.section == Section::Changes;
-            let enabled = !state.git_busy
-                && (!repo.blocked || (change && repo.finish_merge))
-                && !input.read(cx).text().trim().is_empty()
-                && (!change || repo.finish_merge || repo.changes.iter().any(|c| c.staged));
+            let plan = SubmitSource::Panel(state.section).plan(
+                repo,
+                state.git_busy,
+                &input.read(cx).text(),
+            );
+            let enabled = plan.action.is_some();
             left = left
                 .child(div().text_color(t.muted).child(self.t(if change {
                     "message"
@@ -383,13 +433,14 @@ impl Workbench {
                 })))
                 .child(input.clone())
                 .child(
-                    button(
+                    button_state(
                         t,
                         "submit",
-                        self.t(if change { "commit" } else { "createBranch" }),
-                        enabled,
+                        ButtonVariant::Primary,
+                        ControlSize::Compact,
+                        !enabled,
+                        self.t(plan.label),
                     )
-                    .when(!enabled, |d| d.opacity(0.55))
                     .when(enabled, |d| {
                         d.on_click(cx.listener(|this, _, w, cx| this.git_submit(w, cx)))
                     }),
@@ -513,5 +564,109 @@ impl Workbench {
                 .child(left.child(list))
                 .child(right),
         )
+    }
+}
+
+fn commit_placeholder(template: &str) -> String {
+    template
+        .replace("({{branch}})", "")
+        .trim()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{commit_placeholder, git, Action, Section, SubmitSource};
+
+    #[test]
+    fn submit_plan_keeps_stage_all_exclusive_to_sidebar() {
+        let panel = SubmitSource::Panel(Section::Changes);
+        let sidebar = SubmitSource::Sidebar;
+        let mut repo = git::Snapshot::default();
+        repo.worktree = Some([7; 32]);
+        let plan = |source: SubmitSource, repo: &git::Snapshot| source.plan(repo, false, "  msg  ");
+        for source in [sidebar, panel] {
+            assert!(plan(source, &repo).action.is_none());
+        }
+
+        repo.changes.push(git::Change {
+            path: "a".into(),
+            staged: false,
+            code: 'M',
+        });
+        let all = plan(sidebar, &repo);
+        assert_eq!(all.label, "gitStageAllAndCommit");
+        assert!(
+            matches!(all.action, Some(Action::StageAllAndCommit(msg, stamp))
+            if msg == "msg" && stamp == repo.worktree)
+        );
+        assert!(plan(panel, &repo).action.is_none());
+        assert!(sidebar.plan(&repo, false, "  ").action.is_none());
+        assert!(sidebar.plan(&repo, true, "msg").action.is_none());
+        repo.blocked = true;
+        assert!(plan(sidebar, &repo).action.is_none());
+        repo.blocked = false;
+
+        repo.changes[0].staged = true;
+        for mixed in [false, true] {
+            if mixed {
+                repo.changes.push(git::Change {
+                    path: "b".into(),
+                    staged: false,
+                    code: 'M',
+                });
+            }
+            for (source, label) in [(sidebar, "gitCommit"), (panel, "commit")] {
+                let commit = plan(source, &repo);
+                assert_eq!(commit.label, label);
+                assert!(matches!(commit.action, Some(Action::Commit(msg)) if msg == "msg"));
+                assert!(source.plan(&repo, false, "  ").action.is_none());
+                assert!(source.plan(&repo, true, "msg").action.is_none());
+            }
+        }
+        repo.blocked = true;
+        for source in [sidebar, panel] {
+            assert!(plan(source, &repo).action.is_none());
+        }
+        repo.changes.clear();
+        repo.finish_merge = true;
+        for source in [sidebar, panel] {
+            assert!(matches!(
+                plan(source, &repo).action,
+                Some(Action::Commit(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn branch_creation_is_independent_of_commit_scope() {
+        let branch = SubmitSource::Panel(Section::Branches);
+        let mut repo = git::Snapshot::default();
+        let plan = branch.plan(&repo, false, " topic ");
+        assert_eq!(plan.label, "createBranch");
+        assert!(matches!(plan.action, Some(Action::Create(name)) if name == "topic"));
+        assert!(branch.plan(&repo, true, "topic").action.is_none());
+        assert!(branch.plan(&repo, false, " ").action.is_none());
+        repo.blocked = true;
+        repo.finish_merge = true;
+        assert!(branch.plan(&repo, false, "topic").action.is_none());
+        assert!(SubmitSource::Panel(Section::History)
+            .plan(&repo, false, "msg")
+            .action
+            .is_none());
+    }
+
+    #[test]
+    fn commit_placeholder_strips_branch_suffix_across_locales() {
+        for i in 0..3 {
+            let labels = crate::style::locale(i);
+            let raw = labels["gitCommitPlaceholderShort"]
+                .as_str()
+                .unwrap_or_default();
+            let text = commit_placeholder(raw);
+            assert!(!text.is_empty(), "locale {i}");
+            assert!(!text.contains("{{branch}}"), "locale {i}: {text}");
+            assert!(!text.ends_with(')'), "locale {i}: {text}");
+        }
     }
 }

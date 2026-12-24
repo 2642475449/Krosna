@@ -34,6 +34,8 @@ impl Database {
             prefs.system_notification = settings.system;
             prefs.sound_enabled = settings.sound;
             prefs.notifications = settings.notifications;
+        } else {
+            self.save_notifications(prefs)?;
         }
         Ok(())
     }

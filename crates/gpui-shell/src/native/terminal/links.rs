@@ -165,16 +165,23 @@ pub fn hit(screen: &Screen, pos: Position, osc: &Osc, top: usize) -> Option<Link
     let (rows, cols) = screen.size();
     // vt100 在宽字符被迫挪到下一行时不会设置 wrapped，识别空出来的最后一格。
     let wrapped = |r: u16| {
-        screen.row_wrapped(r)
-            || (cols > 1
-                && r + 1 < rows
-                && screen
-                    .cell(r, cols - 1)
-                    .is_some_and(|v| !v.has_contents() && !v.is_wide_continuation())
-                && screen
-                    .cell(r, cols - 2)
-                    .is_some_and(|v| v.has_contents() || v.is_wide_continuation())
-                && screen.cell(r + 1, 0).is_some_and(|v| v.is_wide()))
+        // 全屏 CLI 会用空格补满整行，VT 仍会标记软换行。不要把这些独立行
+        // 拼成超过解析上限的整屏文本。短空格和跨行文件名仍按软换行处理。
+        const PADDING: u16 = 8;
+        if screen.row_wrapped(r) {
+            return cols < PADDING
+                || !(cols - PADDING..cols)
+                    .all(|c| screen.cell(r, c).is_some_and(|cell| cell.contents() == " "));
+        }
+        cols > 1
+            && r + 1 < rows
+            && screen
+                .cell(r, cols - 1)
+                .is_some_and(|v| !v.has_contents() && !v.is_wide_continuation())
+            && screen
+                .cell(r, cols - 2)
+                .is_some_and(|v| v.has_contents() || v.is_wide_continuation())
+            && screen.cell(r + 1, 0).is_some_and(|v| v.is_wide())
     };
     let mut first = pos.0;
     while first > 0 && wrapped(first - 1) {
@@ -380,10 +387,54 @@ pub fn references(agent: Agent, paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn padded_cli_rows_keep_file_links_on_large_screens() {
+        let mut p = vt100::Parser::new(79, 243, 0);
+        for row in 0..79 {
+            let text = match row {
+                49 => "  • 高清预览图 (previews/sample/v1.png)",
+                50 => "  • 参数化建模源码 (models/sample/model.py)",
+                _ => "status",
+            };
+            p.process(text.as_bytes());
+            let col = p.screen().cursor_position().1;
+            p.process(&vec![b' '; usize::from(243 - col)]);
+        }
+        let screen = p.screen();
+        assert!(screen.row_wrapped(49));
+        for (row, path) in [
+            (49, "previews/sample/v1.png"),
+            (50, "models/sample/model.py"),
+        ] {
+            let link = hit(screen, (row, 26), &Osc::default(), 0).expect("relative path");
+            assert_eq!(link.target, path);
+            let ((start_row, start), (end_row, end)) = link.range;
+            assert_eq!((start_row, end_row), (row, row));
+            assert_eq!(screen.contents_between(row, start, row, end + 1), path);
+        }
+    }
     fn pick(text: &str, width: u16, pos: Position) -> Option<Link> {
         let mut p = vt100::Parser::new(16, width, 0);
         p.process(text.as_bytes());
         hit(p.screen(), pos, &Default::default(), 0)
+    }
+    #[test]
+    fn agent_pasted_image_references_survive_terminal_wrap() {
+        for app in ["com.krosna.desktop", "com.krosna.gpui.native"] {
+            let path = format!(
+                "C:/Users/user/AppData/Local/{app}/terminal-paste-images/{}.png",
+                "a".repeat(64)
+            );
+            let text = format!("> @{path}");
+            for pos in [(0, 5), (1, 8), (2, 11)] {
+                assert_eq!(pick(&text, 48, pos).expect("image link").target, path);
+            }
+        }
+        let quoted = r#"@"C:/Test Data/截图.png""#;
+        assert_eq!(
+            pick(quoted, 40, (0, 12)).expect("quoted").target,
+            "C:/Test Data/截图.png"
+        );
     }
     #[test]
     fn quoted_cjk_wrap_and_wide_continuation() {

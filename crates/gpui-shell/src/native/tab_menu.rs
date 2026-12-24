@@ -34,6 +34,11 @@ fn sections(m: &Model, pane: usize, id: usize) -> Vec<Vec<Entry>> {
             ("archiveSession", "inbox"),
         ]);
     }
+    let mut close = vec![("closeTab", "close")];
+    if count > 1 {
+        close.extend([("closeOtherTabs", "stop-run"), ("closeAllTabs", "all")]);
+    }
+    groups.push(close);
     if count > 1 && m.panes.len() < MAX_PANES {
         groups.push(vec![
             ("splitMoveRight", "move-x"),
@@ -41,24 +46,38 @@ fn sections(m: &Model, pane: usize, id: usize) -> Vec<Vec<Entry>> {
         ]);
     }
     if tab.path.is_some() || tab.diff.is_some() {
-        let mut files = vec![("copyPath", "duplicate"), ("openInExplorer", "locate")];
-        if tab.diff.is_none() {
-            files.push(("reveal", "files"));
-        }
-        files.extend([
+        groups.push(vec![
+            ("copyPath", "duplicate"),
+            ("openInExplorer", "locate"),
             ("gitFileHistory", "clock"),
-            ("openInAssociatedApp", "external"),
         ]);
-        groups.push(files);
+        let mut external = Vec::new();
+        if tab.diff.is_none() {
+            external.push(("reveal", "files"));
+        }
+        external.push(("openInAssociatedApp", "external"));
+        groups.push(external);
     }
-    let mut close = vec![("closeTab", "close")];
-    if count > 1 {
-        close.extend([("closeOtherTabs", "stop-run"), ("closeAllTabs", "all")]);
-    }
-    groups.push(close);
     groups
 }
 impl Workbench {
+    fn tab_starting(&self, pane: usize, id: usize, cx: &Context<Self>) -> bool {
+        target(&self.project.model, pane, id)
+            .and_then(|(_, tab, _)| tab.session)
+            .and_then(|s| self.terminal(s))
+            .is_some_and(|v| matches!(v.read(cx).status, Status::Starting))
+    }
+
+    fn tab_disabled(&self, key: &str, starting: bool) -> bool {
+        (key == "restartSession" && starting)
+            || (key == "gitFileHistory" && self.tools.git_busy)
+    }
+
+    pub(super) fn tab_keys(&self, pane: usize, id: usize, cx: &Context<Self>) -> Vec<Option<&'static str>> {
+        let starting = self.tab_starting(pane, id, cx);
+        super::shell::group_keys(sections(&self.project.model, pane, id), |key| !self.tab_disabled(key, starting))
+    }
+
     pub(super) fn tab_menu_height(&self, pane: usize, id: usize) -> f32 {
         let groups = sections(&self.project.model, pane, id);
         MENU_CHROME_VERTICAL
@@ -73,19 +92,16 @@ impl Workbench {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let t = self.theme;
-        let m = &self.project.model;
-        let starting = target(m, pane, id)
-            .and_then(|(_, tab, _)| tab.session)
-            .and_then(|s| self.terminal(s))
-            .is_some_and(|v| matches!(v.read(cx).status, Status::Starting));
-        for (i, group) in sections(m, pane, id).into_iter().enumerate() {
+        let starting = self.tab_starting(pane, id, cx);
+        for (i, group) in sections(&self.project.model, pane, id).into_iter().enumerate() {
             if i > 0 {
-                menu = menu.child(div().h(px(1.)).my(px(4.)).mx(px(4.)).bg(t.card_border));
+                menu = menu.child(div().flex_shrink_0().h(px(1.)).my(px(4.)).mx(px(4.)).bg(t.card_border));
             }
             for (key, icon) in group {
-                let disabled = (key == "restartSession" && starting)
-                    || (key == "gitFileHistory" && self.tools.git_busy);
+                let disabled = self.tab_disabled(key, starting);
                 let mut row = ui::menu_item_with_disabled(t, key, disabled)
+                    .flex_shrink_0()
+                    .when(!disabled && self.chrome.menu_key == Some(key), |row| row.bg(t.hover))
                     .child(
                         div()
                             .flex()
@@ -175,15 +191,12 @@ impl Workbench {
                 };
                 match key {
                     "copyPath" => {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                            path.display().to_string(),
-                        ));
-                        self.toast_copied(cx);
+                        self.copy_path(&path, cx);
                     }
                     "reveal" => cx.reveal_path(&path),
                     "openInAssociatedApp" => cx.open_with_system(&path),
                     "gitFileHistory" => {
-                        self.open_comparison(crate::git::Action::FileHistory(path), cx)
+                        self.open_file_history(path, cx)
                     }
                     "openInExplorer" => {
                         if let Some(parent) = path.parent() {
@@ -311,7 +324,11 @@ mod tests {
             code: 'M',
         });
         let diff = m.pane(1).tab().id;
-        for (tab, lens) in [(id, [4, 2, 3]), (file, [2, 5, 3]), (diff, [2, 4, 3])] {
+        for (tab, lens) in [
+            (id, vec![4, 3, 2]),
+            (file, vec![3, 2, 3, 2]),
+            (diff, vec![3, 2, 3, 1]),
+        ] {
             let groups = sections(&m, 1, tab);
             assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), lens);
             for locale in 0..3 {
@@ -324,6 +341,38 @@ mod tests {
                 }
             }
         }
+        let keys = |tab| {
+            sections(&m, 1, tab)
+                .into_iter()
+                .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(id),
+            vec![
+                vec!["restartSession", "renameSession", "pinSession", "archiveSession"],
+                vec!["closeTab", "closeOtherTabs", "closeAllTabs"],
+                vec!["splitMoveRight", "splitMoveDown"],
+            ]
+        );
+        assert_eq!(
+            keys(file),
+            vec![
+                vec!["closeTab", "closeOtherTabs", "closeAllTabs"],
+                vec!["splitMoveRight", "splitMoveDown"],
+                vec!["copyPath", "openInExplorer", "gitFileHistory"],
+                vec!["reveal", "openInAssociatedApp"],
+            ]
+        );
+        assert_eq!(
+            keys(diff),
+            vec![
+                vec!["closeTab", "closeOtherTabs", "closeAllTabs"],
+                vec!["splitMoveRight", "splitMoveDown"],
+                vec!["copyPath", "openInExplorer", "gitFileHistory"],
+                vec!["openInAssociatedApp"],
+            ]
+        );
         m.sessions[0].pinned = true;
         assert_eq!(sections(&m, 1, id)[0][2].0, "unpinSession");
         m.close(1, 0);

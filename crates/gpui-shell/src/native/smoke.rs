@@ -38,7 +38,7 @@ pub(crate) fn drag(w: &mut Window, cx: &mut App, x: f32, y: f32, dx: f32, dy: f3
     );
 }
 
-fn keys(w: &mut Window, cx: &mut App, keys: &[&'static str]) {
+pub(super) fn keys(w: &mut Window, cx: &mut App, keys: &[&'static str]) {
     for key in keys {
         assert!(
             w.dispatch_keystroke(Keystroke::parse(key).expect("valid key"), cx),
@@ -51,6 +51,181 @@ pub(crate) static ABOUT_PAINTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub fn run(w: &Window, view: Entity<Workbench>) {
+    if std::env::var_os("KROSNA_SMOKE_DROPDOWNS").is_some() {
+        w.on_next_frame(move |w, cx| {
+            let window = w.window_handle();
+            view.update(cx, |this, cx| {
+                this.action(crate::style::Command::Settings, cx)
+            });
+            cx.spawn(async move |cx| {
+                for (section, menu) in [
+                    ("terminal", "term-family"),
+                    ("notifications", "notif-sys-threshold"),
+                    ("notifications", "notif-provider"),
+                    ("voiceRecognition", "voice-provider"),
+                    ("hooks", "hook-events"),
+                    ("agents", "agents"),
+                    ("agents", "effort"),
+                ] {
+                    view.update(cx, |this, cx| {
+                        this.tools.prefs = section;
+                        this.project.preferences.notifications.remote_enabled = true;
+                        if section == "agents" {
+                            let d = &crate::agents::AGENT_DEFINITIONS[1];
+                            this.agent_panel.rows[1] = Some(crate::agents::AgentCliInfo {
+                                id: d.id,
+                                name: d.name,
+                                command: d.command,
+                                installed: true,
+                                version: None,
+                                executable_path: None,
+                                checked_at: 0,
+                                error: None,
+                            });
+                            this.agent_panel.details = (menu == "effort").then_some(1);
+                        }
+                        this.tools.pref_scroll = gpui::ScrollHandle::new();
+                        this.tools.pref_menu = Some(menu);
+                        cx.notify();
+                    });
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(320))
+                        .await;
+                    window
+                        .update(cx, |_, w, cx| {
+                            let bounds = view.read(cx).tools.pref_scroll.bounds();
+                            let size = w.viewport_size();
+                            assert!(
+                                bounds.size.height > px(0.)
+                                    && bounds.size.height <= px(240.)
+                                    && bounds.left() >= px(0.)
+                                    && bounds.top() >= px(0.)
+                                    && bounds.right() <= size.width
+                                    && bounds.bottom() <= size.height,
+                                "{menu} {bounds:?} {size:?}"
+                            );
+                            keys(w, cx, &["escape"]);
+                            assert!(view.read(cx).tools.pref_menu.is_none());
+                            assert_eq!(
+                                view.read(cx).tools.page,
+                                Some(crate::style::Command::Settings)
+                            );
+                            println!("DROPDOWN_OK {menu} {bounds:?}");
+                        })
+                        .expect("dropdown");
+                }
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        return;
+    }
+    if std::env::var_os("KROSNA_SMOKE_COMMANDS").is_some() {
+        w.on_next_frame(move |w, cx| {
+            let window = w.window_handle();
+            cx.spawn(async move |cx| {
+                crate::quick_commands::smoke(&view, window, cx)
+                    .await
+                    .expect("quick commands");
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        return;
+    }
+    if std::env::var_os("KROSNA_SMOKE_TERMINAL_IMAGE").is_some() {
+        w.on_next_frame(move |w, cx| {
+            let window = w.window_handle();
+            let id = view.update(cx, |this, cx| {
+                let root = this.project.root.clone();
+                let id = this
+                    .project
+                    .model
+                    .create_session(crate::model::Agent::PowerShell, root);
+                this.launch(id, cx);
+                id
+            });
+            cx.spawn(async move |cx| {
+                let tick = std::time::Duration::from_millis(80);
+                for _ in 0..100 {
+                    cx.background_executor().timer(tick).await;
+                    let term = view.update(cx, |v, cx| {
+                        v.terminal(id)
+                            .filter(|t| t.read(cx).status == crate::terminal::Status::Live)
+                            .cloned()
+                    });
+                    let Some(term) = term else { continue };
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    let tmp = tempfile::tempdir().expect("image directory");
+                    let path = tmp.path().join(format!("{}.png", "a".repeat(64)));
+                    std::fs::write(
+                        &path,
+                        include_bytes!("../../../../src-tauri/icons/64x64.png"),
+                    )
+                    .expect("fixture");
+                    let pos = term.update(cx, |t, cx| {
+                        cx.notify();
+                        t.smoke_link(&format!(
+                            "@{}",
+                            path.display().to_string().replace('\\', "/")
+                        ))
+                    });
+                    cx.background_executor().timer(tick).await;
+                    for (point, visible) in [(pos, true), (point(px(1.), px(1.)), false)] {
+                        window
+                            .update(cx, |_, w, cx| {
+                                w.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: point,
+                                        pressed_button: None,
+                                        modifiers: Default::default(),
+                                    }),
+                                    cx,
+                                );
+                            })
+                            .expect("terminal window");
+                        for _ in 0..40 {
+                            cx.background_executor().timer(tick).await;
+                            if view.update(cx, |v, _| v.chrome.links.hover.is_some()) == visible {
+                                break;
+                            }
+                        }
+                        assert_eq!(
+                            view.update(cx, |v, _| v.chrome.links.hover.is_some()),
+                            visible
+                        );
+                    }
+                    check_terminal_link(&view, &term, window, cx)
+                        .await
+                        .expect("terminal links");
+                    println!("TERMINAL_IMAGE_OK external and project");
+                    let _ = cx.update(|cx| cx.quit());
+                    return;
+                }
+                panic!("no live terminal")
+            })
+            .detach();
+        });
+        return;
+    }
+    if let Some(file) = std::env::var_os("KROSNA_SMOKE_FILE_HISTORY") {
+        w.on_next_frame(move |_, cx| crate::file_history::smoke(view, file.into(), cx));
+        return;
+    }
+    if let Some(path) = std::env::var_os("KROSNA_SMOKE_LIFECYCLE") {
+        let target = dunce::canonicalize(path).expect("second project");
+        w.on_next_frame(move |_, cx| crate::lifecycle::smoke(view, target, cx));
+        return;
+    }
+    if let Some(path) = std::env::var_os("KROSNA_SMOKE_PROJECT_WINDOW") {
+        let target = dunce::canonicalize(path).expect("second project");
+        w.on_next_frame(move |_, cx| {
+            crate::project_windows::smoke(view, target, cx);
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_TAB_DRAG").is_some() {
         w.on_next_frame(move |w, cx| {
             let first = view.update(cx, |this, cx| {
@@ -199,6 +374,101 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                 }
                 window.update(cx, |_, w, cx| keys(w, cx, &["escape"])).expect("cancel");
                 assert!(view.update(cx, |v, _| v.chrome.project_form.is_none()));
+                use crate::shell::Popup;
+                view.update(cx, |v, cx| {
+                    let pane = v.project.model.active;
+                    let tab = v.project.model.pane(pane).tab().id;
+                    v.popup(Popup::Tab(pane, tab), 100., 80., cx);
+                });
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["shift-tab"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("closeTab"));
+                    keys(w, cx, &["tab", "down", "enter"]);
+                    assert!(view.read(cx).chrome.project_form.is_some());
+                    keys(w, cx, &["escape"]);
+                }).expect("tab navigation");
+                view.update(cx, |v, cx| {
+                    v.chrome.file_target = Some((v.project.root.clone(), true));
+                    v.popup(Popup::File, 100., 80., cx);
+                });
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["up", "right", "down"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("copyAbsolutePath"));
+                    keys(w, cx, &["left", "enter", "escape"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("copyPath"));
+                    keys(w, cx, &["escape"]);
+                    assert!(view.read(cx).chrome.menu.is_none());
+                }).expect("file submenu");
+                println!("BASE_MENUS_OK");
+                let aux = view.update(cx, |v, cx| {
+                    v.open_aux_file_preview(v.project.root.join("sample.rs"),
+                        crate::model::Preview::Loading, true, cx);
+                    let id = v.chrome.docks.active_aux().expect("file").id;
+                    v.popup(Popup::AuxTab(id), 100., 80., cx);
+                    id
+                });
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["enter", "shift-tab"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("aux-tab-associated"));
+                    keys(w, cx, &["up", "up", "up", "up", "enter"]);
+                    assert!(view.read(cx).chrome.menu.is_none());
+                    let tab = view.read(cx).chrome.docks.active_aux().expect("pinned file");
+                    assert_eq!(tab.id, aux);
+                    assert!(!tab.temporary);
+                }).expect("auxiliary menu navigation");
+                println!("AUX_PIN_OK");
+                view.update(cx, |v, cx| {
+                    v.popup(Popup::AuxTab(aux), 100., 80., cx);
+                    v.chrome.docks.close_aux_tab(aux);
+                });
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["down"]);
+                    assert!(view.read(cx).chrome.menu.is_none());
+                }).expect("stale auxiliary target");
+                view.update(cx, |v, cx| {
+                    v.show_confirm(String::new(), None, String::new(), String::new(),
+                        crate::confirm::ConfirmTone::Danger, |_, _, _| panic!("held Enter confirmed"), cx);
+                });
+                window.update(cx, |_, w, cx| {
+                    w.dispatch_event(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: Keystroke::parse("enter").expect("enter"),
+                        is_held: true, prefer_character_input: false,
+                    }), cx);
+                    assert!(view.read(cx).chrome.confirm.is_some());
+                    keys(w, cx, &["escape"]);
+                    assert!(view.read(cx).chrome.confirm.is_none());
+                }).expect("held confirmation key");
+                println!("AUX_MENU_OK");
+                view.update(cx, |v, cx| v.open_aux_file_picker(cx));
+                cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+                window.update(cx, |_, w, cx| {
+                    let picker = view.read(cx).chrome.quick.as_ref().expect("auxiliary picker");
+                    assert!(!picker.workspace());
+                    assert!(picker.input.focus_handle(cx).is_focused(w));
+                    keys(w, cx, &["enter"]);
+                    assert!(view.read(cx).chrome.quick.is_none());
+                }).expect("empty auxiliary picker");
+                view.update(cx, |v, cx| {
+                    v.quick_open(cx);
+                    let input = v.chrome.quick.as_ref().expect("workspace picker").input.clone();
+                    input.update(cx, |i, cx| i.set("missing.rs:12 ", cx));
+                });
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["enter"]);
+                    assert!(view.read(cx).chrome.quick.as_ref().is_some_and(|q| q.workspace()));
+                    keys(w, cx, &["escape"]);
+                }).expect("pending file search");
+                println!("FIND_TARGETS_OK");
+                view.update(cx, |v, cx| v.popup(Popup::New, 100., 80., cx));
+                for _ in 0..100 {
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    if view.update(cx, |v, _| v.chrome.new_agents.is_some()) {
+                        break;
+                    }
+                }
+                let expected = crate::launch::installed_agents();
+                assert_eq!(view.update(cx, |v, _| v.chrome.new_agents.clone()), Some(expected));
+                println!("MENU_KEYS_OK tab file new-agents");
                 println!("SESSION_MENU_OK right-click inactive escape pin rename cancel");
                 let _ = cx.update(|cx| cx.quit());
             }).detach();
@@ -268,6 +538,58 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                 this.window_active = true;
                 this.mark_active_session_read(cx);
                 assert!(this.attention.is_empty());
+                let background = root.join("background");
+                this.task_snapshots.insert(
+                    background.clone(),
+                    vec![crate::task_monitor::CachedTaskMeta {
+                        session_id: right,
+                        session_uuid: c.clone(),
+                        agent: Agent::Codex,
+                        label: "test".into(),
+                    }],
+                );
+                for (activity, event, detail) in [
+                    (CliActivity::Error, None, Some("start")),
+                    (CliActivity::Error, Some("hook_error"), Some("hook")),
+                    (CliActivity::Error, Some("error"), Some("error")),
+                    (
+                        CliActivity::Permission,
+                        Some("permission_request"),
+                        Some("permission"),
+                    ),
+                    (
+                        CliActivity::WaitingInput,
+                        Some("waiting_input"),
+                        Some("input"),
+                    ),
+                    (CliActivity::Running, None, None),
+                ] {
+                    let status = this.session_status.get_mut(&c).expect("right status");
+                    status.activity = activity;
+                    status.last_event_type = event.map(str::to_owned);
+                    let projects = this.collect_monitored_projects(cx);
+                    let expected = this.feedback_tip(Agent::Codex, activity, &c);
+                    for path in [&root, &background] {
+                        let task = projects
+                            .iter()
+                            .find(|p| &p.root == path)
+                            .and_then(|p| p.tasks.iter().find(|t| t.session_id == right))
+                            .expect("monitored session");
+                        let feedback = task.feedback.expect("session feedback");
+                        assert_eq!(feedback.activity, activity);
+                        assert_eq!(feedback.detail, detail);
+                        assert_eq!(this.format_feedback_tip(task.agent, feedback), expected);
+                    }
+                }
+                this.session_status.remove(&c);
+                let projects = this.collect_monitored_projects(cx);
+                assert!(projects
+                    .iter()
+                    .find(|p| p.is_current)
+                    .and_then(|p| p.tasks.iter().find(|t| t.session_id == right))
+                    .expect("idle session")
+                    .feedback
+                    .is_none());
                 println!("GPUI session feedback smoke passed");
             });
             cx.quit();
@@ -348,6 +670,7 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                             assert!(input.focus_handle(cx).is_focused(w));
                             keys(w, cx, &["c"]);
                             assert_eq!(input.read(cx).text(), "a\nbc");
+                            check_commit_shortcuts(w, cx, &view);
                             println!("GIT_COMMIT_INPUT_OK");
                             cx.quit();
                         });
@@ -490,6 +813,61 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         });
         return;
     }
+    if std::env::var_os("KROSNA_SMOKE_SETTINGS_SECTIONS").is_some() {
+        w.on_next_frame(move |w, cx| {
+            w.resize(gpui::size(px(820.), px(640.)));
+            view.update(cx, |this, cx| {
+                this.action(crate::style::Command::Settings, cx)
+            });
+            cx.spawn(async move |cx| {
+                for language in 0..crate::style::LOCALES.len() {
+                    for key in ["hooks", "skills", "voiceRecognition", "network", "about"] {
+                        view.update(cx, |this, cx| {
+                            this.project.language = language;
+                            this.labels = crate::style::locale(language);
+                            let prefs = &this.labels["prefs"];
+                            let titles = match key {
+                                "voiceRecognition" => vec![
+                                    &prefs[key]["layout"]["recognition"],
+                                    &prefs[key]["polishingLabel"],
+                                ],
+                                "network" => vec![&prefs[key]["connectivityTitle"]],
+                                "about" => vec![&prefs[key]["softwareInfo"]],
+                                _ => vec![&prefs["menu"][key]],
+                            };
+                            let search = this.tools.field().expect("settings search").clone();
+                            this.tools.prefs = "general";
+                            for title in titles {
+                                let query = title.as_str().expect("section title");
+                                assert!(!query.is_empty());
+                                search.update(cx, |s, cx| s.set(query, cx));
+                                assert_eq!(this.current_settings_key(cx), key, "{query}");
+                            }
+                            search.update(cx, |s, cx| s.set("", cx));
+                            if key == "network" {
+                                this.tools.network.running.clear();
+                                if language == 1 {
+                                    this.tools
+                                        .network
+                                        .running
+                                        .insert(crate::network_proxy::TestTarget::ALL[0]);
+                                }
+                            }
+                            this.select_settings_section(key, cx);
+                        });
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(350))
+                            .await;
+                        assert_eq!(view.read_with(cx, |this, _| this.tools.prefs), key);
+                        println!("SETTINGS_SECTION_OK {language} {key}");
+                    }
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_ABOUT").is_some() {
         w.on_next_frame(move |w, cx| {
             view.update(cx, |this, cx| {
@@ -522,6 +900,54 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         super::shortcuts::smoke(&view, w, cx);
         check_menu_switch(w, cx, view);
     });
+}
+
+fn check_commit_shortcuts(w: &mut Window, cx: &mut App, view: &Entity<Workbench>) {
+    view.update(cx, |this, cx| {
+        let repo = this.tools.git.as_mut().expect("test repo");
+        repo.changes.push(crate::git::Change {
+            path: "a".into(),
+            staged: false,
+            code: 'M',
+        });
+        this.tools.git_busy = false;
+        cx.notify();
+    });
+    keys(w, cx, &["ctrl-enter"]);
+    assert_eq!(
+        view.read(cx)
+            .chrome
+            .confirm
+            .as_ref()
+            .expect("sidebar")
+            .title,
+        view.read(cx).t("gitStageAllAndCommit")
+    );
+    keys(w, cx, &["escape"]);
+    view.update(cx, |this, cx| {
+        this.tools.page = Some(crate::style::Command::Git);
+        cx.notify();
+    });
+    keys(w, cx, &["ctrl-enter"]);
+    assert!(view.read(cx).chrome.confirm.is_none());
+    view.update(cx, |this, cx| {
+        let repo = this.tools.git.as_mut().expect("test repo");
+        repo.changes[0].staged = true;
+        repo.blocked = true;
+        cx.notify();
+    });
+    keys(w, cx, &["ctrl-enter"]);
+    assert!(view.read(cx).chrome.confirm.is_none());
+    view.update(cx, |this, cx| {
+        this.tools.git.as_mut().expect("test repo").blocked = false;
+        cx.notify();
+    });
+    keys(w, cx, &["ctrl-enter"]);
+    assert_eq!(
+        view.read(cx).chrome.confirm.as_ref().expect("panel").title,
+        view.read(cx).t("gitCommit")
+    );
+    keys(w, cx, &["escape"]);
 }
 
 fn check_menu_switch(w: &mut Window, cx: &mut App, view: Entity<Workbench>) {
@@ -870,7 +1296,11 @@ async fn check_terminal_link(
     );
     println!("TERMINAL_HOVER_OK image drag-selection");
     let selected = term.update(cx, |t, _| t.selected_text().expect("drag selection"));
-    for action in ["escape", "find", "select"] {
+    for action in ["escape", "ask", "outside", "find", "select"] {
+        let ask = matches!(action, "ask" | "outside");
+        if ask && std::env::var_os("KROSNA_SMOKE_QUESTION").is_none() {
+            continue;
+        }
         window.update(cx, |_, w, cx| {
             w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Right,
@@ -890,7 +1320,20 @@ async fn check_terminal_link(
         assert!(view.update(cx, |v, _| v.chrome.links.visible()));
         assert_eq!(term.update(cx, |t, _| t.selected_text()), Some(selected.clone()));
         window.update(cx, |_, w, cx| {
-            if action == "find" {
+            if action == "outside" {
+                let size = w.viewport_size();
+                let (x, y, _, height) = crate::terminal_links::context_menu::menu_bounds(
+                    position, size.width.into(), size.height.into(),
+                );
+                let row = crate::ui::tokens::MENU_ITEM_H;
+                w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(x + 40.), px(y + height - 14. - 1.5 * row)),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }), cx);
+            } else if ask {
+                keys(w, cx, &["up", "up", "right"]);
+            } else if action == "find" {
                 keys(w, cx, &["up", "enter"]);
             } else if action == "escape" {
                 keys(w, cx, &["escape"]);
@@ -900,10 +1343,51 @@ async fn check_terminal_link(
                 let (x, y, _, height) = crate::terminal_links::context_menu::menu_bounds(
                     position, size.width.into(), size.height.into(),
                 );
-                drag(w, cx, x + 30., y + height - 5. - 1.5 * row, 0., 0.);
+                drag(w, cx, x + 30., y + height - 23. - 2.5 * row, 0., 0.);
             }
         })?;
         cx.background_executor().timer(delay()).await;
+        if ask {
+            for _ in 0..40 {
+                window.update(cx, |_, w, cx| keys(w, cx, &["enter"]))?;
+                cx.background_executor().timer(delay()).await;
+                if view.update(cx, |v, _| v.chrome.links.question.is_some()) {
+                    break;
+                }
+            }
+            let input = view.update(cx, |v, _| v.chrome.links.question.as_ref().expect("question composer").input.clone());
+            if action == "ask" {
+                // 用合成选区验证二次确认，取消后必须保留草稿，不能启动真实智能体。
+                view.update(cx, |v, cx| {
+                    v.open_question(crate::model::Agent::Pi, term.clone(), "password=synthetic123".into(), cx);
+                });
+                cx.background_executor().timer(delay()).await;
+                let draft = view.update(cx, |v, _| {
+                    v.chrome.links.question.as_ref().expect("sensitive draft").input.clone()
+                });
+                draft.update(cx, |i, cx| i.set("line one\nline two", cx));
+                cx.background_executor().timer(delay()).await;
+                window.update(cx, |_, w, cx| keys(w, cx, &["ctrl-enter"]))?;
+                cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                assert!(view.update(cx, |v, _| v.chrome.confirm.is_some()));
+                window.update(cx, |_, w, cx| keys(w, cx, &["escape"]))?;
+                cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                assert!(view.update(cx, |v, _| v.chrome.links.question.is_some() && v.chrome.confirm.is_none()));
+                assert_eq!(draft.update(cx, |i, _| i.text()), "line one\nline two");
+                window.update(cx, |_, w, cx| {
+                    assert!(draft.focus_handle(cx).is_focused(w));
+                    keys(w, cx, &["escape"]);
+                })?;
+            } else {
+                window.update(cx, |_, w, cx| {
+                    assert!(input.focus_handle(cx).is_focused(w));
+                    keys(w, cx, &["ctrl-enter"]);
+                    drag(w, cx, 6., 6., 0., 0.);
+                })?;
+            }
+            cx.background_executor().timer(delay()).await;
+            println!("TERMINAL_QUESTION_OK {action}");
+        }
         assert!(view.update(cx, |v, _| !v.chrome.links.visible()));
         window.update(cx, |_, w, cx| assert!(term.focus_handle(cx).is_focused(w)))?;
         if action == "find" {

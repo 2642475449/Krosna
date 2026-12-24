@@ -80,14 +80,10 @@ fn staged_only_commit_diff_branch_and_history() {
     apply(&root, Action::Commit("feat(test): first".into()));
     let current = inspect(&root).expect("head");
     assert_eq!(current.history.len(), 1);
-    assert!(execute(&root, &Action::FileHistory(root.join(path)), "")
-        .expect("file history")
-        .contains("feat(test): first"));
-    assert!(
-        execute(&root, &Action::FileHistory(root.join("other.txt")), "")
-            .expect("untracked")
-            .is_empty()
-    );
+    let history = file_history::history(&root.join(path), "", true, 100, 0).expect("history");
+    assert_eq!(history.rows[0].title, "feat(test): first");
+    assert!(file_history::history(&root.join("other.txt"), "", true, 100, 0)
+        .expect("untracked").rows.is_empty());
     assert_eq!(current.changes[0].path, "other.txt");
     assert!(
         execute(&root, &Action::Show(current.history[0].0.clone()), "")
@@ -301,4 +297,62 @@ fn graph_badge_colors_meet_wcag_aa_in_all_themes() {
             );
         }
     }
+}
+
+#[test]
+fn file_history_tracks_renames_deletion_and_scoped_changes() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let commit = |title: &str| {
+        run(&root, &["add", "-A"])?;
+        run(&root, &["commit", "-qm", title])
+    };
+    let old = root.join("old name.ts");
+    let new = root.join("新名字.ts");
+    fs::write(&old, "a\nb\nc\n").map_err(error)?;
+    commit("add")?;
+    fs::rename(&old, &new).map_err(error)?;
+    commit("move")?;
+    fs::write(&new, "a\nB\nc\n").map_err(error)?;
+    fs::write(root.join("other"), "other").map_err(error)?;
+    commit("modify")?;
+    let page = file_history::history(&new, "main", true, 2, 0)?;
+    assert!(page.more);
+    assert_eq!(page.rows.len(), 2);
+    let next = file_history::history(&new, "main", true, 2, 2)?;
+    assert!(!next.more);
+    assert_eq!(next.rows.len(), 1);
+    assert_eq!(next.rows[0].kind, 'A');
+    let c = file_history::content(&root, &page.rows[0])?;
+    assert_eq!(c.detail.files.len(), 2);
+    assert_eq!(c.version.iter().map(|&i| c.lines[i].text.as_str()).collect::<Vec<_>>(), ["a", "B", "c"]);
+    assert_eq!(c.marks.len(), 2);
+    let renamed = &page.rows[1];
+    assert_eq!(renamed.old, "old name.ts");
+    assert_eq!(file_history::content(&root, renamed)?.lines.len(), 3);
+    fs::remove_file(&new).map_err(error)?;
+    commit("delete")?;
+    let page = file_history::history(&new, "", true, 100, 0)?;
+    assert_eq!(page.rows.iter().map(|r| r.kind).collect::<String>(), "DMRA");
+    assert!(file_history::content(&root, &page.rows[0])?.version.is_empty());
+    assert_eq!(file_history::content(&root, &page.rows[3])?.version.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn file_history_highlights_rust_lifetimes_without_broken_string_span() {
+    let mut h = krosna_native_editor::native::SyntaxHighlighter::new(Path::new("sample.rs"));
+    let line = "pub fn demo<'a>(s: &'a str) -> usize { 42 }";
+    let spans = h.spans_bytes(line);
+    // "42" 必须是数字高亮(2)，不能被 `'a` 误吞进字符串高亮(1)。
+    let num_at = line.find("42").expect("42");
+    assert!(
+        spans.iter().any(|(r, c)| r.start == num_at && *c == 2),
+        "expected number span for 42, got {spans:?}"
+    );
+    assert!(
+        !spans
+            .iter()
+            .any(|(r, c)| *c == 1 && r.start <= num_at && r.end > num_at),
+        "lifetime falsely swallowed trailing code as string: {spans:?}"
+    );
 }

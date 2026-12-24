@@ -11,7 +11,7 @@ fn deleting_archives_persists_without_removing_restored_sessions() -> Result<(),
     let temp = tempdir().map_err(|e| e.to_string())?;
     let path = temp.path().join("state.sqlite");
     let root = temp.path();
-    let mut db = connect(&path);
+    let db = connect(&path);
     let mut p = db.load(root)?;
     let first = p.model.create_session(Agent::Claude, root.to_owned());
     let second = p.model.create_session(Agent::Codex, root.to_owned());
@@ -34,7 +34,7 @@ fn reopen_restores_focus_layout_and_sessions_without_cached_text() {
     let temp = tempdir().expect("temp");
     let root = temp.path().join("项目 A");
     let path = temp.path().join("state.sqlite");
-    let mut db = connect(&path);
+    let db = connect(&path);
     let mut p = db.load(&root).expect("new");
     p.dir = root.join("src");
     p.preferences.font_size = 19;
@@ -87,7 +87,7 @@ fn reopen_restores_focus_layout_and_sessions_without_cached_text() {
 #[test]
 fn archive_removes_all_views_and_restore_reuses_session() {
     let temp = tempdir().expect("temp");
-    let mut db = connect(&temp.path().join("state.sqlite"));
+    let db = connect(&temp.path().join("state.sqlite"));
     let root = temp.path();
     let mut p = db.load(root).expect("new");
     let m = &mut p.model;
@@ -114,8 +114,8 @@ fn archive_removes_all_views_and_restore_reuses_session() {
 fn projects_isolate_state_and_older_window_cannot_overwrite() {
     let temp = tempdir().expect("temp");
     let path = temp.path().join("state.sqlite");
-    let mut db = connect(&path);
-    let mut other = connect(&path);
+    let db = connect(&path);
+    let other = connect(&path);
     let a = temp.path().join("a");
     let b = temp.path().join("b");
     let mut first = db.load(&a).expect("new");
@@ -135,7 +135,7 @@ fn projects_isolate_state_and_older_window_cannot_overwrite() {
 fn rejects_invalid_snapshots_before_accessing_tabs_or_paths() {
     let temp = tempdir().expect("temp");
     let root = temp.path();
-    let mut db = connect(&root.join("state.sqlite"));
+    let db = connect(&root.join("state.sqlite"));
     let mut p = Project::new(root.into());
     db.save(&mut p).expect("save");
     for patch in [
@@ -161,7 +161,7 @@ fn settings_upgrade_and_fresh_start_keep_session_records() {
     assert!(old.restore_tabs);
     assert_eq!(old.scrollback, 10000);
     let root = tempdir().expect("temp");
-    let mut db = Database::connect(Connection::open_in_memory().expect("sqlite")).expect("schema");
+    let db = Database::connect(Connection::open_in_memory().expect("sqlite")).expect("schema");
     let mut project = db.load(root.path()).expect("project");
     let id = project
         .model

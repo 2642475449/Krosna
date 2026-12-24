@@ -331,3 +331,22 @@ fn voice_keys() {
     assert_eq!(hotkey("F8").map(|k| k.1), Some(119));
     assert!(hotkey("MouseBack").is_none());
 }
+
+#[test]
+#[ignore = "temporarily registers a Windows desktop hotkey"]
+fn global_voice_registration_roundtrip() {
+    let (keys, rx) = mpsc::channel();
+    let (tx, events) = async_channel::unbounded();
+    let worker = std::thread::spawn(move || listen(rx, tx));
+    let key = "Ctrl+Alt+Shift+F24";
+    keys.send(key.into()).expect("bind");
+    let registered = events.recv_blocking().expect("registration");
+    drop(keys);
+    worker.join().expect("release hotkey");
+    assert!(matches!(registered, Event::Registration(k, true) if k == key));
+    let (mods, vk) = hotkey(key).expect("supported key");
+    unsafe {
+        RegisterHotKey(None, 1, mods, vk).expect("key released on shutdown");
+        UnregisterHotKey(None, 1).expect("cleanup");
+    }
+}

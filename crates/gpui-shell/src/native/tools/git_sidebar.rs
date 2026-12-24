@@ -1,5 +1,6 @@
-use crate::ui::JoinRows;
+use super::git_panel::SubmitSource;
 use super::*;
+use crate::ui::JoinRows;
 use crate::{
     layout::Rect,
     shell::{symbol, tip},
@@ -153,26 +154,10 @@ impl Workbench {
         &self.tools.fields[0]
     }
     pub(crate) fn sidebar_commit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let text = self.commit_input().read(cx).text().trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        let Some(repo) = &self.tools.git else {
-            return;
-        };
-        let has_staged = repo.changes.iter().any(|c| c.staged);
-        let has_any = !repo.changes.is_empty();
-        if repo.finish_merge || (!repo.blocked && has_staged) {
-            self.git_confirm(Action::Commit(text.clone()), text, w, cx);
-        } else if !repo.blocked && has_any {
-            self.git_confirm(
-                Action::StageAllAndCommit(text.clone(), repo.worktree),
-                text,
-                w,
-                cx,
-            );
-        }
+        let draft = self.commit_input().read(cx).text();
+        self.submit_from(SubmitSource::Sidebar, draft, w, cx);
     }
+
     pub(crate) fn open_comparison(&mut self, action: Action, cx: &mut Context<Self>) {
         self.open_comparison_at(self.project.root.clone(), action, cx)
     }
@@ -197,10 +182,6 @@ impl Workbench {
             Action::Diff(c) => {
                 self.tools.selected_stage = Some(c.staged);
                 c.path.clone()
-            }
-            Action::FileHistory(path) => {
-                self.tools.selected_stage = None;
-                path.display().to_string()
             }
             Action::Show(hash) | Action::ShowFile(_, hash, _) => {
                 self.tools.selected_stage = None;
@@ -529,26 +510,12 @@ impl Workbench {
         }
         let staged_count = repo.changes.iter().filter(|c| c.staged).count();
         let total_count = repo.changes.len();
-        let stage_and_commit = !repo.finish_merge && staged_count == 0 && total_count > 0;
-        let has_message = !self.commit_input().read(cx).text().trim().is_empty();
-        let enabled = !state.git_busy
-            && has_message
-            && (repo.finish_merge || (!repo.blocked && (staged_count > 0 || total_count > 0)));
-        let scope_label = if staged_count > 0 {
-            self.t("gitCommitScopeStaged")
-                .replace("{{count}}", &staged_count.to_string())
-        } else if total_count > 0 {
-            self.t("gitCommitScopeAll")
-                .replace("{{count}}", &total_count.to_string())
-        } else {
-            self.t("gitCommitScopeStagedOnly")
-        };
-        let commit_label = if stage_and_commit {
-            self.t("gitStageAllAndCommit")
-        } else {
-            self.t("gitCommit")
-        };
+        let plan =
+            SubmitSource::Sidebar.plan(repo, state.git_busy, &self.commit_input().read(cx).text());
+        let enabled = plan.action.is_some();
         let mixed_changes = staged_count > 0 && staged_count < total_count;
+        let scope_label = commit_scope_label(staged_count, total_count, |key| self.t(key));
+        let commit_label = self.t(plan.label);
         let composer_divider = Rgba {
             a: 0.55,
             ..t.sidebar_border
@@ -863,5 +830,45 @@ impl Workbench {
             }
         }
         body.child(list)
+    }
+}
+
+fn commit_scope_label(
+    staged_count: usize,
+    total_count: usize,
+    t: impl Fn(&str) -> String,
+) -> String {
+    if staged_count > 0 && staged_count < total_count {
+        t("gitCommitScopeStagedOnly").replace("{{count}}", &staged_count.to_string())
+    } else if staged_count > 0 {
+        t("gitCommitScopeStaged").replace("{{count}}", &staged_count.to_string())
+    } else if total_count > 0 {
+        t("gitCommitScopeAll").replace("{{count}}", &total_count.to_string())
+    } else {
+        t("gitCommitShortcut")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commit_scope_label;
+
+    #[test]
+    fn commit_scope_label_matches_change_state_across_locales() {
+        for i in 0..3 {
+            let labels = crate::style::locale(i);
+            let t = |k: &str| labels[k].as_str().unwrap_or_default().to_owned();
+            for (staged, total, expected_key, expected_count) in [
+                (1, 3, "gitCommitScopeStagedOnly", "1"),
+                (2, 2, "gitCommitScopeStaged", "2"),
+                (0, 3, "gitCommitScopeAll", "3"),
+                (0, 0, "gitCommitShortcut", "0"),
+            ] {
+                let text = commit_scope_label(staged, total, t);
+                let expected = t(expected_key).replace("{{count}}", expected_count);
+                assert_eq!(text, expected, "locale {i} ({staged}/{total})");
+                assert!(!text.contains("{{"), "locale {i} ({staged}/{total}): {text}");
+            }
+        }
     }
 }

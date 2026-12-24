@@ -338,7 +338,7 @@ fn luminance(c: Rgba) -> f32 {
         + 0.0722 * channel_luminance(c.b)
 }
 
-fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
+pub(super) fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
     let la = luminance(a);
     let lb = luminance(b);
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)

@@ -1,7 +1,7 @@
 //! GPUI 原生透明语音悬浮胶囊（对齐旧版 VoiceOverlayWindow + VoiceStatusCapsule）。
 use super::platform;
 use crate::{
-    style::{Theme, CODE},
+    style::{Theme, UI},
     ui,
 };
 use gpui::{
@@ -25,6 +25,10 @@ pub const WAVEFORM_PROFILE: [f32; 11] = [
     0.42, 0.62, 0.8, 1.0, 0.7, 0.9, 0.74, 1.0, 0.8, 0.62, 0.42,
 ];
 
+/// 与旧版 VoiceButton.tsx 在 showText=true（expanded=false）下的三柱波形保持一致。
+pub const TEXT_WAVEFORM_PROFILE: [f32; 3] = [0.58, 1.0, 0.58];
+
+const AUDIO_MUTED_SVG: &[u8] = include_bytes!("audio-muted.svg");
 const LOADING_SVG: &[u8] = include_bytes!("loading.svg");
 const CLOSE_CIRCLE_SVG: &[u8] = include_bytes!("close-circle.svg");
 
@@ -90,6 +94,15 @@ pub fn bar_heights(smoothed_level: f32) -> [f32; 11] {
     let amplitude = 24.0;
     let level = smoothed_level.clamp(0., 1.);
     WAVEFORM_PROFILE.map(|weight| (base + 0.16 * amplitude + level * weight * amplitude).clamp(3., 26.))
+}
+
+/// 文本态（showText=true）下的三柱音量条高度，对齐 VoiceButton.tsx。
+pub fn text_bar_heights(smoothed_level: f32) -> [f32; 3] {
+    let base = 4.0;
+    let amplitude = 14.0;
+    let level = smoothed_level.clamp(0., 1.);
+    TEXT_WAVEFORM_PROFILE
+        .map(|weight| (base + 0.2 * amplitude + level * weight * amplitude).clamp(3., 18.))
 }
 
 pub fn format_elapsed(elapsed_ms: u64) -> String {
@@ -221,26 +234,29 @@ impl Render for VoiceOverlayView {
         }
 
         let live = single_line(&s.live_text);
-        let min_w = match s.phase {
-            Phase::Recording => 116.,
-            Phase::Transcribing => 88.,
-            Phase::RequestingPermission | Phase::Error => 48.,
-        };
+        let show_text = s.phase == Phase::Error || !live.is_empty();
 
         let mut capsule = ui::row()
             .justify_center()
             .flex_none()
-            .min_w(px(min_w))
             .max_w(px(OVERLAY_WIDTH - 16.))
             .overflow_hidden()
-            .px(px(13.))
-            .py(px(9.))
-            .gap(px(8.))
             .rounded_full()
             .bg(t.panel)
             .border_1()
             .border_color(t.card_border)
             .opacity(opacity);
+
+        if show_text {
+            capsule = capsule.pl(px(12.)).pr(px(16.)).py(px(8.)).gap(px(10.));
+        } else {
+            let min_w = match s.phase {
+                Phase::Recording => 116.,
+                Phase::Transcribing => 88.,
+                Phase::RequestingPermission | Phase::Error => 48.,
+            };
+            capsule = capsule.min_w(px(min_w)).px(px(13.)).py(px(9.)).gap(px(8.));
+        }
 
         if shake_x != 0. {
             capsule = capsule.ml(px(shake_x));
@@ -253,36 +269,72 @@ impl Render for VoiceOverlayView {
                 ));
             }
             Phase::Recording => {
-                if !live.is_empty() {
-                    capsule = capsule.child(
-                        div()
-                            .max_w(px(360.))
-                            .truncate()
-                            .text_size(px(13.))
-                            .text_color(t.text)
-                            .child(live),
-                    );
+                if show_text {
+                    capsule = capsule
+                        .child(
+                            svg()
+                                .flex_none()
+                                .data(AUDIO_MUTED_SVG)
+                                .size(px(18.))
+                                .text_color(t.danger),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(360.))
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(t.text)
+                                .child(live),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(1.))
+                                .h(px(14.))
+                                .bg(gpui::Rgba { a: 0.45, ..t.danger }),
+                        );
                 }
-                let mut eq = ui::row()
-                    .justify_center()
-                    .flex_none()
-                    .gap(px(2.))
-                    .w(px(44.))
-                    .h(px(26.));
-                for h in bar_heights(self.smoothed_level) {
-                    eq = eq.child(
-                        div()
-                            .w(px(2.))
-                            .h(px(h))
-                            .rounded_full()
-                            .bg(t.danger)
-                            .opacity(0.95),
-                    );
-                }
+                let eq = if show_text {
+                    let mut eq = ui::row()
+                        .justify_center()
+                        .flex_none()
+                        .gap(px(3.))
+                        .w(px(18.))
+                        .h(px(18.));
+                    for h in text_bar_heights(self.smoothed_level) {
+                        eq = eq.child(
+                            div()
+                                .w(px(3.))
+                                .h(px(h))
+                                .rounded(px(1.5))
+                                .bg(t.danger)
+                                .opacity(0.9),
+                        );
+                    }
+                    eq
+                } else {
+                    let mut eq = ui::row()
+                        .justify_center()
+                        .flex_none()
+                        .gap(px(2.))
+                        .w(px(44.))
+                        .h(px(26.));
+                    for h in bar_heights(self.smoothed_level) {
+                        eq = eq.child(
+                            div()
+                                .w(px(2.))
+                                .h(px(h))
+                                .rounded_full()
+                                .bg(t.danger)
+                                .opacity(0.95),
+                        );
+                    }
+                    eq
+                };
                 capsule = capsule.child(eq).child(
                     div()
                         .flex_none()
-                        .font_family(CODE)
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.danger)
@@ -296,6 +348,7 @@ impl Render for VoiceOverlayView {
                 if !live.is_empty() {
                     capsule = capsule.child(
                         div()
+                            .min_w_0()
                             .max_w(px(360.))
                             .truncate()
                             .text_size(px(13.))
@@ -325,6 +378,7 @@ impl Render for VoiceOverlayView {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .max_w(px(360.))
                             .truncate()
                             .text_size(px(12.))
@@ -340,6 +394,7 @@ impl Render for VoiceOverlayView {
             .flex()
             .items_center()
             .justify_center()
+            .font_family(UI)
             .child(capsule)
     }
 }
@@ -594,6 +649,14 @@ mod tests {
         let peak = bar_heights(1.0);
         assert_eq!(peak[3], 26.0);
         assert_eq!(peak[0], peak[10]);
+
+        let text_idle = text_bar_heights(0.0);
+        assert_eq!(text_idle.len(), 3);
+        assert!((text_idle[0] - 6.8).abs() < 1e-3);
+        let text_peak = text_bar_heights(1.0);
+        assert_eq!(text_peak[1], 18.0);
+        assert_eq!(text_peak[0], text_peak[2]);
+        assert!(text_peak[1] > text_peak[0]);
     }
 
     #[test]

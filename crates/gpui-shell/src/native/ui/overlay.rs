@@ -5,7 +5,7 @@ use super::{
 use crate::style::Theme;
 use gpui::{div, prelude::*, px, Div, ElementId, Stateful};
 
-/// 模态框半透明深色遮罩（统一基于黑色 `0.36` 不透明度，避免暗色主题下泛白）。
+/// 模态框半透明深色遮罩（统一基于黑色 `0.45` 不透明度，避免暗色主题下泛白）。
 pub fn modal_backdrop() -> Div {
     let mut mask = gpui::black();
     mask.a = BACKDROP_ALPHA;
@@ -90,6 +90,77 @@ pub fn menu_item_with_disabled(
         item.opacity(0.5)
     } else {
         item.cursor_pointer()
-            .child(super::motion::Hover(t.hover, None))
+            .child(super::motion::Hover(t.hover))
     }
+}
+
+/// 危险操作弹出菜单行（`t.danger` 前景 + 淡红悬停底色）。
+pub fn danger_menu_item(t: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
+    let tint = gpui::Rgba {
+        a: 0.10,
+        ..t.danger
+    };
+    row_gap()
+        .id(id)
+        .w_full()
+        .h(px(MENU_ITEM_H))
+        .px_3()
+        .cursor_pointer()
+        .text_color(t.danger)
+        .child(super::motion::Hover(tint))
+}
+
+/// 确认状态、默认动作和取消后的焦点由调用方持有。
+pub fn confirm_content(
+    t: Theme,
+    width: f32,
+    height: f32,
+    title: String,
+    detail: Option<String>,
+    error: Option<String>,
+    close: impl IntoElement,
+    footer: Div,
+) -> Div {
+    modal_shell(t, width)
+        .flex()
+        .flex_col()
+        .max_h(px((height - 32.).max(120.)))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            col()
+                .id("confirm-content")
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_5()
+                .pt_4()
+                .pb_5()
+                .gap_2()
+                .child(
+                    super::row()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(super::tokens::TEXT_TITLE))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text)
+                                .child(title),
+                        )
+                        .child(close),
+                )
+                .when_some(detail.filter(|s| !s.is_empty()), |d, text| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(super::tokens::TEXT_BODY))
+                            .line_height(px(20.))
+                            .text_color(t.muted)
+                            .child(text),
+                    )
+                })
+                .when_some(error, |d, message| d.child(super::form_error(t, message))),
+        )
+        .child(footer.flex_shrink_0())
 }

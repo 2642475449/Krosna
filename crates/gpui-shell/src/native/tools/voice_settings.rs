@@ -105,7 +105,7 @@ impl Workbench {
             .cloned()
             .unwrap_or_else(|| (String::new(), None));
         let mut box_ = select_trigger_box(t, open).w_full().min_w_0().child(
-            self.preference_trigger(key, cx)
+            self.preference_trigger(key, Some(index), cx)
                 .h(px(36.))
                 .child(
                     row()
@@ -118,19 +118,12 @@ impl Workbench {
                 .child(div().text_color(t.tertiary).child(crate::ui::select_arrow(open, 12.))),
         );
         if self.chrome.dropdown.key() == Some(key) {
-            let mut list = select_dropdown(t, ("voice-opts", index), 240.)
+            let mut list = select_dropdown(t, gpui::SharedString::from(format!("voice-opts-{key}")), self.preference_height(240.))
                 .w(px(320.));
             for (v, (text, icon)) in options.into_iter().enumerate() {
                 let active = v == index;
                 list = list.child(
-                    row()
-                        .id((key, v))
-                        .h(px(32.))
-                        .px_3()
-                        .gap_2()
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(t.active))
-                        .hover(move |s| s.bg(if active { t.active } else { t.hover }))
+                    crate::ui::list_row(t, (key, v), active, 32.).rounded_none().flex_shrink_0()
                         .when_some(icon, |d, src| d.child(bitmap(src, 16.)))
                         .child(div().flex_1().truncate().child(text))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -141,12 +134,7 @@ impl Workbench {
             }
             let target =
                 gpui::Bounds::new(gpui::point(px(-1.), px(0.)), gpui::size(px(320.), px(38.)));
-            box_ = box_.child(gpui::deferred(
-                gpui::anchored()
-                    .position_mode(gpui::AnchoredPositionMode::Local)
-                    .attach(target, gpui::Anchor::BottomLeft)
-                    .child(self.preference_dropdown(list, open, cx)),
-            ));
+            box_ = box_.child(self.preference_dropdown(list, target, false, open, cx));
         }
         box_
     }
@@ -358,118 +346,102 @@ impl Workbench {
         };
 
         let mode_tag = label(&options_l[if c.live() { "realtime" } else { "nonRealtime" }]);
-        let asr_section = column()
-            .flex_none()
-            .gap_4()
-            .border_t_1()
-            .border_color(t.card_border)
-            .pt_5()
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(heading(label(&layout["recognition"])))
-                            .child(
-                                div()
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded(px(tokens::RADIUS_CONTROL))
-                                    .border_1()
-                                    .border_color(if c.live() {
-                                        Rgba {
-                                            a: 0.32,
-                                            ..t.accent
-                                        }
-                                    } else {
-                                        t.border
-                                    })
-                                    .bg(if c.live() {
-                                        Rgba {
-                                            a: 0.10,
-                                            ..t.accent
-                                        }
-                                    } else {
-                                        t.hover
-                                    })
-                                    .text_size(px(tokens::TEXT_MICRO))
-                                    .text_color(if c.live() { t.accent } else { t.muted })
-                                    .child(mode_tag),
-                            ),
-                    )
-                    .child(
-                        ui_button(
-                            t,
-                            "asr-probe",
-                            ButtonVariant::Secondary,
-                            ControlSize::Compact,
-                            self.vt("testConnection"),
-                        )
-                        .tooltip(tip(self.vt("testConnectionDesc"), t))
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.voice_action(Mode::Probe, None, cx)),
-                        ),
-                    ),
+        let asr_section = ui::section_with_action(
+            t,
+            row()
+                .gap_2()
+                .child(
+                    heading(label(&layout["recognition"]))
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(tokens::RADIUS_CONTROL))
+                        .border_1()
+                        .border_color(if c.live() {
+                            Rgba {
+                                a: 0.32,
+                                ..t.accent
+                            }
+                        } else {
+                            t.border
+                        })
+                        .bg(if c.live() {
+                            Rgba {
+                                a: 0.10,
+                                ..t.accent
+                            }
+                        } else {
+                            t.hover
+                        })
+                        .text_size(px(tokens::TEXT_MICRO))
+                        .text_color(if c.live() { t.accent } else { t.muted })
+                        .child(mode_tag),
+                ),
+            ui_button(
+                t,
+                "asr-probe",
+                ButtonVariant::Secondary,
+                ControlSize::Compact,
+                self.vt("testConnection"),
             )
-            .child(
-                row()
-                    .items_start()
-                    .gap(px(20.))
-                    .child(self.voice_field(
-                        self.vt("serviceProvider"),
-                        None,
-                        self.voice_select("voice-provider", c.provider, provider_opts, cx),
-                    ))
-                    .child(self.voice_key_field(c.provider, cx)),
-            )
-            .child(
-                row()
-                    .items_start()
-                    .gap(px(20.))
-                    .child(self.voice_field(
-                        self.vt("model"),
-                        None,
-                        self.voice_select("voice-model", c.model_index, model_opts, cx),
-                    ))
-                    .child(right_row2),
-            )
-            .child(lang_row);
+            .tooltip(tip(self.vt("testConnectionDesc"), t))
+            .on_click(cx.listener(|this, _, _, cx| this.voice_action(Mode::Probe, None, cx))),
+        )
+        .child(
+            row()
+                .items_start()
+                .gap(px(20.))
+                .child(self.voice_field(
+                    self.vt("serviceProvider"),
+                    None,
+                    self.voice_select("voice-provider", c.provider, provider_opts, cx),
+                ))
+                .child(self.voice_key_field(c.provider, cx)),
+        )
+        .child(
+            row()
+                .items_start()
+                .gap(px(20.))
+                .child(self.voice_field(
+                    self.vt("model"),
+                    None,
+                    self.voice_select("voice-model", c.model_index, model_opts, cx),
+                ))
+                .child(right_row2),
+        )
+        .child(lang_row);
 
-        let mut polish_section = column()
-            .flex_none()
-            .gap_4()
-            .border_t_1()
-            .border_color(t.card_border)
-            .pt_5()
-            .child(
-                row()
-                    .justify_between()
-                    .child(heading(self.vt("polishingLabel")))
-                    .child(
-                        row()
-                            .gap_3()
-                            .child(
-                                row()
-                                    .gap_2()
-                                    .child(bitmap(DEEPSEEK_ICON.clone(), 20.))
-                                    .child(
-                                        div()
-                                            .text_size(px(tokens::TEXT_BODY))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("DeepSeek"),
-                                    ),
-                            )
-                            .child(
-                                toggle(t, "voice-polish", c.polish)
-                                    .tooltip(tip(self.vt("polishingDesc"), t))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.voice.config.polish = !this.voice.config.polish;
-                                        this.save_voice(None, cx);
-                                    })),
-                            ),
-                    ),
-            );
+        let mut polish_section = ui::section_with_action(
+            t,
+            heading(self.vt("polishingLabel")),
+            row()
+                .gap_3()
+                .child(
+                    row()
+                        .gap_2()
+                        .child(bitmap(DEEPSEEK_ICON.clone(), 20.))
+                        .child(
+                            div()
+                                .text_size(px(tokens::TEXT_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("DeepSeek"),
+                        ),
+                )
+                .child(
+                    toggle(t, "voice-polish", c.polish)
+                        .tooltip(tip(self.vt("polishingDesc"), t))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.voice.config.polish = !this.voice.config.polish;
+                            this.save_voice(None, cx);
+                        })),
+                ),
+        );
         if c.polish {
             let polish_models = POLISH.iter().map(|m| ((*m).to_owned(), None)).collect();
             let style_opts = STYLES
@@ -587,6 +559,9 @@ impl Workbench {
             .collect();
         let input_section = block(t, label(&layout["input"]))
             .child(self.shortcut_page(true, cx))
+            .when(self.voice.failed_global, |section| {
+                section.child(ui::muted(t, self.vt("conflict")))
+            })
             .child(item(
                 t,
                 self.vt("triggerButton"),
@@ -606,19 +581,6 @@ impl Workbench {
                     target_opts,
                     cx,
                 )),
-            ))
-            .child(item(
-                t,
-                self.vt("global"),
-                self.vt(if self.voice.failed_global {
-                    "conflict"
-                } else {
-                    "globalHint"
-                }),
-                toggle(t, "voice-global", c.global).on_click(cx.listener(|this, _, _, cx| {
-                    this.voice.config.global = !this.voice.config.global;
-                    this.save_voice(None, cx);
-                })),
             ));
 
         column()

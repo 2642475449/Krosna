@@ -16,6 +16,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+// 详情由会话所属窗口解析，显示窗口再按自己的语言生成提示。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SessionFeedback {
+    pub activity: CliActivity,
+    pub detail: Option<&'static str>,
+}
+
 fn normalize_path_key(path: &Path) -> String {
     let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     canonical
@@ -200,7 +207,9 @@ impl Workbench {
                 s.resume_args(resume)
             })
             .unwrap_or_default();
-        let record = is_ai_agent && script.is_none() && !session_uuid.is_empty()
+        let record = is_ai_agent
+            && script.is_none()
+            && !session_uuid.is_empty()
             && self.project.preferences.restore_tabs;
         let started_at = SystemTime::now();
         match Terminal::start(
@@ -235,10 +244,17 @@ impl Workbench {
                         self.changed(cx);
                     }
                 }
+                let owner = cx.weak_entity();
                 term.update(cx, |t, _| {
+                    t.owner = Some(owner);
                     t.apply_display(&self.project.preferences);
                     t.set_paste_session(&session_uuid);
-                    if self.project.model.session(id).is_some_and(|s| s.needs_first_title()) {
+                    if self
+                        .project
+                        .model
+                        .session(id)
+                        .is_some_and(|s| s.needs_first_title())
+                    {
                         t.capture_first_title();
                     }
                     if record {
@@ -254,124 +270,136 @@ impl Workbench {
                 }
                 let exit_cwd = cwd;
                 let exit_uuid = session_uuid;
-                cx.subscribe(&term, move |this, source, event: &Event, cx| {
-                    if let Event::CommandFinished(duration, exit) = event {
-                        if this.terminals.get(&root).and_then(|terms| terms.get(&id)) == Some(&source) {
-                            this.notify_command(&root, id, &exit_uuid, *duration, *exit);
-                        }
+                // 订阅跟随终端实体。拆窗后由新工作台接收事件，旧窗口销毁也不会断开。
+                App::subscribe(cx, &term, move |source, event: &Event, cx| {
+                    let Some(owner) = source.read(cx).owner.as_ref().and_then(|v| v.upgrade())
+                    else {
                         return;
-                    }
-                    if let Event::Title(title) = event {
-                        if this.project.root == root && this.terminal(id) == Some(&source) {
-                            this.apply_first_title(id, title, cx);
-                            // Codex 可能等到首条输入才创建会话文件。
-                            if agent == Agent::Codex {
-                                if this.project.model.session(id)
-                                    .is_some_and(|s| s.agent_session_id.is_some())
-                                {
-                                    this.watch_titles(cx);
-                                } else if needs_codex_capture {
-                                    this.capture_codex_session(
-                                        root.clone(), id, exit_cwd.clone(), started_at, cx,
-                                    );
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    if let Event::Input(signal) = event {
-                        if this.terminals.get(&root).and_then(|m| m.get(&id)) == Some(&source) {
-                            this.handle_terminal_input(&root, id, &source, *signal, cx);
-                        }
-                        return;
-                    }
-                    if matches!(event, Event::State)
-                        && this.terminals.get(&root).and_then(|m| m.get(&id)) == Some(&source)
-                        && !source.read(cx).status.running()
-                    {
-                        if !exit_uuid.is_empty() {
-                            if let Some(server) = &this.hook_ingest {
-                                server.runtime.reset_session(&exit_uuid);
-                            }
-                            this.session_status.remove(&exit_uuid);
-                        }
-                        if this.project.root != root {
-                            cx.notify();
+                    };
+                    owner.update(cx, |this, cx| {
+                        if this.terminals.get(&root).and_then(|m| m.get(&id)) != Some(&source) {
                             return;
                         }
-                        this.project.model.touch_session(id);
-                        if needs_codex_capture
-                            && this
-                                .project
-                                .model
-                                .session(id)
-                                .is_some_and(|s| s.agent_session_id.is_none())
-                        {
-                            this.capture_codex_session_once(
-                                root.clone(),
-                                id,
-                                exit_cwd.clone(),
-                                started_at,
-                                cx,
-                            );
+                        if let Event::CommandFinished(duration, exit) = event {
+                            this.notify_command(&root, id, &exit_uuid, *duration, *exit);
+                            return;
                         }
-                        if this.project.preferences.notify_exit {
-                            if let Some(s) = this.project.model.session(id) {
-                                this.toast(
-                                    crate::ui::Toast::Info,
-                                    format!("{} · {}", this.t("terminalEnded"), s.label()),
+                        if let Event::Title(title) = event {
+                            if this.project.root == root && this.terminal(id) == Some(&source) {
+                                this.apply_first_title(id, title, cx);
+                                // Codex 可能等到首条输入才创建会话文件。
+                                if agent == Agent::Codex {
+                                    if this
+                                        .project
+                                        .model
+                                        .session(id)
+                                        .is_some_and(|s| s.agent_session_id.is_some())
+                                    {
+                                        this.watch_titles(cx);
+                                    } else if needs_codex_capture {
+                                        this.capture_codex_session(
+                                            root.clone(),
+                                            id,
+                                            exit_cwd.clone(),
+                                            started_at,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                        if let Event::Input(signal) = event {
+                            this.handle_terminal_input(&root, id, &source, *signal, cx);
+                            return;
+                        }
+                        if matches!(event, Event::State) {
+                            crate::persistence::wake_restore(cx);
+                        }
+                        if matches!(event, Event::State) && !source.read(cx).status.running() {
+                            if !exit_uuid.is_empty() {
+                                if let Some(server) = &this.hook_ingest {
+                                    server.runtime.reset_session(&exit_uuid);
+                                }
+                                this.session_status.remove(&exit_uuid);
+                            }
+                            if this.project.root != root {
+                                cx.notify();
+                                return;
+                            }
+                            this.project.model.touch_session(id);
+                            if needs_codex_capture
+                                && this
+                                    .project
+                                    .model
+                                    .session(id)
+                                    .is_some_and(|s| s.agent_session_id.is_none())
+                            {
+                                this.capture_codex_session_once(
+                                    root.clone(),
+                                    id,
+                                    exit_cwd.clone(),
+                                    started_at,
                                     cx,
                                 );
                             }
-                        }
-                        this.changed(cx);
-                    }
-                    if this.project.root == root && this.terminal(id) == Some(&source) {
-                        if matches!(event, Event::Dropped | Event::ContextMenu(_)) {
-                            this.chrome.files.focused = false;
-                            this.tools.commit_focus = false;
-                            let m = &mut this.project.model;
-                            if let Some(pane) = m.panes.iter().find(|p| p.tab().session == Some(id)) {
-                                m.active = pane.id;
-                                this.chrome.docks.focus = None;
-                            } else if this.chrome.docks.contains_session(id) {
-                                this.chrome.docks.focus = Some(id);
+                            if this.project.preferences.notify_exit {
+                                if let Some(s) = this.project.model.session(id) {
+                                    this.toast(
+                                        crate::ui::Toast::Info,
+                                        format!("{} · {}", this.t("terminalEnded"), s.label()),
+                                        cx,
+                                    );
+                                }
                             }
+                            this.changed(cx);
                         }
-                        if let Event::Confirm {
-                            title,
-                            detail,
-                            cancel,
-                            confirm,
-                            text,
-                        } = event
-                        {
-                            let title = title.clone();
-                            let detail = detail.clone();
-                            let cancel = cancel.clone();
-                            let confirm = confirm.clone();
-                            let text = text.clone();
-                            let source = source.clone();
-                            this.show_confirm(
+                        if this.project.root == root && this.terminal(id) == Some(&source) {
+                            if matches!(event, Event::Dropped | Event::ContextMenu(_)) {
+                                this.chrome.files.focused = false;
+                                this.tools.commit_focus = false;
+                                let m = &mut this.project.model;
+                                if let Some(pane) =
+                                    m.panes.iter().find(|p| p.tab().session == Some(id))
+                                {
+                                    m.active = pane.id;
+                                    this.chrome.docks.focus = None;
+                                } else if this.chrome.docks.contains_session(id) {
+                                    this.chrome.docks.focus = Some(id);
+                                }
+                            }
+                            if let Event::Confirm {
                                 title,
                                 detail,
                                 cancel,
                                 confirm,
-                                crate::confirm::ConfirmTone::Primary,
-                                move |this, _, cx| {
-                                    if this.terminal(id) == Some(&source) {
-                                        source.update(cx, |term, cx| term.send(text, cx));
-                                    }
-                                },
-                                cx,
-                            );
+                                text,
+                            } = event
+                            {
+                                let title = title.clone();
+                                let detail = detail.clone();
+                                let cancel = cancel.clone();
+                                let confirm = confirm.clone();
+                                let text = text.clone();
+                                let source = source.clone();
+                                this.show_confirm(
+                                    title,
+                                    detail,
+                                    cancel,
+                                    confirm,
+                                    crate::confirm::ConfirmTone::Primary,
+                                    move |this, _, cx| {
+                                        if this.terminal(id) == Some(&source) {
+                                            source.update(cx, |term, cx| term.send(text, cx));
+                                        }
+                                    },
+                                    cx,
+                                );
+                            }
+                            this.terminal_event(&source, event, cx);
                         }
-                        this.terminal_event(&source, event, cx);
-                        if matches!(event, Event::State) {
-                            this.advance_restore(cx);
-                        }
-                    }
-                    cx.notify();
+                        cx.notify();
+                    });
                 })
                 .detach();
             }
@@ -379,6 +407,7 @@ impl Workbench {
         }
         cx.notify();
     }
+
     fn notify_command(&self, root: &Path, id: usize, uuid: &str, duration: Duration, exit: Option<i32>) {
         use crate::notifications::{dispatch, format_duration, NoticeKind};
         let prefs = &self.project.preferences;
@@ -542,6 +571,30 @@ impl Workbench {
         })
         .detach();
     }
+    pub(super) fn park_project(&mut self, cx: &mut Context<Self>) {
+        self.chrome.quick = None;
+        if let Some(terms) = self.terminals.get(&self.project.root) {
+            let mut jobs = Vec::with_capacity(terms.len());
+            for term in terms.values() {
+                jobs.push(term.update(cx, |term, _| {
+                    term.park();
+                    term.idle_compaction()
+                }));
+            }
+            if !jobs.is_empty() {
+                // 延迟一次，快速切回、进程已释放或输出忙时跳过，不占用 UI 线程。
+                let delay = cx.background_executor().timer(Duration::from_secs(2));
+                cx.background_spawn(async move {
+                    delay.await;
+                    for job in jobs {
+                        job();
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
     pub(super) fn terminal_appearance(&self, cx: &mut Context<Self>) {
         for preview in self.history.values() {
             if let crate::terminal::recovery::Preview::Ready(view) = preview {
@@ -577,7 +630,7 @@ impl Workbench {
             self.toast(ui::Toast::Success, self.t("sessionArchived"), cx);
         }
         cx.notify();
-        self.advance_restore(cx);
+        crate::persistence::wake_restore(cx);
     }
     pub(super) fn stop_terminal(
         &mut self,
@@ -614,7 +667,7 @@ impl Workbench {
             cx,
         );
     }
-    fn bg_label(&self, key: &str) -> String {
+    pub(crate) fn bg_label(&self, key: &str) -> String {
         self.labels["background"][key]
             .as_str()
             .unwrap_or_default()
@@ -627,29 +680,13 @@ impl Workbench {
             return;
         }
         self.chrome.close_dialog = None;
-        let show_text = self.bg_label("trayShow");
+        let show_text = self.t("trayShowAll");
         let quit_text = self.bg_label("trayQuit");
-        if let Some(tray) = &self.tray {
-            tray.update_labels(show_text, quit_text);
-        } else {
-            let (tray, rx) = crate::tray::Tray::start(show_text, quit_text);
-            self.tray = Some(tray);
-            cx.spawn_in(w, async move |this, cx| {
-                while let Ok(action) = rx.recv().await {
-                    let _ = this.update_in(cx, |this, w, cx| match action {
-                        crate::tray::TrayAction::Show => {
-                            crate::tray::show_window(w);
-                            this.tray = None;
-                            cx.notify();
-                        }
-                        crate::tray::TrayAction::Quit => {
-                            this.quit_immediately(w, cx);
-                        }
-                    });
-                }
-            })
-            .detach();
+        if let Err(e) = crate::lifecycle::hide(self.view_id,&self.project.root,show_text,quit_text,cx){
+            self.toast(ui::Toast::Error,format!("{} ({e})",self.t("trayUnavailable")),cx);
+            return;
         }
+        self.park_project(cx);
         crate::tray::hide_window(w);
         cx.notify();
     }
@@ -658,21 +695,25 @@ impl Workbench {
             return;
         }
         w.remove_window();
-        cx.quit();
     }
     fn prepare_quit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         use crate::confirm::{ConfirmAction, ConfirmDialog, ConfirmTone};
+        if crate::lifecycle::exiting(cx) {return false;}
         self.chrome.close_dialog = None;
+        self.editors.exit=Some(crate::editor::Exit::Quit);
+        if self.drain_editors(){cx.notify();return false;}
+        self.editors.exit=None;
         self.save_task = None;
         if self.flush() {
-            self.tray = None;
+            if let Err(error) = self.database.remember_closed(&self.project.root) {
+                eprintln!("save last closed project: {error}");
+            }
+            crate::lifecycle::forget(self.view_id,cx);
             self.terminals.clear();
             return true;
         }
         // 从托盘退出失败时，先恢复窗口再显示处理选项。
-        if self.tray.take().is_some() {
-            crate::tray::show_window(w);
-        }
+        self.restore_window(w,cx);
         let detail = match self.failure.as_deref() {
             Some("WORKSPACE_CONFLICT") => self.t("conflict"),
             _ => self.failure.clone().unwrap_or_default(),
@@ -750,7 +791,8 @@ impl Workbench {
                                 .text_size(px(ui::tokens::TEXT_LABEL))
                                 .text_color(t.tertiary)
                                 .child(self.bg_label("closeStopDescription")),
-                        ),
+                        )
+                        .child(ui::muted(t, self.t("lastClosedHint"))),
                 )
                 .child(
                     ui::row()
@@ -758,17 +800,7 @@ impl Workbench {
                         .gap_2()
                         .pt_1()
                         .cursor_pointer()
-                        .child(
-                            ui::row()
-                                .justify_center()
-                                .size(px(16.))
-                                .rounded(px(ui::tokens::RADIUS_SEGMENT))
-                                .border_1()
-                                .border_color(if remember { t.accent } else { t.border })
-                                .bg(if remember { t.accent } else { t.panel })
-                                .text_color(t.on_primary)
-                                .when(remember, |d| d.child(symbol("check", 11.))),
-                        )
+                        .child(ui::checkbox(t, remember))
                         .child(
                             div()
                                 .text_size(px(ui::tokens::TEXT_BODY))
@@ -806,11 +838,8 @@ impl Workbench {
                                 self.bg_label("closeNow"),
                             )
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                if remember {
-                                    this.project.preferences.close_behavior =
-                                        crate::database::CloseBehavior::Close;
-                                    this.project.preferences.confirm_close = false;
-                                    this.changed(cx);
+                                if remember && !this.set_close_behavior(crate::database::CloseBehavior::Close,cx) {
+                                    return;
                                 }
                                 this.quit_immediately(w, cx);
                             })),
@@ -824,11 +853,8 @@ impl Workbench {
                                 self.bg_label("keepRunning"),
                             )
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                if remember {
-                                    this.project.preferences.close_behavior =
-                                        crate::database::CloseBehavior::Background;
-                                    this.project.preferences.confirm_close = false;
-                                    this.changed(cx);
+                                if remember && !this.set_close_behavior(crate::database::CloseBehavior::Background,cx) {
+                                    return;
                                 }
                                 this.hide_to_tray(w, cx);
                             })),
@@ -1475,20 +1501,33 @@ impl Workbench {
     }
 
     pub(super) fn feedback_tip(&self, agent: Agent, activity: CliActivity, uuid: &str) -> String {
-        let label = self.feedback_label(activity);
+        self.format_feedback_tip(agent, self.feedback_for(activity, uuid))
+    }
+
+    pub(super) fn feedback_for(&self, activity: CliActivity, uuid: &str) -> SessionFeedback {
         let detail = match activity {
-            CliActivity::Permission => "permission",
-            CliActivity::WaitingInput => "input",
-            CliActivity::Error => match self
-                .session_status
-                .get(uuid)
-                .and_then(|s| s.last_event_type.as_deref())
-            {
-                Some("hook_error") => "hook",
-                None if !uuid.is_empty() && !self.attention.contains_key(uuid) => "start",
-                _ => "error",
-            },
-            _ => return label,
+            CliActivity::Permission => Some("permission"),
+            CliActivity::WaitingInput => Some("input"),
+            CliActivity::Error => Some(
+                match self
+                    .session_status
+                    .get(uuid)
+                    .and_then(|s| s.last_event_type.as_deref())
+                {
+                    Some("hook_error") => "hook",
+                    None if !uuid.is_empty() && !self.attention.contains_key(uuid) => "start",
+                    _ => "error",
+                },
+            ),
+            _ => None,
+        };
+        SessionFeedback { activity, detail }
+    }
+
+    pub(super) fn format_feedback_tip(&self, agent: Agent, feedback: SessionFeedback) -> String {
+        let label = self.feedback_label(feedback.activity);
+        let Some(detail) = feedback.detail else {
+            return label;
         };
         let text = self.labels["sessionDetail"][detail]
             .as_str()
@@ -1565,6 +1604,7 @@ mod tests {
             id: 1,
             agent,
             archived: false,
+            archived_at: None,
             last_used: 0,
             last_activity_at: None,
             created_at: 0,

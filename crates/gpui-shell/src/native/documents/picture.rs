@@ -70,7 +70,7 @@ pub(crate) struct Picture {
     pub(crate) rendered: Option<Arc<gpui::RenderImage>>,
     detail: Detail,
     error: Option<&'static str>,
-    natural: [f32; 2],
+    pub(crate) natural: [f32; 2],
     svg: Option<SharedString>,
     transparent: bool,
     mode: Mode,

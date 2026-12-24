@@ -1,13 +1,17 @@
+mod remote;
+pub(crate) mod selection;
+mod shield;
 use super::{model, Workbench};
 use crate::{
     shell::{symbol, tip},
     style::CODE,
     ui::{self, col, row_gap, ControlSize},
 };
-use gpui::{div, img, prelude::*, px, Context, Div, HighlightStyle, SharedString, StyledText};
+use gpui::{div, img, prelude::*, px, Context, Div, HighlightStyle, SharedString};
 use html5ever::tokenizer::{BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer};
 use pulldown_cmark::CodeBlockKind;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use shield::Shield;
 use std::{
     cell::RefCell,
     ops::Range,
@@ -30,7 +34,9 @@ pub struct Block {
 enum Part {
     Text(SharedString, Vec<Span>),
     Image(Arc<gpui::Image>, f32, f32),
-    Badge(SharedString),
+    Shield(Shield),
+    Remote(Arc<remote::Badge>, SharedString),
+    Alt(SharedString),
 }
 
 struct Span {
@@ -44,6 +50,7 @@ struct Reader<'a> {
     root: &'a Path,
     dir: &'a Path,
     remaining: u64,
+    badges: remote::Badges,
     blocks: Vec<Block>,
     block: Block,
     text: String,
@@ -144,8 +151,14 @@ impl Reader<'_> {
         self.flush_text();
         if let Some(part) = self.picture(src, width) {
             self.block.parts.push(part);
+        } else if let Some(shield) = Shield::parse(src) {
+            self.block.parts.push(Part::Shield(shield));
+        } else if let Some(badge) = self.badges.get(src) {
+            self.block
+                .parts
+                .push(Part::Remote(badge, alt.to_owned().into()));
         } else if !alt.is_empty() {
-            self.block.parts.push(Part::Badge(alt.to_owned().into()));
+            self.block.parts.push(Part::Alt(alt.to_owned().into()));
         }
     }
 
@@ -251,6 +264,7 @@ pub(super) fn markdown(text: &str, root: &Path, dir: &Path) -> Vec<Block> {
         root,
         dir,
         remaining: 24 * 1024 * 1024,
+        badges: Default::default(),
         blocks: vec![],
         block: Block::default(),
         text: String::new(),
@@ -380,7 +394,7 @@ impl Workbench {
         &self,
         tab: &model::Tab,
         text: &SharedString,
-        blocks: &[Block],
+        blocks: &Arc<Vec<Block>>,
         width: f32,
         cx: &Context<Self>,
     ) -> Div {
@@ -423,23 +437,30 @@ impl Workbench {
         }
         let mut body = div().flex().flex_1().min_h_0().min_w_0();
         if state.mode != Mode::Preview {
+            let mut source = selection::TextMap::new(self, id, true, blocks);
+            let raw = source.text(0, text, std::iter::empty());
             body = body.child(
-                div()
-                    .id(("md-source", id))
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_scroll()
-                    .when(state.mode == Mode::Split, |d| {
-                        d.border_r_1().border_color(t.card_border)
-                    })
-                    .p_4()
-                    .font_family(CODE)
-                    .text_size(px(14.))
-                    .line_height(px(22.))
-                    .child(text.clone()),
+                source.bind(
+                    div()
+                        .id(("md-source", id))
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_scroll()
+                        .when(state.mode == Mode::Split, |d| {
+                            d.border_r_1().border_color(t.card_border)
+                        })
+                        .p_4()
+                        .font_family(CODE)
+                        .text_size(px(14.))
+                        .line_height(px(22.))
+                        .child(raw),
+                    self,
+                    cx,
+                ),
             );
         }
         if state.mode != Mode::Source {
+            let mut map = selection::TextMap::new(self, id, false, blocks);
             let pane = if state.mode == Mode::Split {
                 width * 0.5
             } else {
@@ -505,12 +526,11 @@ impl Workbench {
                                 })),
                         )
                         .when(open, |d| {
-                            d.child(
-                                code()
-                                    .id(("yaml", id))
-                                    .overflow_x_scroll()
-                                    .child(yaml.clone()),
-                            )
+                            d.child(code().id(("yaml", id)).overflow_x_scroll().child(map.text(
+                                idx,
+                                yaml,
+                                std::iter::empty(),
+                            )))
                         })
                 } else if b.code {
                     panel()
@@ -523,7 +543,7 @@ impl Workbench {
                             )
                         })
                         .child(
-                            self.fill_block(code(), b, content_width, idx, cx)
+                            self.fill_block(code(), b, content_width, idx, &mut map, cx)
                                 .id(("md-code", idx))
                                 .overflow_x_scroll(),
                         )
@@ -552,19 +572,23 @@ impl Workbench {
                                 .border_color(t.accent)
                                 .text_color(t.muted)
                         });
-                    self.fill_block(base, b, content_width, idx, cx)
+                    self.fill_block(base, b, content_width, idx, &mut map, cx)
                 };
                 article = article.child(block);
             }
             body = body.child(
-                div()
-                    .id(("md-preview", id))
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_y_scroll()
-                    .px(px(pad))
-                    .pt_4()
-                    .child(article),
+                map.bind(
+                    div()
+                        .id(("md-preview", id))
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .px(px(pad))
+                        .pt_4()
+                        .child(article),
+                    self,
+                    cx,
+                ),
             );
         }
         col()
@@ -575,12 +599,13 @@ impl Workbench {
             .child(body)
     }
 
-    pub(super) fn fill_block(
+    fn fill_block(
         &self,
         mut row: Div,
         b: &Block,
         width: f32,
         idx: usize,
+        map: &mut selection::TextMap,
         cx: &Context<Self>,
     ) -> Div {
         let t = self.theme;
@@ -594,6 +619,14 @@ impl Workbench {
             row = row.justify_center().text_center().py_2();
         }
         for (i, part) in b.parts.iter().enumerate() {
+            let fallback = |s: &SharedString| {
+                div()
+                    .rounded_sm()
+                    .px_2()
+                    .bg(t.app)
+                    .text_color(t.text)
+                    .child(s.clone())
+            };
             match part {
                 Part::Image(image, w, ratio) => {
                     let w = w.min((width - 32.).max(1.)).min(1600. / ratio);
@@ -604,19 +637,20 @@ impl Workbench {
                             .object_fit(gpui::ObjectFit::Contain),
                     );
                 }
-                Part::Badge(s) => {
-                    row = row.child(
-                        div()
-                            .rounded_sm()
-                            .px_2()
-                            .bg(t.app)
-                            .text_color(t.text)
-                            .child(s.clone()),
-                    )
+                Part::Shield(shield) => row = row.child(shield.render()),
+                Part::Remote(badge, alt) => {
+                    if let Some(shield) = badge.load(&self.project.preferences.network_proxy, cx) {
+                        row = row.child(shield.render());
+                    } else if !alt.is_empty() {
+                        row = row.child(fallback(alt));
+                    }
                 }
+                Part::Alt(s) => row = row.child(fallback(s)),
                 Part::Text(text, spans) => {
-                    let styled =
-                        StyledText::new(text.clone()).with_highlights(spans.iter().map(|s| {
+                    let styled = map.text(
+                        idx,
+                        text,
+                        spans.iter().map(|s| {
                             (
                                 s.range.clone(),
                                 HighlightStyle {
@@ -632,7 +666,8 @@ impl Workbench {
                                     ..Default::default()
                                 },
                             )
-                        }));
+                        }),
+                    );
                     let (ranges, links): (Vec<_>, Vec<_>) = spans
                         .iter()
                         .filter_map(|s| Some((s.range.clone(), s.link.clone()?)))
@@ -647,8 +682,11 @@ impl Workbench {
                                 styled,
                             )
                             .on_click(ranges, move |n, _, cx| {
-                                let _ =
-                                    view.update(cx, |this, cx| this.file((*links[n]).clone(), cx));
+                                let _ = view.update(cx, |this, cx| {
+                                    if !this.markdown_drag_selected() {
+                                        this.file((*links[n]).clone(), cx);
+                                    }
+                                });
                             }),
                         );
                     }
@@ -665,7 +703,8 @@ impl Block {
         self.parts
             .iter()
             .filter_map(|p| match p {
-                Part::Text(s, _) | Part::Badge(s) => Some(s.as_ref()),
+                Part::Text(s, _) | Part::Alt(s) | Part::Remote(_, s) => Some(s.as_ref()),
+                Part::Shield(shield) => Some(shield.text.as_ref()),
                 Part::Image(..) => None,
             })
             .collect()

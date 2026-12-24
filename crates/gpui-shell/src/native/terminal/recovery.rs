@@ -177,8 +177,10 @@ fn save(dir: &Path, name: &str, data: &[u8], limit: u64) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) type HistoryWriter = mpsc::Sender<Option<mpsc::Sender<bool>>>;
+
 pub(super) struct Recorder {
-    stop: mpsc::Sender<()>,
+    stop: HistoryWriter,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Recorder {
@@ -191,16 +193,18 @@ impl Recorder {
         grid: Grid,
         output: Arc<AtomicBool>,
     ) -> Option<Self> {
-        let (stop, rx) = mpsc::channel();
+        let (stop, rx) = mpsc::channel::<Option<mpsc::Sender<bool>>>();
         let worker = thread::Builder::new()
             .name("terminal-history".into())
             .spawn(move || {
                 let mut saved = None;
                 loop {
-                    let done = !matches!(
-                        rx.recv_timeout(Duration::from_secs(5)),
-                        Err(mpsc::RecvTimeoutError::Timeout)
-                    );
+                    let (done, reply) = match rx.recv_timeout(Duration::from_secs(5)) {
+                        Ok(Some(reply)) => (false, Some(reply)),
+                        Err(mpsc::RecvTimeoutError::Timeout) => (false, None),
+                        _ => (true, None),
+                    };
+                    let mut ok = true;
                     if output.load(Ordering::Acquire) {
                         let Ok(parser) = grid.lock() else { break };
                         let revision = parser.revision;
@@ -210,9 +214,14 @@ impl Recorder {
                             if let Some(data) = capture(screen) {
                                 if save(&dir, &name, &data, TOTAL).is_ok() {
                                     saved = Some(revision);
+                                } else {
+                                    ok = false;
                                 }
                             }
                         }
+                    }
+                    if let Some(reply) = reply {
+                        let _ = reply.send(ok);
                     }
                     if done {
                         break;
@@ -228,13 +237,16 @@ impl Recorder {
 }
 impl Drop for Recorder {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        let _ = self.stop.send(None);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
 impl Terminal {
+    pub(crate) fn history_writer(&self) -> Option<HistoryWriter> {
+        self.recorder.as_ref().map(|r| r.stop.clone())
+    }
     pub(crate) fn record_history(&mut self, root: &Path, uuid: &str) {
         self.recorder = Recorder::start(
             root.to_owned(),
@@ -399,6 +411,30 @@ mod tests {
         );
         grid.screen_mut().set_scrollback(LINES);
         assert_eq!(grid.screen().contents(), "one\ntwo\nthree");
+        Ok(())
+    }
+    #[test]
+    fn exit_acknowledges_history_write_failures_before_stopping() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let invalid = dir.path().join("file");
+        fs::write(&invalid, b"file")?;
+        let p = Process::history(3, 20, LINES, b"output");
+        p.output.store(true, Ordering::Release);
+        let recorder = Recorder::in_directory(
+            invalid.clone(),
+            "session".into(),
+            p.grid.clone(),
+            p.output.clone(),
+        )
+        .expect("recorder");
+        for expected in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            recorder.stop.send(Some(tx)).expect("flush");
+            assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(expected));
+            if !expected {
+                fs::remove_file(&invalid)?;
+            }
+        }
         Ok(())
     }
     #[test]

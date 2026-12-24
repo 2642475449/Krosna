@@ -1,14 +1,15 @@
 //! 辅助停靠栏跨项目任务监控视图（复用原版 `TaskMonitorPopover` 语义）。
-use crate::ui::JoinRows;
 use super::{
     hook_ingest::CliActivity,
     hook_ingest_core,
     model::Agent,
     shell::{agent_icon, symbol, tip},
     terminal::Status,
+    terminal_sessions::SessionFeedback,
     ui::{self, col, row, ControlSize},
     Workbench,
 };
+use crate::ui::JoinRows;
 use gpui::{div, prelude::*, px, App, Context, Div, FontWeight, Rgba};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ pub(crate) struct MonitoredTask {
     pub session_id: usize,
     pub agent: Agent,
     pub label: String,
-    pub activity: Option<CliActivity>,
+    pub feedback: Option<SessionFeedback>,
     pub active: bool,
 }
 
@@ -63,7 +64,7 @@ fn summarize(projects: &[MonitoredProject]) -> TaskSummary {
     };
     for p in projects {
         for task in &p.tasks {
-            match task.activity {
+            match task.feedback.map(|f| f.activity) {
                 Some(CliActivity::Starting | CliActivity::Running) => s.running += 1,
                 Some(CliActivity::Permission | CliActivity::WaitingInput) => s.waiting += 1,
                 Some(CliActivity::Completed { unread, .. }) => {
@@ -91,11 +92,7 @@ fn sort_projects(projects: &mut [MonitoredProject]) {
 
 fn stat_pill(t: crate::style::Theme, color: Option<Rgba>, count: usize, unit: String) -> Div {
     let (bg, border, fg) = match color {
-        Some(c) => (
-            Rgba { a: 0.12, ..c },
-            Rgba { a: 0.28, ..c },
-            c,
-        ),
+        Some(c) => (Rgba { a: 0.12, ..c }, Rgba { a: 0.28, ..c }, c),
         None => (t.hover, t.border, t.muted),
     };
     row()
@@ -125,7 +122,7 @@ impl Workbench {
             .to_owned()
     }
 
-    pub(super) fn snapshot_current_project_tasks(&mut self) {
+    pub(super) fn snapshot_current_project_tasks(&mut self, cx: &App) {
         let m = &self.project.model;
         let mut seen = HashSet::new();
         let mut list = Vec::new();
@@ -149,6 +146,15 @@ impl Workbench {
                 });
             }
         }
+        let root = &self.project.root;
+        list.retain(|task| {
+            self.terminals
+                .get(root)
+                .is_some_and(|terms| terms.contains_key(&task.session_id))
+                || self
+                    .resolve_activity_for(root, task.session_id, &task.session_uuid, cx)
+                    .is_some()
+        });
         if list.is_empty() {
             self.task_snapshots.remove(&self.project.root);
         } else {
@@ -194,6 +200,21 @@ impl Workbench {
     }
 
     pub(super) fn collect_monitored_projects(&self, cx: &App) -> Vec<MonitoredProject> {
+        let mut projects = self.local_monitored_projects(cx);
+        for peer in self.other_workbenches(cx) {
+            for mut project in peer.read(cx).local_monitored_projects(cx) {
+                project.is_current = false;
+                for task in &mut project.tasks {
+                    task.active = false;
+                }
+                projects.push(project);
+            }
+        }
+        sort_projects(&mut projects);
+        projects
+    }
+
+    fn local_monitored_projects(&self, cx: &App) -> Vec<MonitoredProject> {
         let mut projects = Vec::new();
         let current_root = self.project.root.clone();
         let m = &self.project.model;
@@ -202,29 +223,11 @@ impl Workbench {
         // 1. 当前项目（实时读取打开的 AI 智能体标签）
         let mut seen = HashSet::new();
         let mut current_tasks = Vec::new();
-        for pane in &m.panes {
-            for tab in &pane.tabs {
-                let Some(sid) = tab.session else { continue };
-                if !seen.insert(sid) {
-                    continue;
-                }
-                let Some(session) = m.session(sid) else {
-                    continue;
-                };
-                if session.archived || matches!(session.agent, Agent::PowerShell | Agent::Cmd) {
-                    continue;
-                }
-                let activity = self.session_feedback(session, cx);
-                current_tasks.push(MonitoredTask {
-                    session_id: sid,
-                    agent: session.agent,
-                    label: session.label(),
-                    activity,
-                    active: active_session == Some(sid),
-                });
-            }
-        }
-        for sid in self.chrome.docks.aux_sessions() {
+        let main_sessions = m
+            .panes
+            .iter()
+            .flat_map(|p| p.tabs.iter().filter_map(|t| t.session));
+        for sid in main_sessions.chain(self.chrome.docks.aux_sessions()) {
             if !seen.insert(sid) {
                 continue;
             }
@@ -239,7 +242,7 @@ impl Workbench {
                 session_id: sid,
                 agent: session.agent,
                 label: session.label(),
-                activity,
+                feedback: activity.map(|a| self.feedback_for(a, &session.session_uuid)),
                 active: active_session == Some(sid),
             });
         }
@@ -258,16 +261,13 @@ impl Workbench {
             }
         }
         for (root, terms) in &self.terminals {
-            if *root != current_root && terms.values().any(|t| t.read(cx).status.running()) {
+            if *root != current_root && !terms.is_empty() {
                 bg_roots.insert(root.clone());
             }
         }
         for root in bg_roots {
-            let Some(cached) = self.task_snapshots.get(&root) else {
-                continue;
-            };
             let mut tasks = Vec::new();
-            for meta in cached {
+            for meta in self.task_snapshots.get(&root).into_iter().flatten() {
                 let term_running = self
                     .terminals
                     .get(&root)
@@ -280,12 +280,18 @@ impl Workbench {
                         session_id: meta.session_id,
                         agent: meta.agent,
                         label: meta.label.clone(),
-                        activity,
+                        feedback: activity.map(|a| self.feedback_for(a, &meta.session_uuid)),
                         active: false,
                     });
                 }
             }
-            if !tasks.is_empty() {
+            // 普通终端没有智能体任务行，也要提供项目级释放入口。
+            if !tasks.is_empty()
+                || self
+                    .terminals
+                    .get(&root)
+                    .is_some_and(|terms| !terms.is_empty())
+            {
                 projects.push(MonitoredProject {
                     name: project_display_name(&root),
                     root,
@@ -295,7 +301,6 @@ impl Workbench {
             }
         }
 
-        sort_projects(&mut projects);
         projects
     }
 
@@ -401,6 +406,50 @@ impl Workbench {
                         .child(self.tm_label("current")),
                 );
             }
+            if self.background_owner(&project.root, cx).is_some() {
+                let target = project.root.clone();
+                header = header.child(
+                    ui::icon_button(
+                        t,
+                        (
+                            if embedded {
+                                "aux-detach"
+                            } else {
+                                "monitor-detach"
+                            },
+                            pi,
+                        ),
+                        ControlSize::IconSm,
+                        symbol("external", 13.),
+                    )
+                    .tooltip(tip(self.t("detachProject"), t))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.detach_project(target.clone(), cx);
+                    })),
+                );
+            }
+            let root = project.root.clone();
+            header = header.child(
+                ui::icon_button(
+                    t,
+                    (
+                        if embedded {
+                            "aux-project-close"
+                        } else {
+                            "monitor-project-close"
+                        },
+                        pi,
+                    ),
+                    ControlSize::IconSm,
+                    symbol("close", 12.),
+                )
+                .tooltip(tip(self.tm_label("closeProject"), t))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.request_monitor_close(root.clone(), cx);
+                })),
+            );
             section = section.child(header);
 
             if project.tasks.is_empty() {
@@ -434,16 +483,19 @@ impl Workbench {
                     let dot_id = if embedded { "aux-tm-dot" } else { "tm-dot" };
                     let close_id = if embedded { "aux-tm-close" } else { "tm-close" };
 
-                    if let Some(activity) = task.activity {
+                    let feedback = task
+                        .feedback
+                        .map(|f| (f.activity, self.format_feedback_tip(task.agent, f)));
+                    if let Some((activity, text)) = &feedback {
                         right_slot = right_slot.child(
-                            div()
-                                .group_hover(group_name, |s| s.invisible())
-                                .child(ui::session_status_indicator(
+                            div().group_hover(group_name, |s| s.invisible()).child(
+                                ui::session_status_indicator(
                                     t,
                                     (dot_id, pi * 1000 + ti),
-                                    activity,
-                                    self.feedback_tip(task.agent, activity, ""),
-                                )),
+                                    *activity,
+                                    text.clone(),
+                                ),
+                            ),
                         );
                     }
 
@@ -465,15 +517,9 @@ impl Workbench {
                                 )
                                 .tooltip(tip(close_tip, t))
                                 .on_click(cx.listener(
-                                    move |this, _, w, cx| {
+                                    move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.close_monitored_task(
-                                            &close_root,
-                                            sid,
-                                            is_current,
-                                            w,
-                                            cx,
-                                        );
+                                        this.close_monitored_task(&close_root, sid, is_current, cx);
                                     },
                                 )),
                             ),
@@ -482,9 +528,7 @@ impl Workbench {
                     section = section.child(
                         row()
                             .id((row_id, pi * 1000 + ti))
-                            .when_some(task.activity, |d, state| {
-                                d.tooltip(tip(self.feedback_tip(task.agent, state, ""), t))
-                            })
+                            .when_some(feedback, |d, (_, text)| d.tooltip(tip(text, t)))
                             .join_rows(
                                 group_name,
                                 ti,
@@ -543,7 +587,20 @@ impl Workbench {
         self.focus.focus(w, cx);
     }
 
-    fn navigate_monitored_task(&mut self, root: PathBuf, sid: usize, cx: &mut Context<Self>) {
+    pub(super) fn navigate_monitored_task(
+        &mut self,
+        root: PathBuf,
+        sid: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(peer) = self.owner(&root, cx) {
+            self.focus_peer(
+                peer,
+                move |other, cx| other.navigate_monitored_task(root, sid, cx),
+                cx,
+            );
+            return;
+        }
         if self.project.root != root {
             self.switch(root.clone(), cx);
             if self.project.root != root {
@@ -563,28 +620,151 @@ impl Workbench {
         self.changed(cx);
     }
 
-    fn close_monitored_task(
+    pub(super) fn request_monitor_close(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.chrome.menu = None;
+        if let Some(peer) = self.owner(&root, cx) {
+            self.focus_peer(
+                peer,
+                move |other, cx| other.confirm_monitor_close(root, cx),
+                cx,
+            );
+        } else {
+            self.confirm_monitor_close(root, cx);
+        }
+        cx.notify();
+    }
+
+    fn confirm_monitor_close(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if !self.owns(&root)
+            || crate::project_windows::opening(cx)
+            || self.editors.exit.is_some()
+            || self.chrome.confirm.is_some()
+            || self.chrome.close_dialog.is_some()
+            || self.chrome.project_open.is_some()
+            || self.chrome.project_form.is_some()
+            || crate::lifecycle::exiting(cx)
+        {
+            self.toast(ui::Toast::Warning, self.tm_label("closeProjectFailed"), cx);
+            return;
+        }
+        if self.project.root == root && self.background_root().is_none() {
+            // 即使偏好为隐藏，也允许从监控面板明确关闭项目，默认不改偏好。
+            self.chrome.close_dialog = Some(false);
+            cx.notify();
+            return;
+        }
+        let detail = self
+            .t("stopProjectHint")
+            .replace("{{path}}", &root.display().to_string());
+        self.show_confirm(
+            self.tm_label("closeProject"),
+            Some(detail),
+            self.t("cancel"),
+            self.tm_label("closeProject"),
+            crate::confirm::ConfirmTone::Danger,
+            move |this, w, cx| {
+                if !this.owns(&root) || crate::lifecycle::exiting(cx) {
+                    return;
+                }
+                if this.project.root == root {
+                    this.editors.exit = Some(crate::editor::Exit::CloseProject);
+                    if !this.drain_editors() {
+                        this.editors.exit = None;
+                        this.finish_monitor_close(w, cx);
+                    }
+                } else {
+                    this.release_background(&root, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn background_root(&self) -> Option<PathBuf> {
+        self.terminals
+            .iter()
+            .filter(|(_, terms)| !terms.is_empty())
+            .map(|(root, _)| root)
+            .chain(self.task_snapshots.keys())
+            .filter(|p| **p != self.project.root)
+            .min_by_key(|p| !p.is_dir())
+            .cloned()
+    }
+
+    pub(super) fn finish_monitor_close(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(next) = self.background_root() else {
+            self.quit_immediately(w, cx);
+            return;
+        };
+        let root = self.project.root.clone();
+        self.switch(next.clone(), cx);
+        if self.project.root == next {
+            self.release_background(&root, cx);
+        } else {
+            self.toast(ui::Toast::Error, self.tm_label("closeProjectFailed"), cx);
+        }
+    }
+
+    fn release_background(&mut self, root: &Path, cx: &mut Context<Self>) {
+        if root == self.project.root {
+            return;
+        }
+        let mut uuids = HashSet::new();
+        if let Some(tasks) = self.task_snapshots.remove(root) {
+            uuids.extend(tasks.into_iter().map(|m| m.session_uuid));
+        }
+        self.runners.remove(root);
+        if let Some(terms) = self.terminals.remove(root) {
+            crate::persistence::wake_restore(cx);
+            for term in terms.into_values() {
+                uuids.insert(term.read(cx).session_uuid().to_owned());
+                term.read(cx).stop();
+            }
+        }
+        for uuid in uuids.into_iter().filter(|s| !s.is_empty()) {
+            self.session_status.remove(&uuid);
+            self.attention.remove(&uuid);
+            if let Some(server) = &self.hook_ingest {
+                server.runtime.reset_session(&uuid);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_monitored_task(
         &mut self,
         root: &Path,
         sid: usize,
         is_current: bool,
-        _w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(peer) = self.owner(root, cx) {
+            let path = root.to_owned();
+            peer.update(cx, |other, cx| {
+                other.close_local_task(&path, sid, other.project.root == path, cx);
+            });
+            cx.notify();
+            return;
+        }
+        self.close_local_task(root, sid, is_current, cx);
+    }
+
+    fn close_local_task(
+        &mut self,
+        root: &Path,
+        sid: usize,
+        is_current: bool,
         cx: &mut Context<Self>,
     ) {
         if is_current {
             self.remove_process(sid, false, cx);
             // 若该会话在当前窗格标签中打开，一并关闭其标签
-            let target = self
-                .project
-                .model
-                .panes
-                .iter()
-                .find_map(|p| {
-                    p.tabs
-                        .iter()
-                        .position(|tab| tab.session == Some(sid))
-                        .map(|idx| (p.id, idx))
-                });
+            let target = self.project.model.panes.iter().find_map(|p| {
+                p.tabs
+                    .iter()
+                    .position(|tab| tab.session == Some(sid))
+                    .map(|idx| (p.id, idx))
+            });
             if let Some((pane_id, idx)) = target {
                 self.close_tab(pane_id, idx, cx);
             }
@@ -629,14 +809,20 @@ mod tests {
                         session_id: 1,
                         agent: Agent::Claude,
                         label: "Claude 10:00:00".into(),
-                        activity: Some(CliActivity::Running),
+                        feedback: Some(SessionFeedback {
+                            activity: CliActivity::Running,
+                            detail: None,
+                        }),
                         active: false,
                     },
                     MonitoredTask {
                         session_id: 2,
                         agent: Agent::Codex,
                         label: "Codex 10:01:00".into(),
-                        activity: Some(CliActivity::Permission),
+                        feedback: Some(SessionFeedback {
+                            activity: CliActivity::Permission,
+                            detail: Some("permission"),
+                        }),
                         active: false,
                     },
                 ],
@@ -650,9 +836,12 @@ mod tests {
                         session_id: 3,
                         agent: Agent::Claude,
                         label: "Claude 10:02:00".into(),
-                        activity: Some(CliActivity::Completed {
-                            unread: true,
-                            seen_until_ms: None,
+                        feedback: Some(SessionFeedback {
+                            activity: CliActivity::Completed {
+                                unread: true,
+                                seen_until_ms: None,
+                            },
+                            detail: None,
                         }),
                         active: true,
                     },
@@ -660,7 +849,10 @@ mod tests {
                         session_id: 4,
                         agent: Agent::Qoder,
                         label: "Qoder 10:03:00".into(),
-                        activity: Some(CliActivity::Error),
+                        feedback: Some(SessionFeedback {
+                            activity: CliActivity::Error,
+                            detail: Some("error"),
+                        }),
                         active: false,
                     },
                 ],

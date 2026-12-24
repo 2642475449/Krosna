@@ -4,8 +4,8 @@ use crate::{
     git::{
         self,
         details::{self, GraphRef, RefKind},
+        history_file::{status_badge, GRAPH_SELECTION_ALPHA},
         log::Detail,
-        Action,
     },
     layout::Rect,
     shell::{symbol, tip, Popup},
@@ -16,7 +16,7 @@ use gpui::{
     canvas, point, prelude::*, px, rgb, Context, Div, FontWeight,
     MouseButton, PathBuilder, Rgba, ScrollHandle, Task,
 };
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 const ROW_HEIGHT: f32 = 22.;
 const HOVER_OPEN_DELAY_MS: u64 = 240;
@@ -196,28 +196,6 @@ fn lane_lines(lanes: &[u32], columns: usize, height: f32) -> Div {
         )
         .size_full(),
     )
-}
-
-fn split_git_path(path: &str) -> (String, String) {
-    let normalized = path.replace('\\', "/");
-    let parts: Vec<&str> = normalized.split('/').collect();
-    let file_name = parts.last().copied().unwrap_or(normalized.as_str()).to_owned();
-    let parent = if parts.len() > 1 {
-        parts[..parts.len() - 1].join("\\")
-    } else {
-        String::new()
-    };
-    (file_name, parent)
-}
-
-fn file_status_color(status: char, t: Theme) -> Rgba {
-    match status {
-        'A' => t.green,
-        'D' | '?' => t.danger,
-        'R' | 'C' => t.accent,
-        'T' | 'U' => t.yellow,
-        _ => t.yellow,
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -832,54 +810,42 @@ impl Workbench {
                     } else if let Ok(oid) = git2::Oid::from_str(id) {
                         for (fi, file) in detail.files.iter().enumerate() {
                             visual_row += 1;
-                            let (file_name, parent_dir) = split_git_path(&file.path);
+                            let (file_name, parent_dir) = file.path_parts();
                             let file_key = format!("{id}:{}", file.path);
                             let is_selected = gs.selected_file.as_deref() == Some(file_key.as_str());
                             let deleted = file.status == 'D';
-                            let status_color = file_status_color(file.status, t);
-                            let action =
-                                Action::ShowFile(oid, file.path.clone(), file.old.clone());
-                            let tooltip_text = match &file.old {
-                                Some(old) => format!("{old} → {}", file.path),
-                                None => file.path.clone(),
-                            };
+                            let action = file.show_at(oid);
                             list = list.child(
                                 ui::row()
                                     .h(px(ROW_HEIGHT))
                                     .px(px(ROW_HORIZONTAL_INSET))
                                     .child(lane_lines(lanes, cols, ROW_HEIGHT))
                                     .child(
-                                        ui::row()
-                                            .id(("graph-file", i * 10000 + fi))
+                                        file.history_row(t, ("graph-file", i * 10000 + fi))
                                             .flex_1()
-                                            .min_w_0()
                                             .h(px(ROW_HEIGHT))
                                             .ml(px(8.))
                                             .px(px(4.))
                                             .gap(px(5.))
                                             .rounded(px(3.))
-                                            .cursor_pointer()
                                             .when(is_selected, |d| {
-                                                d.bg(Rgba { a: 0.14, ..t.accent })
-                                                    .border_1()
-                                                    .border_color(Rgba { a: 0.55, ..t.accent })
+                                                d.bg(Rgba {
+                                                    a: GRAPH_SELECTION_ALPHA,
+                                                    ..t.accent
+                                                })
+                                                .border_1()
+                                                .border_color(Rgba { a: 0.55, ..t.accent })
                                             })
                                             .when(!is_selected, |d| {
                                                 d.hover(move |s| s.bg(t.hover))
                                             })
-                                            .tooltip(tip(tooltip_text, t))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 this.tools.graph_state.selected_file =
                                                     Some(file_key.clone());
                                                 this.open_comparison(action.clone(), cx);
                                             }))
-                                            .child(crate::file_icons::icon(
-                                                Path::new(&file_name),
-                                                false,
-                                                false,
-                                                t,
-                                            ))
+                                            .child(file.icon(t))
                                             .child(
                                                 ui::row()
                                                     .flex_1()
@@ -920,16 +886,7 @@ impl Workbench {
                                                     }),
                                             )
                                             .child(
-                                                div()
-                                                    .flex_none()
-                                                    .w(px(16.))
-                                                    .flex()
-                                                    .justify_center()
-                                                    .font_family(CODE)
-                                                    .text_size(px(11.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(status_color)
-                                                    .child(file.status.to_string()),
+                                                status_badge(t, file.status).flex().justify_center(),
                                             ),
                                     ),
                             );

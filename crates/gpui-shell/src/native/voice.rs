@@ -4,9 +4,9 @@ mod overlay;
 mod platform;
 mod service;
 mod trigger;
-pub(crate) use overlay::VoiceOverlaySlot;
 use super::{database::Database, input::Input, style::Theme, Workbench};
 use gpui::{AppContext, Context, Entity};
+pub(crate) use overlay::VoiceOverlaySlot;
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{
@@ -42,7 +42,6 @@ pub struct Config {
     pub style: usize,
     pub instructions: String,
     pub terminal: bool,
-    pub global: bool,
     pub visible: bool,
 }
 impl Default for Config {
@@ -59,7 +58,6 @@ impl Default for Config {
             style: 0,
             instructions: String::new(),
             terminal: false,
-            global: false,
             visible: true,
         }
     }
@@ -116,8 +114,7 @@ pub struct Voice {
     loaded_stored: [Option<String>; 2],
     pub message: String,
     pub failed_global: bool,
-    hotkey: Option<mpsc::Sender<String>>,
-    binding: String,
+    isolated: bool,
     pub busy: bool,
     pub recording: bool,
     mic_ready: bool,
@@ -134,6 +131,72 @@ impl Drop for Voice {
     }
 }
 const STORED_MASK: &str = "••••••••••••";
+
+struct Hotkey {
+    tx: mpsc::Sender<String>,
+    binding: String,
+    failed: bool,
+}
+impl gpui::Global for Hotkey {}
+impl Hotkey {
+    fn start(cx: &mut gpui::App) {
+        let (tx, rx) = mpsc::channel();
+        let (events, pump) = async_channel::unbounded();
+        std::thread::spawn(move || platform::listen(rx, events));
+        cx.set_global(Self {
+            tx,
+            binding: String::new(),
+            failed: false,
+        });
+        cx.spawn(async move |cx| {
+            while let Ok(event) = pump.recv().await {
+                cx.update(|cx| {
+                    let views = crate::project_windows::views(cx);
+                    match event {
+                        Event::Registration(key, ok) => {
+                            let hotkey = cx.global_mut::<Self>();
+                            if key != hotkey.binding {
+                                return;
+                            }
+                            hotkey.failed = !ok;
+                            for view in views {
+                                view.update(cx, |_, cx| cx.notify());
+                            }
+                        }
+                        Event::Down(hwnd) if !cx.global::<Self>().binding.is_empty() => {
+                            if let Some(view) = views
+                                .iter()
+                                .find(|v| v.read(cx).window_active)
+                                .or_else(|| views.last())
+                            {
+                                view.update(cx, |this, cx| {
+                                    let start = !this.voice.busy;
+                                    this.voice_action(Mode::Record, Some(hwnd), cx);
+                                    this.voice.held = start && this.voice.recording;
+                                });
+                            }
+                        }
+                        Event::Up => {
+                            if let Some(view) = views.iter().find(|v| v.read(cx).voice.held) {
+                                view.update(cx, |this, cx| {
+                                    this.voice.held = false;
+                                    if this.voice.recording
+                                        && this.voice.started.elapsed()
+                                            >= Duration::from_millis(350)
+                                    {
+                                        this.stop_voice(false, cx);
+                                    }
+                                });
+                            }
+                        }
+                        _ => (),
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+}
 
 impl Voice {
     fn key_slot(id: usize) -> (usize, usize) {
@@ -171,9 +234,7 @@ impl Voice {
                 input.secret = false;
                 cx.notify();
             });
-        } else if self.configured[id]
-            && self.loaded_stored[slot].as_deref() == Some(text.trim())
-        {
+        } else if self.configured[id] && self.loaded_stored[slot].as_deref() == Some(text.trim()) {
             self.reset_key_field(id, cx);
         } else {
             self.fields[field].update(cx, |input, cx| {
@@ -225,44 +286,6 @@ impl Voice {
         });
         let isolated =
             std::env::args_os().any(|a| a == "--smoke" || a == "--temporary" || a == "--demo");
-        let hotkey = if isolated {
-            None
-        } else {
-            let (tx, rx) = mpsc::channel();
-            let (events, pump) = async_channel::unbounded();
-            std::thread::spawn(move || platform::listen(rx, events));
-            cx.spawn(async move |this, cx| {
-                while let Ok(e) = pump.recv().await {
-                    if this
-                        .update(cx, |this, cx| match e {
-                            Event::Registration(key, ok) if key == this.voice.binding => {
-                                this.voice.failed_global = !ok;
-                                cx.notify();
-                            }
-                            Event::Down(hwnd) if !this.voice.binding.is_empty() => {
-                                let start = !this.voice.busy;
-                                this.voice_action(Mode::Record, Some(hwnd), cx);
-                                this.voice.held = start && this.voice.recording;
-                            }
-                            Event::Up if this.voice.held => {
-                                this.voice.held = false;
-                                if this.voice.recording
-                                    && this.voice.started.elapsed() >= Duration::from_millis(350)
-                                {
-                                    this.stop_voice(false, cx);
-                                }
-                            }
-                            _ => (),
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
-            Some(tx)
-        };
         let mut voice = Self {
             config,
             fields,
@@ -270,8 +293,7 @@ impl Voice {
             loaded_stored: [None, None],
             message: String::new(),
             failed_global: false,
-            hotkey,
-            binding: String::new(),
+            isolated,
             busy: false,
             recording: false,
             mic_ready: false,
@@ -314,19 +336,46 @@ impl Workbench {
             }
         }
     }
-    pub fn sync_voice(&mut self) {
-        let key = if self.voice.config.global {
-            self.bindings.voice_key()
-        } else {
-            ""
-        };
-        if self.voice.binding != key {
-            self.voice.binding = key.into();
-            self.voice.failed_global = false;
-            if let Some(tx) = &self.voice.hotkey {
-                let _ = tx.send(key.into());
-            }
+    pub fn sync_voice(&mut self, cx: &mut Context<Self>) {
+        if self.voice.isolated || (!self.window_active && cx.has_global::<Hotkey>()) {
+            return;
         }
+        let key = self.bindings.global_voice_key();
+        if !cx.has_global::<Hotkey>() {
+            if key.is_empty() {
+                return;
+            }
+            Hotkey::start(cx);
+        }
+        if cx.global::<Hotkey>().binding != key {
+            let hotkey = cx.global_mut::<Hotkey>();
+            hotkey.binding = key.into();
+            hotkey.failed = hotkey.tx.send(key.into()).is_err();
+        }
+        self.voice.failed_global = cx.global::<Hotkey>().failed;
+    }
+    fn share_voice(&self, cx: &mut Context<Self>) {
+        self.share(cx, |peer, cx| {
+            let v = &mut peer.voice;
+            let next = &self.voice.config;
+            for (idx, old, new) in [
+                (1, &v.config.base, &next.base),
+                (3, &v.config.instructions, &next.instructions),
+            ] {
+                if old != new && v.fields[idx].read(cx).text() == *old {
+                    v.fields[idx].update(cx, |input, cx| input.set(new, cx));
+                }
+            }
+            let switched = v.config.provider != next.provider;
+            v.config.clone_from(next);
+            v.configured = self.voice.configured;
+            // 密钥只在原窗口提交；切换服务商时清空旧输入，避免跨服务商误用。
+            for id in [next.provider, 3] {
+                if (id != 3 && switched) || !v.has_key_draft(id, cx) {
+                    v.reset_key_field(id, cx);
+                }
+            }
+        });
     }
     pub fn apply_voice(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.save_voice(Some(mode), cx) {
@@ -379,7 +428,9 @@ impl Workbench {
         let ok = serde_json::to_string(&v.config)
             .is_ok_and(|s| self.database.save_voice_settings(&s).is_ok());
         self.voice.message = self.vt(if ok { "saved" } else { "saveError" });
-        if !ok {
+        if ok {
+            self.share_voice(cx);
+        } else {
             self.toast(crate::ui::Toast::Error, self.voice.message.clone(), cx);
         }
         cx.notify();
@@ -390,6 +441,7 @@ impl Workbench {
         if ok {
             self.voice.configured[id] = false;
             self.voice.reset_key_field(id, cx);
+            self.share_voice(cx);
             self.voice.message = self.vt("saved");
         } else {
             self.voice.message = self.vt("credential")
@@ -793,12 +845,19 @@ fn safe_delivery() {
 }
 
 #[test]
+fn legacy_global_switch_is_ignored() -> serde_json::Result<()> {
+    let config: Config = serde_json::from_str(r#"{"global":false,"terminal":true,"visible":false}"#)?;
+    assert!(config.terminal && !config.visible);
+    assert!(serde_json::to_value(config)?.get("global").is_none());
+    Ok(())
+}
+
+#[test]
 fn saved_voice_preferences_and_model_switching() -> std::result::Result<(), String> {
     let db = Database::connect(rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?)?;
     assert!(db.voice_settings()?.is_none());
     let mut c = Config {
         language: 3,
-        global: true,
         style: 2,
         ..Default::default()
     };
@@ -815,7 +874,7 @@ fn saved_voice_preferences_and_model_switching() -> std::result::Result<(), Stri
     let loaded: Config =
         serde_json::from_str(&db.voice_settings()?.ok_or("missing")?).map_err(|e| e.to_string())?;
     assert_eq!(loaded.model(), "gpt-4o-mini-transcribe");
-    assert!(loaded.global && loaded.style == 2);
+    assert_eq!(loaded.style, 2);
     Ok(())
 }
 

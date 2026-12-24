@@ -2,7 +2,7 @@ use crate::{
     shell::{symbol, Popup, MENU_CHROME_VERTICAL},
     ui, Workbench,
 };
-use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, Stateful, Window};
+use gpui::{div, prelude::*, px, Context, Div, Stateful, Window};
 
 const ITEMS: [(&str, &str); 6] = [
     ("openSession", "open-session"),
@@ -62,7 +62,7 @@ impl Workbench {
                 ui::menu_item_with_disabled(t, ("session-action", i), disabled)
                     .flex_shrink_0()
                     .text_size(px(ui::tokens::TEXT_BODY))
-                    .when(self.chrome.session_menu_index == Some(i), |row| {
+                    .when(self.chrome.menu_key == Some(key), |row| {
                         row.bg(t.hover)
                     })
                     .child(
@@ -72,11 +72,6 @@ impl Workbench {
                             .child(symbol(icon, 16.)),
                     )
                     .child(div().flex_1().truncate().child(self.t(label)))
-                    .on_mouse_move(cx.listener(|this, _, _, cx| {
-                        if this.chrome.session_menu_index.take().is_some() {
-                            cx.notify();
-                        }
-                    }))
                     .when(!disabled, |row| {
                         row.on_click(cx.listener(move |this, _, w, cx| {
                             if this.project.root == target {
@@ -89,37 +84,16 @@ impl Workbench {
         menu
     }
 
-    pub(super) fn session_menu_key(
-        &mut self,
-        id: usize,
-        key: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let first = usize::from(self.sidebar_session_active(id));
-        let last = ITEMS.len() - 1;
-        let current = self.chrome.session_menu_index;
-        match key {
-            "escape" => self.chrome.menu = None,
-            "down" | "tab" => {
-                self.chrome.session_menu_index =
-                    Some(current.filter(|i| *i < last).map_or(first, |i| i + 1))
-            }
-            "up" => {
-                self.chrome.session_menu_index =
-                    Some(current.filter(|i| *i > first).map_or(last, |i| i - 1))
-            }
-            "enter" => {
-                if let Some(i) = current {
-                    self.session_menu_action(id, ITEMS[i].0, w, cx);
-                }
-            }
-            _ => return,
+    pub(super) fn session_keys(&self, id: usize) -> Vec<Option<&'static str>> {
+        let mut keys: Vec<_> = ITEMS.iter().map(|(key, _)| Some(*key)).collect();
+        if self.sidebar_session_active(id) {
+            keys[0] = None;
         }
-        cx.notify();
+        keys.insert(4, None);
+        keys
     }
 
-    fn session_menu_action(
+    pub(super) fn session_menu_action(
         &mut self,
         id: usize,
         key: &str,
@@ -141,10 +115,7 @@ impl Workbench {
             "archiveSession" => self.stop_terminal(id, true, w, cx),
             "openInFileManager" => cx.open_with_system(&self.project.root),
             "copyProjectPath" => {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    self.project.root.display().to_string(),
-                ));
-                self.toast_copied(cx);
+                self.copy_path(&self.project.root, cx);
             }
             _ => {}
         }

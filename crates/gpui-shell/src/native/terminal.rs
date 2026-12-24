@@ -64,6 +64,7 @@ fn packed(r: u8, g: u8, b: u8) -> u32 {
 }
 
 pub struct Terminal {
+    pub(super) owner: Option<gpui::WeakEntity<crate::Workbench>>,
     pub(crate) integration: &'static str,
     readonly: bool,
     recorder: Option<recovery::Recorder>,
@@ -78,7 +79,7 @@ pub struct Terminal {
     cursor_off: bool,
     pub status: Status,
     palette: Palette,
-    labels: serde_json::Value,
+    labels: std::sync::Arc<serde_json::Value>,
     agent: Agent,
     hover_link: Option<links::Link>,
     verified: Option<bool>,
@@ -116,6 +117,35 @@ impl Terminal {
         }
     }
 
+    // 切出项目时立即释放视口和动画任务。解析器、历史和 PTY 仍由原实体持有。
+    pub(super) fn idle_compaction(&self) -> impl FnOnce() + Send + 'static {
+        let grid = std::sync::Arc::downgrade(&self.process.grid);
+        let visible = self.process.visible.clone();
+        move || {
+            if visible.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            if let Some(grid) = grid.upgrade() {
+                if let Ok(mut parser) = grid.try_lock() {
+                    parser.screen_mut().compact_history();
+                }
+            }
+        }
+    }
+    pub(super) fn park(&mut self) {
+        self.set_visible(false);
+        self.frame.borrow_mut().discard();
+        self.blink_job = None;
+        self.cursor_off = false;
+        self.search_job = None;
+        self.activation = None;
+        self.hover_link = None;
+        self.press = None;
+        self.pending_click = None;
+        self.external_drag = None;
+        self.blur = None;
+    }
+
     pub(super) fn set_visible(&self, visible: bool) {
         // 连续两次布局都未绘制的终端释放上个视口的缓存，保留完整解析器。
         if !self
@@ -140,7 +170,7 @@ impl Terminal {
     pub fn appearance(
         &mut self,
         palette: usize,
-        labels: serde_json::Value,
+        labels: std::sync::Arc<serde_json::Value>,
         cx: &mut Context<Self>,
     ) {
         self.palette = Palette::new(palette);
@@ -153,7 +183,7 @@ impl Terminal {
         agent: Agent,
         effort: usize,
         palette: usize,
-        labels: serde_json::Value,
+        labels: std::sync::Arc<serde_json::Value>,
         script: Option<String>,
         flags: Vec<&'static str>,
         session_args: Vec<String>,
@@ -258,7 +288,7 @@ impl Terminal {
         cwd: PathBuf,
         agent: Agent,
         palette: usize,
-        labels: serde_json::Value,
+        labels: std::sync::Arc<serde_json::Value>,
         prefs: &super::database::Preferences,
         readonly: bool,
         cx: &mut Context<Self>,
@@ -274,6 +304,7 @@ impl Terminal {
             leading: prefs.display.line_factor(),
             cursor_shape: prefs.display.cursor,
             blink: prefs.display.blink,
+            owner: None,
             blink_job: None,
             cursor_off: false,
             cwd,
@@ -560,6 +591,11 @@ impl Terminal {
         self.send(format!("\x1b[200~{clean}\x1b[201~"), cx);
         true
     }
+    pub(super) fn smoke_history_size(&self) -> (usize, usize) {
+        let grid = self.process.grid.lock().expect("smoke grid");
+        (grid.screen().history_len(), grid.screen().history_bytes())
+    }
+
     pub fn contains_output(&self, needle: &str) -> bool {
         self.process
             .grid

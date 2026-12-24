@@ -1,0 +1,311 @@
+use super::{error, log, run};
+use git2::{Oid, Repository};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+pub(crate) const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_FILE_LINES: usize = 40_000;
+const MAX_OVERVIEW_MARKS: usize = 2048;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LimitReason {
+    Bytes,
+    Lines,
+}
+
+#[derive(Clone)]
+pub(crate) struct Revision {
+    pub id: Oid,
+    pub path: String,
+    pub old: String,
+    pub kind: char,
+    pub title: String,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub date: String,
+}
+pub(crate) struct History {
+    pub root: PathBuf,
+    pub branches: Vec<String>,
+    pub rows: Vec<Revision>,
+    pub more: bool,
+}
+
+fn repo_relative_file(root: &Path, path: &Path) -> Result<String, String> {
+    let normalized = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let rel = normalized
+        .strip_prefix(root)
+        .or_else(|_| path.strip_prefix(root))
+        .map_err(|e| {
+            // Windows 下可能出现盘符大小写不一致，按小写前缀再兜底匹配一次。
+            let r = root.to_string_lossy().replace('\\', "/");
+            let p = normalized.to_string_lossy().replace('\\', "/");
+            let rl = r.to_lowercase();
+            let pl = p.to_lowercase();
+            if pl.starts_with(&rl) {
+                let tail = p[r.len()..].trim_start_matches('/');
+                if !tail.is_empty() {
+                    return tail.to_owned();
+                }
+            }
+            error(e)
+        });
+    match rel {
+        Ok(p) => Ok(p.to_string_lossy().replace('\\', "/")),
+        Err(tail_or_err) => {
+            if !tail_or_err.contains("prefix not found") && !tail_or_err.is_empty() {
+                Ok(tail_or_err)
+            } else {
+                Err(tail_or_err)
+            }
+        }
+    }
+}
+
+pub(crate) fn history(
+    path: &Path,
+    branch: &str,
+    follow: bool,
+    limit: usize,
+    skip: usize,
+) -> Result<History, String> {
+    let repo = Repository::discover(path.parent().ok_or("path")?).map_err(error)?;
+    let root = dunce::canonicalize(repo.workdir().ok_or("bare")?).map_err(error)?;
+    let file = repo_relative_file(&root, path)?;
+    let mut branches = Vec::new();
+    for (b, _) in repo.branches(None).map_err(error)?.flatten() {
+        if b.get().symbolic_target().is_some() {
+            continue;
+        }
+        if let Ok(Some(name)) = b.name() {
+            if name.ends_with("/HEAD") || name == "HEAD" {
+                continue;
+            }
+            branches.push(name.to_owned());
+        }
+    }
+    let mut out = History {
+        root,
+        branches,
+        rows: vec![],
+        more: false,
+    };
+    if repo.is_empty().map_err(error)? {
+        return Ok(out);
+    }
+    let reference = if branch.is_empty() {
+        "--all".to_owned()
+    } else {
+        let branch = repo
+            .find_branch(branch, git2::BranchType::Local)
+            .or_else(|_| repo.find_branch(branch, git2::BranchType::Remote))
+            .map_err(error)?;
+        branch
+            .get()
+            .peel_to_commit()
+            .map_err(error)?
+            .id()
+            .to_string()
+    };
+    let count = format!("-{}", limit + 1);
+    let skip_arg = format!("--skip={skip}");
+    let mut args = vec![
+        "log",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--format=%H",
+        "--name-status",
+        "-z",
+    ];
+    if skip > 0 {
+        args.push(&skip_arg);
+    }
+    args.push(&count);
+    if follow {
+        args.push("--follow");
+    }
+    args.extend([reference.as_str(), "--", &file]);
+    let raw = run(&out.root, &args)?;
+    let mut parts = raw.split_terminator('\0');
+    while let Some(hash) = parts.next() {
+        if out.rows.len() == limit {
+            out.more = true;
+            break;
+        }
+        let id = Oid::from_str(hash.trim()).map_err(error)?;
+        let Some(kind) = parts.next().and_then(|v| v.trim().chars().next()) else {
+            break;
+        };
+        let Some(old) = parts.next() else { break };
+        let path = if matches!(kind, 'R' | 'C') {
+            parts.next().ok_or("rename")?
+        } else {
+            old
+        };
+        let c = repo.find_commit(id).map_err(error)?;
+        let time = c.time().seconds();
+        let date = chrono::DateTime::from_timestamp(time, 0)
+            .map(|d| {
+                d.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let a = c.author();
+        out.rows.push(Revision {
+            id,
+            path: path.into(),
+            old: old.into(),
+            kind,
+            title: c.summary().unwrap_or_default().into(),
+            author: a.name().unwrap_or_default().into(),
+            email: a.email().unwrap_or_default().into(),
+            time,
+            date,
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) struct Line {
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    pub text: String,
+    pub highlights: Vec<(Range<usize>, u8)>,
+}
+pub(crate) struct Content {
+    pub lines: Vec<Line>,
+    pub detail: log::Detail,
+    pub binary: bool,
+    pub limit_reason: Option<LimitReason>,
+    pub version: Vec<usize>,
+    pub marks: Vec<(usize, usize, bool)>,
+    pub widest: usize,
+    pub version_widest: usize,
+}
+
+fn find_blob<'a>(repo: &'a Repository, c: &git2::Commit, path: &str) -> Option<git2::Blob<'a>> {
+    let entry = c.tree().ok()?.get_path(Path::new(path)).ok()?;
+    if entry.kind() != Some(git2::ObjectType::Blob) {
+        return None;
+    }
+    repo.find_blob(entry.id()).ok()
+}
+
+pub(crate) fn content(root: &Path, r: &Revision) -> Result<Content, String> {
+    let repo = Repository::open(root).map_err(error)?;
+    let detail = log::inspect(root, r.id, &r.path).map_err(error)?;
+    let c = repo.find_commit(r.id).map_err(error)?;
+    let before = if c.parent_count() == 0 || r.kind == 'A' {
+        None
+    } else {
+        // 优先从 parent(0) 读取；merge 提交或拷贝提交找不到时回退检查后续父提交。
+        (0..c.parent_count()).find_map(|i| {
+            let parent = c.parent(i).ok()?;
+            find_blob(&repo, &parent, &r.old)
+        })
+    };
+    let after = if r.kind == 'D' {
+        None
+    } else {
+        find_blob(&repo, &c, &r.path)
+    };
+    let mut result = Content {
+        lines: vec![],
+        detail,
+        binary: false,
+        limit_reason: None,
+        version: vec![],
+        marks: vec![],
+        widest: 0,
+        version_widest: 0,
+    };
+    for b in [before.as_ref(), after.as_ref()].into_iter().flatten() {
+        if b.size() > MAX_FILE_BYTES {
+            result.limit_reason = Some(LimitReason::Bytes);
+            return Ok(result);
+        }
+        if b.is_binary() {
+            result.binary = true;
+            return Ok(result);
+        }
+    }
+    let a = before.as_ref().map_or(&[][..], |b| b.content());
+    let b = after.as_ref().map_or(&[][..], |b| b.content());
+    // 避免对大量短行构建过大的全上下文补丁。
+    if [a, b]
+        .iter()
+        .any(|v| v.iter().filter(|&&c| c == 10).count() > MAX_FILE_LINES)
+    {
+        result.limit_reason = Some(LimitReason::Lines);
+        return Ok(result);
+    }
+    let mut opts = git2::DiffOptions::new();
+    opts.context_lines(MAX_FILE_LINES as u32 + 2);
+    let patch = git2::Patch::from_buffers(a, None, b, None, Some(&mut opts)).map_err(error)?;
+    let mut highlighter = krosna_native_editor::native::SyntaxHighlighter::new(Path::new(&r.path));
+    for i in 0..patch.num_hunks() {
+        let (_, n) = patch.hunk(i).map_err(error)?;
+        for j in 0..n {
+            let l = patch.line_in_hunk(i, j).map_err(error)?;
+            if !matches!(l.origin(), ' ' | '+' | '-') {
+                continue;
+            }
+            let text = String::from_utf8_lossy(l.content())
+                .trim_end_matches(['\r', '\n'])
+                .replace('\t', "    ");
+            let highlights = highlighter.spans_bytes(&text);
+            result.lines.push(Line {
+                old: l.old_lineno(),
+                new: l.new_lineno(),
+                text,
+                highlights,
+            });
+        }
+    }
+    if a == b {
+        result.lines = String::from_utf8_lossy(b)
+            .lines()
+            .enumerate()
+            .map(|(i, s)| {
+                let text = s.replace('\t', "    ");
+                let highlights = highlighter.spans_bytes(&text);
+                Line {
+                    old: Some(i as u32 + 1),
+                    new: Some(i as u32 + 1),
+                    text,
+                    highlights,
+                }
+            })
+            .collect();
+    }
+    let mut widest = 0;
+    let mut widest_new = 0;
+    for (i, line) in result.lines.iter().enumerate() {
+        let width = line.text.len();
+        if width > widest {
+            result.widest = i;
+            widest = width;
+        }
+        if line.new.is_some() {
+            if width > widest_new {
+                result.version_widest = result.version.len();
+                widest_new = width;
+            }
+            result.version.push(i);
+        }
+        if line.new.is_none() || line.old.is_none() {
+            let added = line.old.is_none();
+            if let Some(last) = result.marks.last_mut().filter(|m| m.1 == i && m.2 == added) {
+                last.1 += 1;
+            } else if result.marks.len() < MAX_OVERVIEW_MARKS {
+                result.marks.push((i, i + 1, added));
+            }
+        }
+    }
+    Ok(result)
+}

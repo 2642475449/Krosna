@@ -32,7 +32,7 @@ impl Workbench {
         let all = self.ext("allEvents");
         let current = &self.tools.ext.event;
         let control = select_trigger_box(t, open).w(px(176.)).child(
-            self.preference_trigger(key, cx)
+            self.preference_trigger(key, current.as_ref().and_then(|v| events.iter().position(|e| e == v)).map(|i| i + 1).or(Some(0)), cx)
                 .h(px(30.))
                 .child(
                     div()
@@ -45,19 +45,13 @@ impl Workbench {
         if self.chrome.dropdown.key() != Some(key) {
             return control;
         }
-        let mut list = select_dropdown(t, "hook-event-options", 240.).min_w(px(176.));
+        let mut list = select_dropdown(t, "hook-event-options", self.preference_height(240.)).min_w(px(176.));
         for (i, event) in std::iter::once(None)
             .chain(events.into_iter().map(Some))
             .enumerate()
         {
             list = list.child(
-                row()
-                    .id(("hook-event", i))
-                    .h(px(30.))
-                    .px_3()
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(t.hover))
-                    .when(*current == event, |d| d.bg(t.active))
+                crate::ui::list_row(t, ("hook-event", i), *current == event, 30.).rounded_none().flex_shrink_0()
                     .child(event.clone().unwrap_or_else(|| all.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tools.ext.event = event.clone();
@@ -69,12 +63,7 @@ impl Workbench {
             );
         }
         let target = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(176.), px(36.)));
-        control.child(gpui::deferred(
-            gpui::anchored()
-                .position_mode(gpui::AnchoredPositionMode::Local)
-                .attach(target, gpui::Anchor::BottomLeft)
-                .child(self.preference_dropdown(list, open, cx)),
-        ))
+        control.child(self.preference_dropdown(list, target, false, open, cx))
     }
 
     pub(in crate::tools::settings) fn hooks_page(&self, cx: &Context<Self>) -> Div {
@@ -141,7 +130,7 @@ impl Workbench {
                 ui::button(
                     t,
                     ("hook-agent", i),
-                    Variant::Ghost,
+                    Variant::Secondary,
                     Size::Regular,
                     row()
                         .gap(px(6.))
@@ -150,7 +139,6 @@ impl Workbench {
                 )
                 .text_size(px(12.))
                 .px_2()
-                .border_1()
                 .border_color(t.panel)
                 .when(a == agent, |d| {
                     d.bg(t.active).border_color(t.accent).text_color(t.text)
@@ -165,28 +153,17 @@ impl Workbench {
         for (i, key) in ["workspaceShort", "userShort"].into_iter().enumerate() {
             let active = project == (i == 0);
             scopes = scopes.child(
-                row()
-                    .id(("hook-scope", i))
-                    .h(px(40.))
-                    .px_3()
-                    .cursor_pointer()
-                    .border_b_2()
-                    .border_color(if active { t.accent } else { t.panel })
-                    .hover(move |d| d.bg(t.hover))
-                    .child(label(&prefs["scope"][key]))
-                    .child(
-                        div()
-                            .rounded(px(5.))
-                            .px_1()
-                            .text_size(px(10.))
-                            .bg(t.hover)
-                            .text_color(t.text)
-                            .child(counts[i].to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tools.ext.select_hooks(agent, i == 0);
-                        cx.notify()
-                    })),
+                scope_tab(
+                    t,
+                    ("hook-scope", i),
+                    label(&prefs["scope"][key]),
+                    counts[i],
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tools.ext.select_hooks(agent, i == 0);
+                    cx.notify()
+                })),
             );
         }
         page = page.child(agents).child(scopes);

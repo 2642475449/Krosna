@@ -87,7 +87,7 @@ impl Workbench {
         let control = ui::select_trigger_box(t, open)
             .w(px(196.))
             .child(
-                self.preference_trigger("agents", cx)
+                self.preference_trigger("agents", selected, cx)
                     .h(px(32.))
                     .when_some(selected, |d, i| d.child(agent_icon(ORDER[i])))
                     .child(div().flex_1().child(selected.map_or("—", |i| DEFS[i].name)))
@@ -96,24 +96,14 @@ impl Workbench {
         if self.chrome.dropdown.key() != Some("agents") {
             return control;
         }
-        let mut list = column()
-            .id("agent-options")
-            .occlude()
-            .w(px(224.))
-            .p_1()
-            .border_1()
-            .border_color(t.card_border)
-            .rounded_md()
-            .bg(t.panel)
-            .text_color(t.text)
-            .shadow_lg();
+        let mut list = ui::select_dropdown(t, "agent-options", self.preference_height(240.)).w(px(224.));
         for (i, a) in ORDER.into_iter().enumerate() {
             let installed = self.agent_panel.rows[i]
                 .as_ref()
                 .is_some_and(|r| r.installed);
             list = list.child(
                 row()
-                    .id(("cli-choice", i))
+                    .id(("cli-choice", i)).flex_shrink_0()
                     .h(px(32.))
                     .px_2()
                     .rounded_md()
@@ -126,7 +116,7 @@ impl Workbench {
                         )
                     })
                     .child(agent_icon(a))
-                    .child(div().flex_1().child(DEFS[i].name))
+                    .child(div().flex_1().truncate().child(DEFS[i].name))
                     .when(Some(i) == selected, |d| d.bg(t.active))
                     .when(!installed, |d| {
                         d.text_color(t.muted).child(div().text_size(px(11.)).child(
@@ -139,7 +129,7 @@ impl Workbench {
                     })
                     .when(installed, |d| {
                         d.cursor_pointer()
-                            .hover(move |d| d.bg(t.hover))
+                            .hover(move |d| d.bg(if Some(i) == selected { t.active } else { t.hover }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tools.pref_menu = None;
                                 this.select_agent(i, cx);
@@ -148,12 +138,7 @@ impl Workbench {
             );
         }
         let target = gpui::Bounds::new(gpui::point(px(0.), px(-4.)), gpui::size(px(196.), px(42.)));
-        control.child(gpui::deferred(
-            gpui::anchored()
-                .position_mode(gpui::AnchoredPositionMode::Local)
-                .attach(target, gpui::Anchor::BottomLeft)
-                .child(self.preference_dropdown(list, open, cx)),
-        ))
+        control.child(self.preference_dropdown(list, target, false, open, cx))
     }
 
     fn permissions(&self, cx: &Context<Self>) -> Div {
@@ -567,7 +552,7 @@ impl Workbench {
                                 })
                                 .when(info.is_none(), |d| d.child("…"))
                                 .when(installed, |d| {
-                                    d.hover(move |s| s.bg(t.hover).border_color(t.accent))
+                                    d.hover(move |s| s.border_color(t.accent))
                                 })
                                 .min_w(px(72.))
                                 .h(px(28.))
@@ -690,13 +675,13 @@ impl Workbench {
         }
         let open = self.tools.pref_menu == Some(key);
         let mut control = ui::select_trigger_box(t, open).w(px(166.)).child(
-            self.preference_trigger(key, cx)
+            self.preference_trigger(key, f.2.iter().position(|&v| v == current), cx)
                 .child(div().flex_1().min_w_0().truncate().child(name(current)))
                 .child(crate::ui::select_arrow(open, 12.))
                 .tooltip(tip(name(current), t)),
         );
         if self.chrome.dropdown.key() == Some(key) {
-            let mut list = ui::select_dropdown(t, "cli-field-options", 196.).w(px(216.));
+            let mut list = ui::select_dropdown(t, gpui::SharedString::from(format!("cli-field-{key}")), self.preference_height(196.)).w(px(216.));
             for (j, &v) in f.2.iter().enumerate() {
                 let active = v == current;
                 list = list.child(
@@ -711,13 +696,7 @@ impl Workbench {
             }
             let bounds =
                 gpui::Bounds::new(gpui::point(px(0.), px(-4.)), gpui::size(px(164.), px(36.)));
-            control = control.child(gpui::deferred(
-                gpui::anchored()
-                    .position_mode(gpui::AnchoredPositionMode::Local)
-                    .anchor(gpui::Anchor::TopRight)
-                    .attach(bounds, gpui::Anchor::BottomRight)
-                    .child(self.preference_dropdown(list, open, cx)),
-            ));
+            control = control.child(self.preference_dropdown(list, bounds, true, open, cx));
         }
         line.child(control)
     }

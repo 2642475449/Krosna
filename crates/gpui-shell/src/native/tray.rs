@@ -26,8 +26,7 @@ use windows::{
                 SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, GWLP_USERDATA,
                 IDI_APPLICATION, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
                 TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-                WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
-                WS_OVERLAPPED,
+                WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
             },
         },
     },
@@ -41,44 +40,80 @@ const TRAY_UID: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Show,
+    Project(gpui::EntityId),
     Quit,
 }
 
+#[derive(Clone)]
+struct Menu {
+    show: String,
+    quit: String,
+    projects: std::collections::BTreeMap<gpui::EntityId, String>,
+}
 struct TrayContext {
     tx: async_channel::Sender<TrayAction>,
-    labels: Arc<Mutex<(String, String)>>,
+    labels: Arc<Mutex<Menu>>,
 }
 
 pub struct Tray {
     hwnd: Arc<AtomicIsize>,
-    labels: Arc<Mutex<(String, String)>>,
+    labels: Arc<Mutex<Menu>>,
 }
 
 impl Tray {
     pub fn start(
         show_label: String,
         quit_label: String,
-    ) -> (Self, async_channel::Receiver<TrayAction>) {
+    ) -> Result<(Self, async_channel::Receiver<TrayAction>), String> {
         let (tx, rx) = async_channel::unbounded();
         let hwnd_slot = Arc::new(AtomicIsize::new(0));
-        let labels = Arc::new(Mutex::new((show_label, quit_label)));
+        let labels = Arc::new(Mutex::new(Menu {
+            show: show_label,
+            quit: quit_label,
+            projects: Default::default(),
+        }));
         let slot = hwnd_slot.clone();
         let shared_labels = labels.clone();
-        let _ = thread::Builder::new()
+        let (ready, status) = std::sync::mpsc::sync_channel(0);
+        thread::Builder::new()
             .name("krosna-native-tray".into())
-            .spawn(move || run_tray_loop(tx, slot, shared_labels));
-        (
+            .spawn(move || run_tray_loop(tx, slot, shared_labels, ready))
+            .map_err(|e| e.to_string())?;
+        status
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .map_err(|e| e.to_string())?;
+        Ok((
             Self {
                 hwnd: hwnd_slot,
                 labels,
             },
             rx,
-        )
+        ))
     }
 
+    pub fn add(&self, id: gpui::EntityId, path: &std::path::Path) {
+        let mut menu = self.labels.lock().unwrap_or_else(|e| e.into_inner());
+        menu.projects
+            .insert(id, path.display().to_string().replace('&', "&&"));
+    }
+    pub fn remove(&self, id: gpui::EntityId) -> bool {
+        let mut menu = self.labels.lock().unwrap_or_else(|e| e.into_inner());
+        menu.projects.remove(&id);
+        menu.projects.is_empty()
+    }
+    pub fn ids(&self) -> Vec<gpui::EntityId> {
+        self.labels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .projects
+            .keys()
+            .copied()
+            .collect()
+    }
     pub fn update_labels(&self, show_label: String, quit_label: String) {
         if let Ok(mut guard) = self.labels.lock() {
-            *guard = (show_label, quit_label);
+            guard.show = show_label;
+            guard.quit = quit_label;
         }
     }
 }
@@ -118,7 +153,9 @@ pub fn show_window(window: &gpui::Window) {
     if let Some(hwnd) = window_hwnd(window) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            if windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
             let _ = SetForegroundWindow(hwnd);
         }
     }
@@ -127,7 +164,8 @@ pub fn show_window(window: &gpui::Window) {
 fn run_tray_loop(
     tx: async_channel::Sender<TrayAction>,
     hwnd_slot: Arc<AtomicIsize>,
-    labels: Arc<Mutex<(String, String)>>,
+    labels: Arc<Mutex<Menu>>,
+    ready: std::sync::mpsc::SyncSender<()>,
 ) {
     unsafe {
         let Ok(hinstance) = GetModuleHandleW(None) else {
@@ -176,7 +214,13 @@ fn run_tray_loop(
         for (dst, src) in nid.szTip.iter_mut().zip(wide("Krosna")) {
             *dst = src;
         }
-        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() || ready.send(()).is_err() {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            let _ = DestroyWindow(hwnd);
+            hwnd_slot.store(0, Ordering::Release);
+            let _ = Box::from_raw(ctx);
+            return;
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -230,14 +274,15 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayContext) {
     let Ok(menu) = CreatePopupMenu() else {
         return;
     };
-    let (show_text, quit_text) = ctx
-        .labels
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| ("Show".to_owned(), "Quit".to_owned()));
-    let show_w = wide(&show_text);
-    let quit_w = wide(&quit_text);
+    let items = ctx.labels.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let show_w = wide(&items.show);
+    let quit_w = wide(&items.quit);
     let _ = AppendMenuW(menu, MF_STRING, CMD_SHOW, PCWSTR(show_w.as_ptr()));
+    const PROJECT: usize = 2000;
+    for (index, path) in items.projects.values().enumerate() {
+        let text = wide(path);
+        let _ = AppendMenuW(menu, MF_STRING, PROJECT + index, PCWSTR(text.as_ptr()));
+    }
     let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, PCWSTR(quit_w.as_ptr()));
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
@@ -255,6 +300,11 @@ unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayContext) {
     match selected.0 as usize {
         CMD_SHOW => {
             let _ = ctx.tx.try_send(TrayAction::Show);
+        }
+        command if command >= PROJECT => {
+            if let Some(id) = items.projects.keys().nth(command - PROJECT) {
+                let _ = ctx.tx.try_send(TrayAction::Project(*id));
+            }
         }
         CMD_QUIT => {
             let _ = ctx.tx.try_send(TrayAction::Quit);

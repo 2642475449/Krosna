@@ -5,6 +5,19 @@ use super::{
 use crate::style::Theme;
 use gpui::{div, prelude::*, px, Div, ElementId, IntoElement, Stateful};
 
+/// 由外层标签行统一响应点击。
+pub fn checkbox(t: Theme, checked: bool) -> Div {
+    row()
+        .justify_center()
+        .size(px(16.))
+        .rounded(px(RADIUS_SEGMENT))
+        .border_1()
+        .border_color(if checked { t.accent } else { t.muted })
+        .bg(if checked { t.accent } else { t.panel })
+        .text_color(t.on_primary)
+        .when(checked, |d| d.child(crate::shell::symbol("check", 11.)))
+}
+
 /// 44×22px 全圆角原生开关（开启态主色轨道 + 反差色圆钮）。
 pub fn toggle(t: Theme, id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
     row()
@@ -25,15 +38,11 @@ pub fn segmented_strip(t: Theme) -> Div {
         .bg(t.app)
 }
 
-/// 分段选择器单个选项（选中态以 `t.panel` + `shadow_sm` 抬升）。
-pub fn segment(
-    t: Theme,
-    id: impl Into<ElementId>,
-    name: String,
-    selected: bool,
-) -> Stateful<Div> {
-    row_gap()
+/// 分段选择器单个选项空容器（供需前置图标或附加角标的场景组合）。
+pub fn segment_base(t: Theme, id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+    row()
         .id(id)
+        .gap(px(5.))
         .px_2()
         .h(px(25.))
         .rounded(px(RADIUS_SEGMENT))
@@ -41,18 +50,42 @@ pub fn segment(
         .text_color(t.muted)
         .hover(move |s| s.text_color(t.text))
         .when(selected, |d| d.bg(t.panel).text_color(t.text).shadow_sm())
-        .child(name)
+}
+
+/// 分段选择器单个选项（选中态以 `t.panel` + `shadow_sm` 抬升）。
+pub fn segment(
+    t: Theme,
+    id: impl Into<ElementId>,
+    name: String,
+    selected: bool,
+) -> Stateful<Div> {
+    segment_base(t, id, selected).gap_2().child(name)
 }
 
 /// 设置页分区块（顶部 `1px` `card_border` 分割线 + `14px` 标题）。
 pub fn section_block(t: Theme, title: String) -> Div {
+    section_with_header(t, subheading(title))
+}
+
+/// 标题可组合模式标记。窄窗优先保留右侧操作区。
+pub fn section_with_action(t: Theme, title: Div, action: impl IntoElement) -> Div {
+    section_with_header(
+        t,
+        row_gap()
+            .min_w_0()
+            .child(title.flex_1().min_w_0().truncate())
+            .child(row().child(action)),
+    )
+}
+
+fn section_with_header(t: Theme, header: impl IntoElement) -> Div {
     col()
         .flex_none()
         .gap_4()
         .border_t_1()
         .border_color(t.card_border)
         .pt_5()
-        .child(subheading(title))
+        .child(header)
 }
 
 /// 设置项标准左右行（左侧标题与可选 12px 次级说明，右侧控件）。
@@ -234,4 +267,44 @@ pub fn select_dropdown(t: Theme, id: impl Into<ElementId>, max_h: f32) -> Statef
         .bg(t.panel)
         .text_color(t.text)
         .shadow_lg()
+}
+
+pub enum FieldSize {
+    Label,
+    Body,
+}
+
+pub fn field_label(t: Theme, text: String, size: FieldSize) -> Div {
+    let size = match size {
+        FieldSize::Label => TEXT_LABEL,
+        FieldSize::Body => super::tokens::TEXT_BODY,
+    };
+    div()
+        .min_w_0()
+        .text_size(px(size))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(t.muted)
+        .child(text)
+}
+
+pub(super) fn error_background(t: Theme) -> gpui::Rgba {
+    super::mix_color(t.panel, t.danger, 0.10)
+}
+
+pub fn form_error(t: Theme, message: String) -> Div {
+    div()
+        .min_w_0()
+        .px_3()
+        .py_2()
+        .rounded(px(RADIUS_OVERLAY))
+        .bg(error_background(t))
+        .border_1()
+        .border_color(gpui::Rgba {
+            a: 0.40,
+            ..t.danger
+        })
+        .text_size(px(TEXT_LABEL))
+        .text_color(t.text)
+        .whitespace_normal()
+        .child(message)
 }

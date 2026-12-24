@@ -12,6 +12,8 @@ use std::{
 };
 
 pub(crate) mod clipboard;
+pub(crate) mod general;
+pub(crate) mod archives;
 pub(super) mod projects;
 #[path = "../../../../src-tauri/src/database/workspace_store.rs"]
 mod store;
@@ -333,9 +335,36 @@ impl Database {
     pub fn connect(db: Connection) -> Result<Self, String> {
         db.busy_timeout(Duration::from_millis(75)).map_err(error)?;
         store::ensure_table(&db).map_err(error)?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS native_windows (
+            project TEXT PRIMARY KEY, value TEXT NOT NULL
+        )").map_err(error)?;
         let database = Self(db);
         database.init_attention(crate::hook_ingest_core::now_ms())?;
         Ok(database)
+    }
+    pub(crate) fn window_value(&self, project: &str) -> Option<String> {
+        self.0.query_row("SELECT value FROM native_windows WHERE project=?1", [project], |row| row.get(0)).ok()
+    }
+    pub(crate) fn save_window_value(&self, project: &str, value: &str) -> Result<(), String> {
+        self.0.execute("INSERT OR REPLACE INTO native_windows VALUES (?1, ?2)", [project, value])
+            .map(|_| ()).map_err(error)
+    }
+    pub(crate) fn remember_closed(&self, root: &Path) -> Result<(), String> {
+        self.save_window_value("last_closed", root.to_str().ok_or("UTF-8")?)
+    }
+    pub(crate) fn open_mode(&self) -> usize {
+        match self.window_value("open_mode").as_deref() {
+            Some("current") => 1,
+            Some("new") => 2,
+            _ => 0,
+        }
+    }
+    pub(crate) fn set_open_mode(&self, mode: usize) -> Result<(), String> {
+        self.save_window_value("open_mode", match mode {
+            1 => "current",
+            2 => "new",
+            _ => "ask",
+        })
     }
     pub(crate) fn shortcut_settings(&self) -> Result<String, String> {
         self.0.execute_batch("CREATE TABLE IF NOT EXISTS native_shortcuts (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)").map_err(error)?;
@@ -420,14 +449,12 @@ impl Database {
         project.revision = Some(revision);
         Ok(project)
     }
-    pub fn save(&mut self, project: &mut Project) -> Result<(), String> {
+    pub fn save(&self, project: &mut Project) -> Result<(), String> {
         let key = project.root.to_str().ok_or("UTF-8")?;
         let bytes = store::serialize_bounded(project, store::MAX_WORKSPACE_RECOVERY_BYTES)?;
         let json = std::str::from_utf8(&bytes).map_err(error)?;
         // 同项目的旧窗口不得覆盖其他实例已写入的新快照。
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+        let tx = rusqlite::Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)
             .map_err(error)?;
         let current: Option<i64> = tx
             .query_row(

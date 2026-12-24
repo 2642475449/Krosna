@@ -11,7 +11,7 @@ use crate::{
         modal_shell, tokens, ButtonVariant, ControlSize,
     },
 };
-use gpui::{FontWeight, MouseButton, Rgba};
+use gpui::{MouseButton, Rgba};
 
 const PROVIDERS: [(&str, bool); 5] = [
     ("feishu", true),
@@ -54,6 +54,7 @@ pub(crate) struct WebhookModal {
 pub(crate) struct NotificationSettingsState {
     status: Option<RemoteCredentialStatus>,
     loading: bool,
+    status_revision: u64,
     saving: bool,
     testing: bool,
     diagnosing: bool,
@@ -79,11 +80,33 @@ impl NotificationSettingsState {
 }
 
 impl Workbench {
-    fn notifications_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn notifications_changed(&mut self, cx: &mut Context<Self>) {
         if let Err(e) = self.database.save_notifications(&self.project.preferences) {
             self.failure = Some(e);
+            let _ = self
+                .database
+                .load_notifications(&mut self.project.preferences);
+        } else {
+            self.share(cx, |other, _| {
+                let from = &self.project.preferences;
+                let to = &mut other.project.preferences;
+                to.system_notification = from.system_notification;
+                to.sound_enabled = from.sound_enabled;
+                to.notifications.clone_from(&from.notifications);
+            });
         }
-        self.changed(cx);
+        cx.notify();
+    }
+
+    fn publish_remote_status(&mut self, status: RemoteCredentialStatus, cx: &mut Context<Self>) {
+        let apply = |state: &mut NotificationSettingsState| {
+            state.status_revision += 1;
+            state.loading = false;
+            state.status = Some(status.clone());
+            state.confirm_clear = false;
+        };
+        apply(&mut self.tools.notif_state);
+        self.share(cx, |other, _| apply(&mut other.tools.notif_state));
     }
 
     pub(crate) fn load_remote_notification_status(&mut self, cx: &mut Context<Self>) {
@@ -91,12 +114,13 @@ impl Workbench {
             return;
         }
         self.tools.notif_state.loading = true;
+        let revision = self.tools.notif_state.status_revision;
         let epoch = self.epoch;
         let task = cx.background_spawn(async { notifications::feishu_status() });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.epoch != epoch {
+                if this.epoch != epoch || revision != this.tools.notif_state.status_revision {
                     return;
                 }
                 this.tools.notif_state.loading = false;
@@ -182,6 +206,7 @@ impl Workbench {
         } else {
             Some(secret_text)
         };
+        let input = modal.webhook.clone();
         let enable_on_save = modal.enable_on_save;
         self.tools.notif_state.saving = true;
         if let Some(m) = &mut self.tools.notif_state.modal {
@@ -198,9 +223,14 @@ impl Workbench {
                     return;
                 }
                 this.tools.notif_state.saving = false;
+                if !this.tools.notif_state.modal.as_ref().is_some_and(|m| m.webhook == input) {
+                    if let Ok(status) = res { this.publish_remote_status(status, cx); }
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(status) => {
-                        this.tools.notif_state.status = Some(status);
+                        this.publish_remote_status(status, cx);
                         this.tools.notif_state.modal = None;
                         if enable_on_save {
                             this.project.preferences.notifications.remote_enabled = true;
@@ -238,7 +268,7 @@ impl Workbench {
                 }
                 match res {
                     Ok(status) => {
-                        this.tools.notif_state.status = Some(status);
+                        this.publish_remote_status(status, cx);
                         this.project.preferences.notifications.remote_enabled = false;
                         this.notifications_changed(cx);
                         let msg =
@@ -345,7 +375,7 @@ impl Workbench {
             .min_w(px(width))
             .w(px(width))
             .child(
-                self.preference_trigger(menu_key, cx)
+                self.preference_trigger(menu_key, options.iter().position(|o| o.0 == value), cx)
                     .child(div().flex_1().truncate().child(current))
                     .child(crate::ui::select_arrow(open, 12.)),
             );
@@ -353,19 +383,13 @@ impl Workbench {
             let mut list = select_dropdown(
                 t,
                 gpui::SharedString::from(format!("notif-opts-{menu_key}")),
-                240.,
+                self.preference_height(240.),
             )
             .w(px(width));
             for (v, text) in options {
                 let active = v == value;
                 list = list.child(
-                    row()
-                        .id((menu_key, v))
-                        .h(px(30.))
-                        .px_3()
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(t.active))
-                        .hover(move |s| s.bg(if active { t.active } else { t.hover }))
+                    crate::ui::list_row(t, (menu_key, v), active, 30.).rounded_none().flex_shrink_0()
                         .child(div().flex_1().truncate().child(text))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tools.pref_menu = None;
@@ -378,12 +402,7 @@ impl Workbench {
                 gpui::point(px(-1.), px(0.)),
                 gpui::size(px(width), px(tokens::CONTROL_COMPACT_H + 2.)),
             );
-            box_ = box_.child(gpui::deferred(
-                gpui::anchored()
-                    .position_mode(gpui::AnchoredPositionMode::Local)
-                    .attach(target, gpui::Anchor::BottomLeft)
-                    .child(self.preference_dropdown(list, open, cx)),
-            ));
+            box_ = box_.child(self.preference_dropdown(list, target, false, open, cx));
         }
         box_
     }
@@ -645,7 +664,7 @@ impl Workbench {
             .min_w(px(164.))
             .w(px(164.))
             .child(
-                self.preference_trigger("notif-provider", cx)
+                self.preference_trigger("notif-provider", Some(0), cx)
                     .child(
                         row()
                             .gap_2()
@@ -661,8 +680,7 @@ impl Workbench {
                     .child(crate::ui::select_arrow(provider_open, 12.)),
             );
         if self.chrome.dropdown.key() == Some("notif-provider") {
-            let mut list = select_dropdown(t, "notif-provider-list", 220.)
-                .w(px(196.));
+            let mut list = select_dropdown(t, "notif-provider-list", self.preference_height(220.)).w(px(196.));
             for (idx, (id, supported)) in PROVIDERS.into_iter().enumerate() {
                 let text = if supported {
                     label(&remote_l["providers"][id])
@@ -696,12 +714,7 @@ impl Workbench {
                 gpui::point(px(-1.), px(0.)),
                 gpui::size(px(164.), px(tokens::CONTROL_COMPACT_H + 2.)),
             );
-            provider_select = provider_select.child(gpui::deferred(
-                gpui::anchored()
-                    .position_mode(gpui::AnchoredPositionMode::Local)
-                    .attach(target, gpui::Anchor::BottomLeft)
-                    .child(self.preference_dropdown(list, provider_open, cx)),
-            ));
+            provider_select = provider_select.child(self.preference_dropdown(list, target, false, provider_open, cx));
         }
         let webhook_desc = if configured {
             format!("{}：{}", label(&feishu_l["currentWebhook"]), endpoint_hint)
@@ -988,17 +1001,16 @@ impl Workbench {
             state.modal_fade = Default::default();
             return None;
         }
-        state.modal_fade.update(state.modal.clone(), window, cx.reduce_motion());
-        self.tools.notif_state.modal_fade.render(|modal| self.webhook_dialog(modal, w, h, cx))
+        state
+            .modal_fade
+            .update(state.modal.clone(), window, cx.reduce_motion());
+        self.tools
+            .notif_state
+            .modal_fade
+            .render(|modal| self.webhook_dialog(modal, w, h, cx))
     }
 
-    fn webhook_dialog(
-        &self,
-        modal: &WebhookModal,
-        w: f32,
-        h: f32,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn webhook_dialog(&self, modal: &WebhookModal, w: f32, h: f32, cx: &Context<Self>) -> Div {
         let state = &self.tools.notif_state;
         let t = self.theme;
         let n = &self.labels["prefs"]["notifications"];
@@ -1011,13 +1023,7 @@ impl Workbench {
         let secure_ok = status.is_some_and(|s| s.secure_storage_available);
         let webhook_val = modal.webhook.read(cx).text();
         let can_save = !state.saving && !webhook_val.trim().is_empty() && secure_ok;
-        let field_label = |text: String| {
-            div()
-                .text_size(px(tokens::TEXT_LABEL))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.muted)
-                .child(text)
-        };
+        let field_label = |text| crate::ui::field_label(t, text, crate::ui::FieldSize::Label);
         let header = modal_header(t)
             .px_5()
             .py_3()
@@ -1104,24 +1110,7 @@ impl Workbench {
             );
         }
         if let Some(err) = &modal.error {
-            body = body.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(tokens::RADIUS_OVERLAY))
-                    .bg(Rgba {
-                        a: 0.10,
-                        ..t.danger
-                    })
-                    .border_1()
-                    .border_color(Rgba {
-                        a: 0.40,
-                        ..t.danger
-                    })
-                    .text_size(px(tokens::TEXT_LABEL))
-                    .text_color(t.danger)
-                    .child(err.clone()),
-            );
+            body = body.child(ui::form_error(t, err.clone()));
         }
         let footer = modal_footer(t)
             .justify_end()
@@ -1163,19 +1152,19 @@ impl Workbench {
             .child(body)
             .child(footer);
         modal_backdrop()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(!state.saving, |d| {
-                    d.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.tools.notif_state.modal = None;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                })
-                .child(shell.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!state.saving, |d| {
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.tools.notif_state.modal = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+            })
+            .child(shell.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
     }
 }

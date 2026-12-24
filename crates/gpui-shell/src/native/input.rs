@@ -294,6 +294,7 @@ pub struct Input {
     pub secret: bool,
     pub search_icon: bool,
     pub borderless: bool,
+    pub pad_x: Option<f32>,
     pub monospace: bool,
     pub font_size: f32,
     pub height: Option<f32>,
@@ -321,6 +322,7 @@ impl Input {
             secret: false,
             search_icon: false,
             borderless: false,
+            pad_x: None,
             monospace: false,
             font_size: 14.,
             height: None,
@@ -721,7 +723,13 @@ impl Render for Input {
                     .border_color(if active { accent } else { self.theme.border })
                     .bg(self.theme.panel)
             })
-            .when(borderless, |d| d.px_1().py(px(PADDING_Y)))
+            .when(borderless, |d| {
+                if let Some(pad) = self.pad_x {
+                    d.px(px(pad)).py(px(PADDING_Y))
+                } else {
+                    d.px_1().py(px(PADDING_Y))
+                }
+            })
             .when(self.search_icon, |d| {
                 d.flex()
                     .items_center()
@@ -943,6 +951,8 @@ impl Render for Input {
                         let origin = bounds.origin - point(offset, px(0.));
                         pos.set(origin);
                         let height = bounds.size.height;
+                        let caret_h = px((f32::from(font_size) * 1.35).ceil().min(f32::from(height)));
+                        let caret_y = ((height - caret_h) * 0.5).max(px(0.));
                         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                             if active {
                                 let left = line.x_for_index(range.start);
@@ -953,8 +963,8 @@ impl Render for Input {
                                 };
                                 window.paint_quad(fill(
                                     Bounds::new(
-                                        origin + point(left, px(0.)),
-                                        size((x - left).max(px(1.5)), height),
+                                        origin + point(left, caret_y),
+                                        size((x - left).max(px(1.5)), caret_h),
                                     ),
                                     color,
                                 ));
@@ -962,7 +972,7 @@ impl Render for Input {
                                     let left = line.x_for_index(mark.start);
                                     window.paint_quad(fill(
                                         Bounds::new(
-                                            origin + point(left, height - px(2.)),
+                                            origin + point(left, caret_y + caret_h - px(1.)),
                                             size(line.x_for_index(mark.end) - left, px(1.)),
                                         ),
                                         accent,

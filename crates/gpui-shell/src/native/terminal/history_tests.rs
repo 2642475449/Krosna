@@ -35,6 +35,48 @@ fn resize_across_wide_character_then_redraw() {
 }
 
 #[test]
+fn background_compaction_retains_history_and_handles_partial_pages() {
+    for limit in [40, 256, 311, 1200] {
+        let mut p = Parser::new(4, 48, limit);
+        let mut reference = Parser::new(4, 48, limit);
+        for n in 0..900 {
+            let text = format!("\x1b[32m中🙂e\u{301} {n}\x1b[0m tail\r\n");
+            p.process(text.as_bytes());
+            reference.process(text.as_bytes());
+            if n % 91 == 34 {
+                for parser in [&mut p, &mut reference] {
+                    parser.screen_mut().set_scrollback(7);
+                }
+                p.screen_mut().compact_history();
+                assert!(p.screen().history_bytes() > 0);
+                assert_eq!(p.screen().scrollback(), 7);
+                assert_eq!(
+                    p.screen().contents_formatted(),
+                    reference.screen().contents_formatted()
+                );
+                for parser in [&mut p, &mut reference] {
+                    parser.screen_mut().set_scrollback(0);
+                }
+            }
+        }
+        assert_eq!(p.screen().history_len(), reference.screen().history_len());
+        assert_eq!(
+            p.screen().history_total(),
+            reference.screen().history_total()
+        );
+        for i in 0..=p.screen().history_len() {
+            for parser in [&mut p, &mut reference] {
+                parser.screen_mut().set_scrollback(i);
+            }
+            assert_eq!(
+                p.screen().contents_formatted(),
+                reference.screen().contents_formatted()
+            );
+        }
+    }
+}
+
+#[test]
 fn paged_roundtrip() {
     let mut p = Parser::new(5, 40, 100_000);
     let mut reference = Parser::new(5, 40, 0);

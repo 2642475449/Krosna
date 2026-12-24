@@ -369,10 +369,9 @@ impl Workbench {
                     .child(name(a)),
             };
             filters = filters.child(
-                ui::button(t, ("skill-filter", i), Variant::Ghost, Size::Regular, title)
+                ui::button(t, ("skill-filter", i), Variant::Secondary, Size::Regular, title)
                     .text_size(px(12.))
                     .px(px(5.))
-                    .border_1()
                     .border_color(t.panel)
                     .when(lib.filter == filter, |d| {
                         d.bg(t.active).border_color(t.accent).text_color(t.text)
@@ -391,26 +390,9 @@ impl Workbench {
             label(&prefs["scope"]["workspaceShort"]),
             label(&prefs["scope"]["userShort"]),
         ];
-        for (i, title) in scope_names.iter().enumerate() {
+        for (i, title) in scope_names.iter().cloned().enumerate() {
             scopes = scopes.child(
-                row()
-                    .id(("scope-files", i))
-                    .h(px(40.))
-                    .px_3()
-                    .cursor_pointer()
-                    .border_b_2()
-                    .border_color(if state.scope == i { t.accent } else { t.panel })
-                    .hover(move |d| d.bg(t.hover))
-                    .child(title.clone())
-                    .child(
-                        div()
-                            .rounded(px(5.))
-                            .px_1()
-                            .text_size(px(10.))
-                            .bg(t.hover)
-                            .text_color(t.text)
-                            .child(counts[i].to_string()),
-                    )
+                scope_tab(t, ("scope-files", i), title, counts[i], state.scope == i)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let state = &mut this.tools.files_admin;
                         state.scope = i;

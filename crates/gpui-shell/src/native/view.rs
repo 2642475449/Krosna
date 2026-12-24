@@ -4,10 +4,13 @@ use super::{
     model::{Pane, Preview, Session, Tab},
     shell::{agent_icon, symbol, Popup},
     style::*,
-    ui::{rect, row},
+    ui::{self, rect, row},
     Panel, Workbench,
 };
-use gpui::{div, prelude::*, px, uniform_list, Context, Div, MouseButton, MouseMoveEvent, Window};
+use gpui::{
+    div, prelude::*, px, uniform_list, Context, Div, FontWeight, MouseButton, MouseMoveEvent,
+    Rgba, Window,
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
@@ -39,6 +42,68 @@ impl Render for TabDrag {
             .child(div().flex_1().truncate().child(self.title.clone()))
             .child(symbol("close", 12.))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SessionGroup {
+    Pinned,
+    Recent,
+    Stale,
+}
+
+impl SessionGroup {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Pinned => "pinned-group",
+            Self::Recent => "sessions-group",
+            Self::Stale => "stale-group",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Pinned => "pin",
+            Self::Recent => "sessions",
+            Self::Stale => "history",
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Pinned => "pinnedSection",
+            Self::Recent => "sessionsSection",
+            Self::Stale => "staleGroup",
+        }
+    }
+
+    fn row_group(self) -> &'static str {
+        match self {
+            Self::Pinned => "session-row-pinned",
+            Self::Recent => "session-row-recent",
+            Self::Stale => "session-row-stale",
+        }
+    }
+}
+
+fn partition_sessions<'a>(
+    sessions: impl IntoIterator<Item = &'a Session>,
+    stale_days: u16,
+    now: u64,
+    is_running: impl Fn(usize) -> bool,
+) -> (Vec<&'a Session>, Vec<&'a Session>, Vec<&'a Session>) {
+    let mut pinned = Vec::new();
+    let mut recent = Vec::new();
+    let mut stale = Vec::new();
+    for s in sessions {
+        if s.pinned {
+            pinned.push(s);
+        } else if s.stale(stale_days, now, is_running(s.id)) {
+            stale.push(s);
+        } else {
+            recent.push(s);
+        }
+    }
+    (pinned, recent, stale)
 }
 
 fn tab_slot(strip: &gpui::ScrollHandle, count: usize, window: &Window) -> usize {
@@ -189,6 +254,12 @@ impl Workbench {
     }
 
     fn label(&self, t: &Tab) -> String {
+        if let Preview::FileHistory(path, _) = &t.preview {
+            return self.labels["logText"]["tabTitle"].as_str().unwrap_or_default().replace("{{name}}", &name(path));
+        }
+        if let Preview::Revision(title, _, _) = &t.preview {
+            return title.clone();
+        }
         if matches!(t.preview, Preview::GitLog(_)) {
             return self.t("logTitle");
         }
@@ -214,13 +285,7 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        let heading = |key: &str| {
-            row()
-                .h(px(36.))
-                .px_2()
-                .text_color(t.muted)
-                .child(self.t(key))
-        };
+        let section_badge_bg = Rgba { a: 0.10, ..t.muted };
         let button = || {
             row()
                 .h(px(32.))
@@ -234,6 +299,7 @@ impl Workbench {
             list = list.child(
                 button()
                     .id("new-session")
+                    .mb_1()
                     .child(symbol("plus", 15.))
                     .child(self.t("create"))
                     .on_click(cx.listener(|this, _, _, cx| this.action(Command::Sessions, cx))),
@@ -255,52 +321,87 @@ impl Workbench {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
-            for stale in [false, true] {
-                let mut sessions = self
-                    .project
-                    .model
-                    .sidebar_sessions()
-                    .rev()
-                    .filter(|s| {
-                        stale == s.stale(
-                            self.project.preferences.stale_days,
-                            now,
-                            self.terminal(s.id).is_some_and(|t| t.read(cx).status.running()),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                sessions.sort_by_key(|s| !s.pinned);
+            let (pinned_sessions, recent_sessions, stale_sessions) = partition_sessions(
+                self.project.model.sidebar_sessions().rev(),
+                self.project.preferences.stale_days,
+                now,
+                |id| self.terminal(id).is_some_and(|t| t.read(cx).status.running()),
+            );
+            let mut rendered_group = false;
+            for (group, sessions) in [
+                (SessionGroup::Pinned, pinned_sessions),
+                (SessionGroup::Recent, recent_sessions),
+                (SessionGroup::Stale, stale_sessions),
+            ] {
                 if sessions.is_empty() {
                     continue;
                 }
-                if stale {
+                if rendered_group {
                     list = list.child(
-                        heading("staleGroup")
-                            .id("stale-group")
-                            .cursor_pointer()
-                            .child(format!("({})", sessions.len()))
-                            .child(symbol(
-                                if self.tools.show_stale {
-                                    "down"
-                                } else {
-                                    "right"
-                                },
-                                12.,
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.tools.show_stale = !this.tools.show_stale;
-                                cx.notify();
-                            })),
+                        div()
+                            .mx_2()
+                            .my(px(6.))
+                            .border_t_1()
+                            .border_color(t.sidebar_border),
                     );
-                    if !self.tools.show_stale {
-                        continue;
-                    }
-                } else {
-                    list = list.child(heading("sessions"));
+                }
+                rendered_group = true;
+                let expanded = match group {
+                    SessionGroup::Pinned => self.tools.show_pinned,
+                    SessionGroup::Recent => self.tools.show_sessions,
+                    SessionGroup::Stale => self.tools.show_stale,
+                };
+                list = list.child(
+                    row()
+                        .id(group.id())
+                        .h(px(28.))
+                        .px_2()
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .rounded(px(ui::tokens::RADIUS_CONTROL))
+                        .text_size(px(ui::tokens::TEXT_LABEL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.muted)
+                        .hover(move |s| s.bg(t.hover).text_color(t.text))
+                        .child(symbol(group.icon(), 12.))
+                        .child(div().flex_1().truncate().child(self.t(group.label_key())))
+                        .child(
+                            row()
+                                .justify_center()
+                                .min_w(px(18.))
+                                .h(px(16.))
+                                .px(px(6.))
+                                .rounded_full()
+                                .bg(section_badge_bg)
+                                .font_family(CODE)
+                                .text_size(px(ui::tokens::TEXT_BADGE))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.muted)
+                                .child(sessions.len().to_string()),
+                        )
+                        .child(symbol(if expanded { "down" } else { "right" }, 11.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            match group {
+                                SessionGroup::Pinned => {
+                                    this.tools.show_pinned = !this.tools.show_pinned;
+                                }
+                                SessionGroup::Recent => {
+                                    this.tools.show_sessions = !this.tools.show_sessions;
+                                }
+                                SessionGroup::Stale => {
+                                    this.tools.show_stale = !this.tools.show_stale;
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+                if !expanded {
+                    continue;
                 }
                 let m = &self.project.model;
                 let active = m.pane(m.active).tab().session;
                 let selected_index = sessions.iter().position(|s| Some(s.id) == active);
+                let row_group = group.row_group();
                 for (index, session) in sessions.into_iter().enumerate() {
                     let id = session.id;
                     let selected = selected_index == Some(index);
@@ -321,7 +422,7 @@ impl Workbench {
                         .absolute()
                         .right_0()
                         .invisible()
-                        .group_hover("session-row", |s| s.visible())
+                        .group_hover(row_group, |s| s.visible())
                         .child(
                             action(if pinned { "unpinSession" } else { "pinSession" }, "pin")
                                 .when(pinned, |d| d.text_color(t.accent))
@@ -353,7 +454,7 @@ impl Workbench {
                                 self.feedback_tip(session.agent, state, &session.session_uuid), t,
                             )))
                             .join_rows(
-                                "session-row",
+                                row_group,
                                 index,
                                 |i| (selected_index == Some(i)).then_some(t.hover),
                                 t.hover,
@@ -373,16 +474,9 @@ impl Workbench {
                                     .child(
                                         row()
                                             .gap_2()
-                                            .group_hover("session-row", |s| s.invisible())
+                                            .group_hover(row_group, |s| s.invisible())
                                             .child(div().text_size(px(12.)).whitespace_nowrap()
                                                 .text_color(time_color).child(age))
-                                            .when(pinned, |d| {
-                                                d.child(
-                                                    div()
-                                                        .text_color(t.accent)
-                                                        .child(symbol("pin", 13.)),
-                                                )
-                                            })
                                             .child(row().w(px(14.)).justify_center().children(marker)),
                                     )
                                     .child(actions),
@@ -409,6 +503,20 @@ impl Workbench {
             .border_color(t.card_border)
             .p_2()
             .child(list)
+            .child(
+                button()
+                    .id("archive-browser")
+                    .flex_none()
+                    .text_color(t.muted)
+                    .child(symbol("archive", 15.))
+                    .child(div().flex_1().truncate().child(self.t("archivedTitle")))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.tools.page != Some(Command::Settings) {
+                            this.open_page(Command::Settings, cx);
+                        }
+                        this.select_settings_section("archived", cx);
+                    })),
+            )
     }
     fn sidebar(&self, panel: Panel, r: Rect, cx: &Context<Self>) -> Div {
         let t = self.theme;
@@ -804,6 +912,8 @@ impl Workbench {
                         self.feedback_tip(session.agent, state, &session.session_uuid), t,
                     ));
                 }
+            } else if matches!(tab.preview, Preview::FileHistory(..) | Preview::Revision(..)) {
+                item = item.child(symbol("clock", 14.));
             } else if tab.diff.is_some() || matches!(tab.preview, Preview::GitLog(_)) {
                 item = item.child(symbol("git", 14.));
             } else if let Some(path) = &tab.path {
@@ -898,6 +1008,17 @@ impl Workbench {
                 )
                 .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                     this.project.model.select_tab(id, i, e.click_count() == 2);
+                    if let Some(path) = this
+                        .project
+                        .model
+                        .panes
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| p.tabs.get(i))
+                        .and_then(|t| t.path.clone())
+                    {
+                        this.record_recent_file(&path);
+                    }
                     this.mark_active_session_read(cx);
                     this.changed(cx);
                 })),
@@ -929,6 +1050,8 @@ impl Workbench {
             .min_h_0()
             .overflow_scroll();
         content = match &tab.preview {
+            Preview::FileHistory(_, page) => content.overflow_hidden().child(self.history_view(page, r.w, cx)),
+            Preview::Revision(title, data, version) => content.overflow_hidden().child(self.revision_view(title, data, *version, cx)),
             Preview::GitLog(log) => content.overflow_hidden().child(self.git_log_view(log, r, cx)),
             Preview::Empty if tab.diff.is_some() => content.child(self.label(tab)),
             Preview::Empty => {
@@ -1020,6 +1143,9 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 键盘选择、恢复窗口和分屏布局变化也会使未读会话出现在前台。
+        if self.tools.page != Some(Command::Settings) || self.current_settings_key(cx) != "archived" {
+            self.tools.admin.release_archives();
+        }
         self.mark_active_session_read(cx);
         self.chrome.menu_regions.borrow_mut().clear();
         self.chrome.menu_fade.update(self.chrome.menu, w, cx.reduce_motion());
@@ -1027,6 +1153,7 @@ impl Render for Workbench {
             Some(launch) => launch.open.then_some("launch-agents"),
             None => self.tools.pref_menu,
         };
+        self.tools.pref_viewport = w.viewport_size();
         self.chrome.dropdown.update(dropdown, w, cx.reduce_motion());
         let panel = &mut self.agent_panel;
         let popup = if self.tools.pref_menu == Some("agent-strategies") {
@@ -1036,13 +1163,13 @@ impl Render for Workbench {
         };
         panel.popup_fade.update(popup, w, cx.reduce_motion());
         self.sync_recording(cx);
-        self.sync_voice();
+        self.sync_voice(cx);
         self.finish_link(w, cx);
         if self.project.preferences.follow_system {
             let index = Self::system_palette(w, self.project.palette);
             if index != self.project.palette {
                 self.project.palette = index;
-                self.update_theme(cx);
+                self.refresh_appearance(cx);
             }
         }
         // 普通分屏和底部终端在实际参与绘制时重新启用输出通知。
@@ -1077,7 +1204,7 @@ impl Render for Workbench {
         self.refresh_visible_usage(w, cx);
         let target = if self.tools.commit_focus {
             gpui::Focusable::focus_handle(self.commit_input(), cx)
-        } else if self.tools.inline_diff
+        } else if self.tools.inline_diff || self.markdown_active()
             || (self.chrome.files.focused
                 && matches!(self.panel, Panel::Files)
                 && self.project.model.sidebar)
@@ -1088,7 +1215,7 @@ impl Render for Workbench {
                 .map(|t| gpui::Focusable::focus_handle(t, cx))
                 .unwrap_or_else(|| self.focus.clone())
         };
-        if self.chrome.close_dialog.is_some() {
+        if self.chrome.close_dialog.is_some() || self.chrome.confirm.is_some() {
             if !self.focus.is_focused(w) {
                 self.focus.focus(w, cx);
             }
@@ -1097,6 +1224,11 @@ impl Render for Workbench {
         } else if let Some(form) = &self.chrome.project_form {
             if !form.any_focused(w, cx) {
                 gpui::Focusable::focus_handle(&form.input, cx).focus(w, cx);
+            }
+        } else if let Some(draft) = &self.chrome.links.question {
+            let focus = gpui::Focusable::focus_handle(&draft.input, cx);
+            if !focus.is_focused(w) {
+                focus.focus(w, cx);
             }
         } else if let Some(l) = &self.chrome.launch {
             let f = if l.editing {
@@ -1118,7 +1250,7 @@ impl Render for Workbench {
             }
         } else if self.tools.page.is_some() {
             self.page_focus(w, cx);
-        } else if !target.is_focused(w) && !w.has_active_prompt() && !self.git_log_search_focused(w, cx) {
+        } else if !target.is_focused(w) && !w.has_active_prompt() && !self.git_log_search_focused(w, cx) && !self.history_focused(w, cx) {
             target.focus(w, cx);
         }
         let size = w.viewport_size();
@@ -1575,4 +1707,42 @@ fn tab_close_matches_original_hover_targets() {
     }
     assert_eq!(tab_close(true, false, false), TabClose::OverTab);
     assert_eq!(tab_close(true, false, true), TabClose::Always);
+}
+
+#[test]
+fn partition_sessions_separates_pinned_recent_and_stale() {
+    let day = 86_400_000_u64;
+    let now = 20 * day;
+    let mut model = super::model::Model::default();
+    let specs = [
+        (true, day),        // pinned even though old
+        (false, now - day), // recent
+        (false, day),       // stale
+        (false, day),       // running -> stays in recent
+    ];
+    let mut ids = Vec::new();
+    for (pinned, last_used) in specs {
+        let id = model.register_session(super::model::Agent::Codex, PathBuf::from("."));
+        let s = model.sessions.last_mut().expect("session");
+        s.pinned = pinned;
+        s.last_used = last_used;
+        s.created_at = last_used;
+        ids.push(id);
+    }
+    let running_id = ids[3];
+    let (pinned, recent, stale) =
+        partition_sessions(model.sidebar_sessions(), 7, now, |id| id == running_id);
+    assert_eq!(pinned.iter().map(|s| s.id).collect::<Vec<_>>(), vec![ids[0]]);
+    assert_eq!(
+        recent.iter().map(|s| s.id).collect::<Vec<_>>(),
+        vec![ids[1], ids[3]]
+    );
+    assert_eq!(stale.iter().map(|s| s.id).collect::<Vec<_>>(), vec![ids[2]]);
+
+    for index in 0..LOCALES.len() {
+        let labels = locale(index);
+        for key in ["pinnedSection", "sessionsSection", "staleGroup"] {
+            assert!(!labels[key].as_str().expect("group label").is_empty());
+        }
+    }
 }

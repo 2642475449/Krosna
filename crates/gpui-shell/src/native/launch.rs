@@ -122,6 +122,11 @@ impl Launcher {
     }
 }
 
+pub(super) fn installed_agents() -> Vec<Agent> {
+    let found = crate::terminal::installed();
+    crate::agent_panel::available(&found)
+}
+
 impl Workbench {
     pub(super) fn open_launcher(&mut self, cx: &mut Context<Self>) {
         self.open_launcher_inner(false, cx);
@@ -162,10 +167,9 @@ impl Workbench {
             target_aux,
         });
         self.chrome.menu = None;
-        let probe = cx.background_spawn(async { crate::terminal::installed() });
+        let probe = cx.background_spawn(async { installed_agents() });
         cx.spawn(async move |this, cx| {
-            let found = probe.await;
-            let installed: Vec<_> = ORDER.into_iter().filter(|a| found.contains(a)).collect();
+            let installed = probe.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(l) = this
                     .chrome
@@ -274,7 +278,7 @@ impl Workbench {
 
     fn launch_agent_label(&self, agent: Agent, width: f32, trigger: bool) -> Div {
         let t = self.theme;
-        let (max_rings, version_w, quota_w) = agent_columns(width);
+        let (max_rings, version_min_w, quota_w) = agent_columns(width);
         let mut line = ui::row()
             .gap(px(10.))
             .flex_1()
@@ -294,16 +298,18 @@ impl Workbench {
                 .and_then(|r| r.version.as_ref())
                 .map(|v| compact_version(v))
                 .unwrap_or_default();
+            // 名称和版本平分剩余空间，让不同数量的额度环保持居中。
             let version_cell = div()
-                .w(px(version_w))
-                .flex_none()
+                .flex_1()
+                .min_w(px(version_min_w))
+                .text_right()
                 .truncate()
                 .text_size(px(tokens::TEXT_LABEL))
                 .text_color(t.tertiary)
                 .child(version_text);
 
             let quotas = &self.agent_panel.quota[i];
-            let mut quota_cell = ui::row().w(px(quota_w)).flex_none();
+            let mut quota_cell = ui::row().w(px(quota_w)).flex_none().justify_center();
             if !quotas.is_empty() {
                 let template = self.labels["prefs"]["agents"]["quota"]["remainingPercent"]
                     .as_str()
@@ -341,13 +347,7 @@ impl Workbench {
                 quota_cell = quota_cell.child(meters.tooltip(tip(hints.join("\n"), t)));
             }
 
-            line = line.child(
-                ui::row()
-                    .gap(px(12.))
-                    .flex_none()
-                    .child(version_cell)
-                    .child(quota_cell),
-            );
+            line = line.child(quota_cell).child(version_cell);
         }
         line
     }
@@ -485,7 +485,7 @@ impl Workbench {
                 .bg(t.app)
                 .border_color(if open { t.accent } else { t.card_border })
                 .when(available && !open, |d| {
-                    d.hover(move |s| s.bg(t.hover).border_color(hover_border))
+                    d.hover(move |s| s.border_color(hover_border))
                 })
                 .child(
                     ui::select_trigger("choose-agent", open, cx, move |this, next| {

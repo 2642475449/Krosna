@@ -34,6 +34,7 @@ const BRANCH_MENU_MAX_HEIGHT: f32 = 368.;
 enum Dialog {
     Close(bool),
     Confirm(crate::confirm::ConfirmView),
+    OpenProject(crate::project_windows::OpenPrompt),
     Command(crate::quick_commands::Popup),
     Project(crate::projects::Form),
     Launch(crate::launch::Launcher),
@@ -71,6 +72,7 @@ pub(super) struct Chrome {
     pub file_busy: bool,
     pub file_header_hovered: bool,
     pub file_target: Option<(std::path::PathBuf, bool)>,
+    pub file_copy_submenu: bool,
     pub tree_scroll: gpui::UniformListScrollHandle,
     pub reveal: Option<std::path::PathBuf>,
     pub ignored: std::collections::HashSet<std::path::PathBuf>,
@@ -80,7 +82,11 @@ pub(super) struct Chrome {
     pub quick: Option<super::quick_find::QuickFind>,
     pub close_dialog: Option<bool>,
     pub confirm: Option<crate::confirm::ConfirmDialog>,
-    pub session_menu_index: Option<usize>,
+    pub project_open: Option<crate::project_windows::OpenPrompt>,
+    pub menu_key: Option<&'static str>,
+    pub menu_scroll: gpui::ScrollHandle,
+    pub new_agents: Option<Vec<Agent>>,
+    pub new_probe: Option<gpui::Task<()>>,
     pub menu: Option<(Popup, f32, f32)>,
     pub menu_regions: MenuRegions,
     pub menu_fade: ui::motion::MenuFade<(Popup, f32, f32)>,
@@ -142,6 +148,7 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         }
         "bolt" => r#"<path d="M10 3h9l-6 7h6L5 22l5-10H5Z"/>"#,
         "pet" => r#"<circle cx="12" cy="12" r="9"/><path d="M8 10h1m6 0h1m-8 4q4 5 8 0"/>"#,
+        "question" => r#"<path d="M21 11.5a9 9 0 0 1-9 9 10 10 0 0 1-4-.9L3 21l1.4-5A9 9 0 1 1 21 11.5Z"/><path d="M8 12h.1m3.9 0h.1m3.9 0h.1"/>"#,
         "robot" => {
             r#"<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h1m6 0h1m-6 5h4M12 5V2M2 21h20"/>"#
         }
@@ -219,6 +226,16 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         "max" => r#"<rect x="4" y="4" width="16" height="16"/>"#,
         "restore" => r#"<path d="M7 4h13v13M4 7h13v13H4z"/>"#,
         "file" => r#"<path d="M6 2h8l5 5v15H6ZM14 2v6h5"/>"#,
+        "diff" => {
+            r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M12 10v6M9 13h6M9 18h6"/>"#
+        }
+        "list" => r#"<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>"#,
+        "file-plus" => {
+            r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M12 18v-6M9 15h6"/>"#
+        }
+        "scissors" => {
+            r#"<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/>"#
+        }
         _ => r#"<path d="M12 4v16M4 12h16"/>"#,
     };
     bitmap(
@@ -318,6 +335,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let previous = self.chrome.menu.take().map(|(kind, ..)| kind);
+        self.chrome.file_copy_submenu = false;
         let commands = matches!(
             self.chrome.commands.popup,
             Some(crate::quick_commands::Popup::List(_))
@@ -373,8 +391,25 @@ impl Workbench {
             self.flush();
             self.refresh_recent(cx);
         }
-        self.chrome.session_menu_index = None;
+        self.chrome.menu_key = None;
+        self.chrome.menu_scroll = Default::default();
+        self.chrome.new_probe = None;
+        if menu == Popup::New {
+            self.chrome.new_agents = None;
+            let epoch = self.epoch;
+            let probe = cx.background_spawn(async { crate::launch::installed_agents() });
+            self.chrome.new_probe = Some(cx.spawn(async move |this, cx| {
+                let agents = probe.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.epoch == epoch && matches!(this.chrome.menu, Some((Popup::New, ..))) {
+                        this.chrome.new_agents = Some(agents);
+                        cx.notify();
+                    }
+                });
+            }));
+        }
         self.chrome.menu = Some((menu, x, y));
+        self.chrome.file_copy_submenu = false;
         self.hover = None;
         cx.notify();
     }
@@ -393,6 +428,7 @@ impl Workbench {
     }
     pub(super) fn shell_header(&self, w: &Window, cx: &Context<Self>) -> Div {
         let t = self.theme;
+        let finding = self.chrome.quick.as_ref().is_some_and(|q| q.workspace());
         let sep = || div().h(px(16.)).w(px(1.)).mx(px(12.)).bg(t.border);
         let btn = |id: &'static str| {
             row()
@@ -461,24 +497,32 @@ impl Workbench {
                     .cursor_pointer()
                     .h(px(30.))
                     .gap_2()
-                    .when(self.chrome.quick.is_none(), |d| {
-                        d.tooltip(tip(self.t("quickFind"), t))
+                    .when(!finding, |d| {
+                        let key = self.bindings.search_key();
+                        let label = if key.is_empty() {
+                            self.t("quickFind")
+                        } else if key == "Double Shift" {
+                            format!("{} ({})", self.t("quickFind"), self.sc("doubleShift"))
+                        } else {
+                            format!("{} ({key})", self.t("quickFind"))
+                        };
+                        d.tooltip(tip(label, t))
                     })
                     .w(px(168.))
                     .px(px(10.))
                     .justify_start()
                     .border_1()
-                    .border_color(if self.chrome.quick.is_some() {
+                    .border_color(if finding {
                         t.accent
                     } else {
                         t.border
                     })
-                    .bg(if self.chrome.quick.is_some() {
+                    .bg(if finding {
                         t.hover
                     } else {
                         t.panel
                     })
-                    .hover(move |s| s.bg(t.hover).border_color(t.accent))
+                    .hover(move |s| s.border_color(t.accent))
                     .child(symbol("search", 12.))
                     .child(self.t("quickFind"))
                     .on_click(cx.listener(|this, _, _, cx| this.quick_open(cx))),
@@ -664,35 +708,13 @@ impl Workbench {
         (content_h.min(max_h), above_status.then_some(STATUS + 6.))
     }
 
-    fn file_menu_items(&self) -> Vec<(&'static str, &'static str)> {
+    fn file_menu_groups(&self) -> Vec<Vec<(&'static str, &'static str)>> {
         let Some((path, folder)) = &self.chrome.file_target else {
             return Vec::new();
         };
-        [
-            ("createFile", "\u{e710}"),
-            ("createFolder", "\u{e8f4}"),
-            ("rename", "\u{e8ac}"),
-            ("cut", "\u{e8c6}"),
-            ("copy", "\u{e8c8}"),
-            ("paste", "\u{e77f}"),
-            ("delete", "\u{e74d}"),
-            ("open", "\u{e8e5}"),
-            ("editFile", "\u{e70f}"),
-            ("reveal", "\u{e8b7}"),
-            ("newTerminal", "\u{e756}"),
-            ("copyPath", "\u{e8c8}"),
-            ("copyRelativePath", "\u{e71b}"),
-        ]
-        .into_iter()
-        .filter(|(key, _)| {
-            if (path == &self.project.root && matches!(*key, "cut" | "copy" | "delete" | "rename"))
-                || (*key == "paste" && self.chrome.file_clip.is_none())
-            {
-                return false;
-            }
-            !(*folder && matches!(*key, "open" | "editFile"))
-        })
-        .collect()
+        let is_root = path == &self.project.root;
+        let has_clip = self.chrome.file_clip.is_some();
+        file_menu_sections(is_root, *folder, has_clip)
     }
 
     fn panel_menu_layer(
@@ -711,6 +733,7 @@ impl Workbench {
         let c = &self.chrome;
         let current = c.close_dialog.map(Dialog::Close)
             .or_else(|| c.confirm.as_ref().map(|d| Dialog::Confirm(d.into())))
+            .or_else(|| c.project_open.as_ref().filter(|p|p.visible).cloned().map(Dialog::OpenProject))
             .or_else(|| c.commands.popup.clone().map(Dialog::Command))
             .or_else(|| c.project_form.clone().map(Dialog::Project))
             .or_else(|| c.launch.clone().map(Dialog::Launch))
@@ -722,6 +745,7 @@ impl Workbench {
             match dialog {
                 Dialog::Close(remember) => self.close_modal(*remember, layer, w, h, cx),
                 Dialog::Confirm(d) => self.confirm_modal(d, layer, w, h, cx),
+                Dialog::OpenProject(p) => self.open_modal(p, layer, w, h, cx),
                 Dialog::Command(p) => self.command_overlay(p, layer, w, h, cx),
                 Dialog::Project(f) => self.project_modal(f, layer, w, h, cx),
                 Dialog::Launch(l) => self.launch_modal(l, layer, w, h, cx),
@@ -730,9 +754,6 @@ impl Workbench {
         }));
         if active {
             return root;
-        }
-        if let Some(p) = &self.chrome.docks.aux_picker {
-            return self.aux_picker_modal(&p.view, root, w, h, cx);
         }
         if self.chrome.links.visible() {
             return self.link_overlay(root, w, h, cx);
@@ -783,6 +804,8 @@ impl Workbench {
             if self.project.language == 1 { 200. } else { 232. }
         } else if kind == Popup::Voice {
             if self.project.language == 1 { 144. } else { 184. }
+        } else if matches!(kind, Popup::File) {
+            if self.project.language == 1 { 210. } else { 256. }
         } else if matches!(kind, Popup::Tab(..)) && self.project.language != 1 {
             244.
         } else if matches!(kind, Popup::Branches { .. }) {
@@ -805,7 +828,7 @@ impl Workbench {
             ),
             Popup::Prefs(menu) => return self.quick_settings_view(menu, root, w, h, cx),
             Popup::New => (
-                (MENU_CHROME_VERTICAL + 48. + Agent::ALL.len() as f32 * MENU_ITEM_HEIGHT)
+                (MENU_CHROME_VERTICAL + 48. + (2 + self.chrome.new_agents.as_ref().map_or(1, |a| a.len().max(1))) as f32 * MENU_ITEM_HEIGHT)
                     .min((h - 8.).max(1.)),
                 None,
             ),
@@ -821,21 +844,40 @@ impl Workbench {
             ),
             Popup::AuxTab(tab_id) => (self.aux_tab_menu_height(tab_id).min((h - 8.).max(1.)), None),
             Popup::Commit => (MENU_CHROME_VERTICAL + MENU_ITEM_HEIGHT, None),
-            Popup::File => (
-                (MENU_CHROME_VERTICAL + self.file_menu_items().len() as f32 * MENU_ITEM_HEIGHT)
-                    .min((h - 12.).clamp(64., 420.)),
-                None,
-            ),
+            Popup::File => {
+                let groups = self.file_menu_groups();
+                let count = groups.iter().map(Vec::len).sum::<usize>() as f32;
+                let dividers = groups.len().saturating_sub(1) as f32 * 9.;
+                (
+                    (MENU_CHROME_VERTICAL + count * MENU_ITEM_HEIGHT + dividers)
+                        .min((h - 12.).clamp(64., 460.)),
+                    None,
+                )
+            }
             Popup::Session(_) => (crate::session_menu::HEIGHT.min((h - 12.).max(1.)), None),
             Popup::Tab(pane, tab) => (self.tab_menu_height(pane, tab).min((h - 8.).max(1.)), None),
         };
         let item = |id: &'static str| ui::menu_item(t, id);
+        let menu_left = x.min(w - width - 6.).max(4.);
+        let menu_top = match anchor_bottom {
+            Some(bottom) => (h - bottom - height).max(4.),
+            None => y.min(h - height - 6.).max(4.),
+        };
         let mut menu = ui::popup_menu(t, "panel-menu", width, height)
-            .left(px(x.min(w - width - 6.).max(4.)))
+            .when(matches!(kind, Popup::Tab(..) | Popup::File | Popup::Session(_) | Popup::AuxTab(_)), |menu| {
+                menu.track_scroll(&self.chrome.menu_scroll)
+                    .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        if this.chrome.menu_key.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+            })
+            .left(px(menu_left))
             .map(|d| match anchor_bottom {
                 Some(bottom) => d.bottom(px(bottom)),
-                None => d.top(px(y.min(h - height - 6.).max(4.))),
+                None => d.top(px(menu_top)),
             });
+        let mut file_copy_submenu_top = None;
         match kind {
             Popup::Voice => {
                 menu = menu.child(self.hide_voice_item(cx));
@@ -851,26 +893,24 @@ impl Workbench {
                 menu = self.aux_tab_menu(menu, tab_id, cx);
             }
             Popup::New => {
-                for (i, a) in Agent::ALL[7..]
-                    .iter()
-                    .chain(&Agent::ALL[..7])
-                    .copied()
-                    .enumerate()
-                {
-                    if i == 0 || i == 2 {
-                        menu =
-                            menu.child(
-                                row().h(px(24.)).px_2().text_xs().text_color(t.muted).child(
-                                    self.t(if i == 0 { "terminalMenu" } else { "agentMenu" }),
-                                ),
-                            );
+                let heading = |key| row().flex_shrink_0().h(px(24.)).px_2().text_xs().text_color(t.muted).child(self.t(key));
+                let entry = |a: Agent| item(a.name())
+                    .flex_shrink_0()
+                    .child(agent_icon(a))
+                    .child(a.name())
+                    .on_click(cx.listener(move |this, _, _, cx| this.start_agent(a, cx)));
+                menu = menu.child(heading("terminalMenu"))
+                    .child(entry(Agent::PowerShell))
+                    .child(entry(Agent::Cmd))
+                    .child(heading("agentMenu"));
+                match self.chrome.new_agents.as_deref() {
+                    Some(agents) if !agents.is_empty() => menu = menu.children(agents.iter().copied().map(entry)),
+                    agents => {
+                        let key = if agents.is_none() { "detecting" } else { "noAgents" };
+                        let text = self.labels["options"][key].as_str().unwrap_or_default().to_owned();
+                        menu = menu.child(row().px_3().h(px(MENU_ITEM_HEIGHT)).text_color(t.muted)
+                            .child(div().flex_1().truncate().child(text.clone())).id("agent-list-state").tooltip(tip(text, t)));
                     }
-                    menu = menu.child(
-                        item(a.name())
-                            .child(agent_icon(a))
-                            .child(a.name())
-                            .on_click(cx.listener(move |this, _, _, cx| this.start_agent(a, cx))),
-                    );
                 }
             }
             Popup::CommitProfiles => {
@@ -952,64 +992,78 @@ impl Workbench {
                 );
             }
             Popup::File => {
-                let Some((target, is_dir)) = self.chrome.file_target.clone() else {
+                let Some(_) = self.chrome.file_target.as_ref() else {
                     return root;
                 };
-                for (key, glyph) in self.file_menu_items() {
-                    let target = target.clone();
-                    menu = menu.child(
-                        item(key)
-                            .child(div().font_family(ICON).child(glyph))
-                            .child(self.t(key))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.chrome.menu = None;
-                                match key {
-                                    "createFile" | "createFolder" | "rename" | "copy" | "cut"
-                                    | "paste" | "delete" => {
-                                        this.entry_action(key, target.clone(), is_dir, w, cx)
-                                    }
-                                    "open" => this.file(target.clone(), cx),
-                                    "editFile" => this.edit(target.clone(), 1, w, cx),
-                                    "reveal" => cx.reveal_path(&target),
-                                    "newTerminal" => {
-                                        let dir = if is_dir {
-                                            target.clone()
-                                        } else {
-                                            target
-                                                .parent()
-                                                .unwrap_or(&this.project.root)
-                                                .to_path_buf()
-                                        };
-                                        if let Ok(dir) =
-                                            crate::model::inside(&this.project.root, &dir)
-                                        {
-                                            let id = this
-                                                .project
-                                                .model
-                                                .create_session(this.project.preferences.display.shell(), dir);
-                                            this.tools.page = None;
-                                            this.tools.inline_diff = false;
-                                            this.chrome.docks.focus = None;
-                                            this.launch(id, cx);
-                                            this.changed(cx);
-                                        }
-                                    }
-                                    _ => {
-                                        let path = if key == "copyRelativePath" {
-                                            target
-                                                .strip_prefix(&this.project.root)
-                                                .unwrap_or(&target)
-                                        } else {
-                                            &target
-                                        };
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            path.to_string_lossy().to_string(),
-                                        ));
-                                    }
+                let mut row_offset = 0f32;
+                for (gi, group) in self.file_menu_groups().into_iter().enumerate() {
+                    if gi > 0 {
+                        row_offset += 9.;
+                        menu = menu.child(
+                            div()
+                                .flex_shrink_0()
+                                .h(px(1.))
+                                .my(px(4.))
+                                .mx(px(8.))
+                                .bg(t.card_border),
+                        );
+                    }
+                    for (key, icon) in group {
+                        let danger = key == "delete";
+                        let is_copy_path = key == "copyPath";
+                        if is_copy_path {
+                            file_copy_submenu_top = Some(menu_top + 5. + row_offset);
+                        }
+                        row_offset += MENU_ITEM_HEIGHT;
+                        let row = if danger {
+                            ui::danger_menu_item(t, key)
+                        } else {
+                            ui::menu_item(t, key)
+                        };
+                        let mut item_el = row
+                            .flex_shrink_0()
+                            .text_size(px(ui::tokens::TEXT_BODY))
+                            .when(self.chrome.menu_key == Some(key) || (is_copy_path && self.chrome.file_copy_submenu), |d| {
+                                d.bg(t.hover)
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .text_color(if danger { t.danger } else { t.muted })
+                                    .child(symbol(icon, 16.)),
+                            )
+                            .child(div().flex_1().truncate().child(self.t(key)))
+                            .when(is_copy_path, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .text_color(t.muted)
+                                        .child(symbol("right", 13.)),
+                                )
+                            })
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if !*hovered {
+                                    return;
                                 }
-                                cx.notify()
-                            })),
-                    );
+                                if this.chrome.file_copy_submenu != is_copy_path {
+                                    this.chrome.file_copy_submenu = is_copy_path;
+                                    cx.notify();
+                                }
+                            }));
+                        if is_copy_path {
+                            item_el = item_el.on_click(cx.listener(|this, _, _, cx| {
+                                this.chrome.file_copy_submenu = true;
+                                cx.notify();
+                            }));
+                        } else {
+                            item_el = item_el.on_click(cx.listener(move |this, _, w, cx| {
+                                this.file_menu_action(key, w, cx);
+                            }));
+                        }
+                        menu = menu.child(item_el);
+                    }
                 }
             }
             Popup::Session(id) => menu = self.session_menu(menu, id, cx),
@@ -1017,13 +1071,268 @@ impl Workbench {
                 menu = self.tab_menu(menu, pane, tab, cx);
             }
         }
-        self.panel_menu_layer(root, menu, cx)
+        let root = self.panel_menu_layer(root, menu, cx);
+        if kind == Popup::File && self.chrome.file_copy_submenu {
+            if let Some(anchor_y) = file_copy_submenu_top
+            {
+                let sub_w = if self.project.language == 1 { 152. } else { 184. };
+                let sub_h = MENU_CHROME_VERTICAL + 2. * MENU_ITEM_HEIGHT;
+                let (sub_left, sub_top) = file_copy_submenu_rect(menu_left, width, anchor_y, sub_w, sub_h, w, h);
+                let mut sub = ui::popup_menu(t, "file-copy-submenu", sub_w, sub_h)
+                    .left(px(sub_left))
+                    .top(px(sub_top));
+                for key in COPY_KEYS {
+                    sub = sub.child(
+                        ui::menu_item(t, key)
+                            .when(self.chrome.menu_key == Some(key), |d| d.bg(t.hover))
+                            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                if this.chrome.menu_key.take().is_some() {
+                                    cx.notify();
+                                }
+                            }))
+                            .flex_shrink_0()
+                            .text_size(px(ui::tokens::TEXT_BODY))
+                            .child(div().flex_1().truncate().child(self.t(key)))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.file_menu_action(key, w, cx);
+                            })),
+                    );
+                }
+                return root.child(sub);
+            }
+        }
+        root
     }
+}
+
+const COPY_KEYS: [&str; 2] = ["copyRelativePath", "copyAbsolutePath"];
+
+pub(super) fn group_keys(
+    groups: Vec<Vec<(&'static str, &'static str)>>,
+    enabled: impl Fn(&str) -> bool,
+) -> Vec<Option<&'static str>> {
+    let mut keys = Vec::new();
+    for (i, group) in groups.into_iter().enumerate() {
+        if i > 0 {
+            keys.push(None);
+        }
+        keys.extend(group.into_iter().map(|(key, _)| enabled(key).then_some(key)));
+    }
+    keys
+}
+
+fn next_key(keys: &[Option<&'static str>], current: Option<&str>, back: bool) -> Option<(usize, &'static str)> {
+    let mut entries = keys.iter().enumerate().filter_map(|(i, key)| key.map(|k| (i, k)));
+    let pos = current.and_then(|k| keys.iter().position(|item| *item == Some(k)));
+    if back {
+        entries.clone().rev().find(|(i, _)| *i < pos.unwrap_or(keys.len())).or_else(|| entries.next_back())
+    } else {
+        entries.clone().find(|(i, _)| pos.is_none_or(|p| *i > p)).or_else(|| entries.next())
+    }
+}
+
+impl Workbench {
+    pub(super) fn copy_path(&self, path: &std::path::Path, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
+        self.toast_copied(cx);
+    }
+
+    pub(super) fn context_menu_key(&mut self, kind: Popup, k: &gpui::Keystroke, w: &mut Window, cx: &mut Context<Self>) {
+        let sub = kind == Popup::File && self.chrome.file_copy_submenu;
+        let keys = match kind {
+            Popup::AuxTab(id) => {
+                let keys = self.aux_keys(id);
+                if keys.is_empty() {
+                    self.chrome.menu = None;
+                    cx.notify();
+                    return;
+                }
+                keys
+            }
+            Popup::Session(id) => self.session_keys(id),
+            Popup::Tab(pane, tab) => self.tab_keys(pane, tab, cx),
+            Popup::File if sub => COPY_KEYS.map(Some).to_vec(),
+            Popup::File => group_keys(self.file_menu_groups(), |_| true),
+            _ => return,
+        };
+        let current = self.chrome.menu_key.filter(|key| keys.contains(&Some(*key)));
+        match k.key.as_str() {
+            "left" | "escape" if sub => {
+                self.chrome.file_copy_submenu = false;
+                self.chrome.menu_key = Some("copyPath");
+            }
+            "escape" => self.chrome.menu = None,
+            "up" | "down" | "tab" => {
+                let back = k.key == "up" || (k.key == "tab" && k.modifiers.shift);
+                if let Some((i, key)) = next_key(&keys, current, back) {
+                    self.chrome.menu_key = Some(key);
+                    if !sub {
+                        self.chrome.menu_scroll.scroll_to_item(i);
+                    }
+                }
+            }
+            "right" | "enter" if kind == Popup::File && current == Some("copyPath") => {
+                self.chrome.file_copy_submenu = true;
+                self.chrome.menu_key = Some(COPY_KEYS[0]);
+            }
+            "enter" => {
+                let Some(key) = current else { return };
+                match kind {
+                    Popup::AuxTab(id) => self.aux_tab_action(id, key, cx),
+                    Popup::Session(id) => self.session_menu_action(id, key, w, cx),
+                    Popup::Tab(pane, tab) => {
+                        self.chrome.menu = None;
+                        self.tab_action(pane, tab, key, w, cx);
+                    }
+                    Popup::File => self.file_menu_action(key, w, cx),
+                    _ => return,
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn file_menu_action(&mut self, key: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.chrome.menu, Some((Popup::File, ..))) {
+            return;
+        }
+        let Some((target, is_dir)) = self.chrome.file_target.clone() else { return };
+        self.chrome.menu = None;
+        self.chrome.file_copy_submenu = false;
+        match key {
+            "createFile" | "createFolder" | "rename" | "copy" | "cut" | "paste" | "delete" => {
+                self.entry_action(key, target, is_dir, w, cx)
+            }
+            "gitFileHistory" => self.open_file_history(target, cx),
+            "openInAssociatedApp" => cx.open_with_system(&target),
+            "openInFileManager" => cx.reveal_path(&target),
+            "copyRelativePath" | "copyAbsolutePath" => {
+                let path = if key == "copyRelativePath" {
+                    target.strip_prefix(&self.project.root).unwrap_or(&target)
+                } else {
+                    &target
+                };
+                self.copy_path(path, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+fn file_menu_sections(
+    is_root: bool,
+    folder: bool,
+    has_clip: bool,
+) -> Vec<Vec<(&'static str, &'static str)>> {
+    let raw: [&[(&'static str, &'static str)]; 3] = [
+        &[("createFile", "file-plus"), ("createFolder", "create-folder")],
+        &[
+            ("openInAssociatedApp", "external"),
+            ("openInFileManager", "open-folder"),
+            ("gitFileHistory", "clock"),
+            ("copy", "duplicate"),
+            ("cut", "scissors"),
+            ("paste", "paste"),
+            ("copyPath", "copy"),
+        ],
+        &[("rename", "edit-icon"), ("delete", "trash")],
+    ];
+    raw.into_iter()
+        .map(|group| {
+            group
+                .iter()
+                .copied()
+                .filter(|(key, _)| {
+                    if (is_root && matches!(*key, "cut" | "copy" | "delete" | "rename"))
+                        || (*key == "paste" && !has_clip)
+                    {
+                        return false;
+                    }
+                    !(folder && matches!(*key, "openInAssociatedApp" | "gitFileHistory"))
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|group| !group.is_empty())
+        .collect()
+}
+
+fn file_copy_submenu_rect(
+    menu_left: f32,
+    menu_width: f32,
+    anchor_y: f32,
+    sub_w: f32,
+    sub_h: f32,
+    window_w: f32,
+    window_h: f32,
+) -> (f32, f32) {
+    let left = if menu_left + menu_width + sub_w <= window_w - 4. {
+        menu_left + menu_width - 1.
+    } else {
+        (menu_left - sub_w + 1.).max(4.)
+    };
+    let top = (anchor_y - 5.).clamp(4., (window_h - sub_h - 6.).max(4.));
+    (left, top)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_navigation_skips_disabled_and_dividers_and_wraps() {
+        let keys = group_keys(vec![vec![("a", ""), ("b", "")], vec![("c", "")]], |k| k != "b");
+        assert_eq!(next_key(&keys, None, false), Some((0, "a")));
+        assert_eq!(next_key(&keys, Some("a"), false), Some((3, "c")));
+        assert_eq!(next_key(&keys, Some("c"), false), Some((0, "a")));
+        assert_eq!(next_key(&keys, Some("a"), true), Some((3, "c")));
+        assert_eq!(next_key(&keys, None, true), Some((3, "c")));
+        assert_eq!(next_key(&[None], None, false), None);
+    }
+
+    #[test]
+    fn file_menu_groups_filter_and_keep_delete_last() {
+        let file = file_menu_sections(false, false, false);
+        assert_eq!(file.iter().map(Vec::len).collect::<Vec<_>>(), [2, 6, 2]);
+        assert_eq!(file.last().and_then(|g| g.last()).map(|i| i.0), Some("delete"));
+
+        let folder_with_clip = file_menu_sections(false, true, true);
+        assert_eq!(
+            folder_with_clip.iter().map(Vec::len).collect::<Vec<_>>(),
+            [2, 5, 2]
+        );
+
+        let root_no_clip = file_menu_sections(true, true, false);
+        assert_eq!(
+            root_no_clip.iter().map(Vec::len).collect::<Vec<_>>(),
+            [2, 2]
+        );
+        assert!(root_no_clip
+            .iter()
+            .flatten()
+            .all(|(k, _)| !matches!(*k, "cut" | "copy" | "delete" | "rename" | "paste")));
+
+        let (right_x, right_y) = file_copy_submenu_rect(100., 232., 300., 160., 72., 1280., 720.);
+        assert_eq!((right_x, right_y), (331., 295.));
+        let (left_x, bottom_y) = file_copy_submenu_rect(1020., 232., 700., 160., 72., 1280., 720.);
+        assert_eq!((left_x, bottom_y), (861., 642.));
+
+        for locale in 0..crate::style::LOCALES.len() {
+            let labels = crate::style::locale(locale);
+            for key in file
+                .iter()
+                .flatten()
+                .map(|(k, _)| *k)
+                .chain(["copyRelativePath", "copyAbsolutePath"])
+            {
+                assert!(
+                    labels[key].as_str().is_some_and(|s| !s.is_empty()),
+                    "{locale} {key}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn branch_menu_anchors_above_status_bar_using_content_height() {

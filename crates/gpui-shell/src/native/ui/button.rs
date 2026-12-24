@@ -13,6 +13,7 @@ pub enum ButtonVariant {
     Secondary,
     Ghost,
     Danger,
+    DangerSolid,
 }
 
 #[allow(dead_code)]
@@ -88,7 +89,7 @@ pub fn button_state(
                 .text_color(t.on_primary)
                 .border_1()
                 .border_color(t.accent)
-                .child(super::motion::Hover(hover_bg, Some(hover_bg)))
+                .hover(move |s| s.bg(hover_bg).border_color(hover_bg))
                 .child(label)
         }
         ButtonVariant::Secondary => base
@@ -96,24 +97,29 @@ pub fn button_state(
             .text_color(t.text)
             .border_1()
             .border_color(t.border)
-            .child(super::motion::Hover(t.hover, Some(t.accent)))
+            // 直接更新原边框，避免叠加悬停底色和第二层抗锯齿圆角。
+            .hover(|s| s.border_color(t.accent))
             .child(label),
         ButtonVariant::Ghost => base
             .text_color(t.text)
-            .child(super::motion::Hover(t.hover, None))
+            .child(super::motion::Hover(t.hover))
             .child(label),
-        ButtonVariant::Danger => {
-            let tint = Rgba {
-                a: 0.12,
-                ..t.danger
-            };
-            base.bg(t.panel)
-                .text_color(t.danger)
+        ButtonVariant::DangerSolid => {
+            let (ink, hover) = danger_colors(t);
+            base.bg(t.danger)
+                .text_color(ink)
                 .border_1()
-                .border_color(t.border)
-                .child(super::motion::Hover(tint, Some(t.danger)))
+                .border_color(t.danger)
+                .hover(move |d| d.bg(hover).border_color(hover))
                 .child(label)
         }
+        ButtonVariant::Danger => base
+            .bg(t.panel)
+            .text_color(danger_outline(t))
+            .border_1()
+            .border_color(t.border)
+            .hover(move |s| s.border_color(t.danger))
+            .child(label),
     }
 }
 
@@ -135,7 +141,7 @@ pub fn toggle_button(
         .text_color(t.text)
         .border_color(if selected { t.accent } else { t.border })
         .bg(if selected { t.hover } else { t.panel })
-        .child(super::motion::Hover(t.hover, Some(t.accent)))
+        .hover(move |s| s.border_color(t.accent))
         .child(label)
 }
 
@@ -147,7 +153,7 @@ pub fn icon_button(
     icon: impl IntoElement,
 ) -> Stateful<Div> {
     icon_base(id, size)
-        .child(super::motion::Hover(t.hover, None))
+        .child(super::motion::Hover(t.hover))
         .child(icon)
 }
 
@@ -161,7 +167,7 @@ pub fn icon_button_with_hover(
 ) -> Stateful<Div> {
     icon_base(id, size)
         .hover(move |s| s.text_color(foreground))
-        .child(super::motion::Hover(background, None))
+        .child(super::motion::Hover(background))
         .child(icon)
 }
 
@@ -172,4 +178,57 @@ pub(crate) fn icon_base(id: impl Into<ElementId>, size: ControlSize) -> Stateful
         .size(px(size.height()))
         .rounded(px(RADIUS_CONTROL))
         .cursor_pointer()
+}
+
+fn luminance(c: Rgba) -> f32 {
+    let ch = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+}
+
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// 实心危险确认按钮：浅色主题下为红底白字，暗色主题下自动切换深色文字以保证对比度达标。
+pub(crate) fn danger_ink(danger: Rgba, panel: Rgba) -> Rgba {
+    let white = gpui::white().to_rgb();
+    if contrast(white, danger) >= contrast(panel, danger) {
+        white
+    } else {
+        panel
+    }
+}
+
+fn danger_colors(t: Theme) -> (Rgba, Rgba) {
+    (
+        danger_ink(t.danger, t.panel),
+        mix_color(t.danger, t.text, 0.12),
+    )
+}
+
+fn danger_outline(t: Theme) -> Rgba {
+    (0..=100)
+        .map(|i| mix_color(t.danger, t.text, i as f32 / 100.))
+        .find(|ink| contrast(*ink, t.panel) >= 4.5)
+        .unwrap_or(t.text)
+}
+
+#[test]
+fn solid_danger_button_meets_contrast_in_all_themes() {
+    for idx in 0..4 {
+        let t = Theme::load(idx);
+        let (ink, hover) = danger_colors(t);
+        assert!(contrast(ink, t.danger) >= 3.5);
+        assert!(contrast(ink, hover) >= 3.5);
+        assert!(contrast(danger_outline(t), t.panel) >= 4.5);
+        assert!(contrast(t.tertiary, t.hover) >= 4.5);
+        assert!(contrast(t.text, super::form::error_background(t)) >= 4.5);
+    }
 }

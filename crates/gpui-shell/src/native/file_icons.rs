@@ -128,12 +128,27 @@ pub fn excluded(path: &Path, root: &Path, folder: bool) -> bool {
     })
 }
 pub fn icon(path: &Path, folder: bool, open: bool, t: Theme) -> Div {
-    render(path, folder, open, false, 14., t)
+    render(path, folder, open, false, 14., false, t)
+}
+pub fn quick_icon(path: &Path, folder: bool, t: Theme) -> Div {
+    render(path, folder, false, false, 15., t.is_light(), t)
 }
 pub fn tree_icon(path: &Path, folder: bool, open: bool, excluded: bool, t: Theme) -> Div {
-    render(path, folder, open, excluded, 16., t)
+    render(path, folder, open, excluded, 16., false, t)
 }
-fn render(path: &Path, folder: bool, open: bool, excluded: bool, side: f32, t: Theme) -> Div {
+fn dim_color(color: u32, factor: f32) -> u32 {
+    let scale = |shift: u32| ((((color >> shift) & 0xff) as f32) * factor).round() as u32;
+    (scale(16) << 16) | (scale(8) << 8) | scale(0)
+}
+fn render(
+    path: &Path,
+    folder: bool,
+    open: bool,
+    excluded: bool,
+    side: f32,
+    darken_light: bool,
+    t: Theme,
+) -> Div {
     let name = path
         .file_name()
         .unwrap_or_default()
@@ -143,9 +158,13 @@ fn render(path: &Path, folder: bool, open: bool, excluded: bool, side: f32, t: T
         if let Some(svg) = ART.folders.get(usize::from(!open)) {
             let style = ART.styles.get(&name);
             let color = if excluded {
-                ART.excluded_color.map(rgb).unwrap_or(t.yellow)
+                ART.excluded_color
+                    .map(|c| rgb(if darken_light { dim_color(c, 0.78) } else { c }))
+                    .unwrap_or(t.yellow)
             } else {
-                style.map_or(t.folder, |(color, _)| rgb(*color))
+                style.map_or(t.folder, |(c, _)| {
+                    rgb(if darken_light { dim_color(*c, 0.78) } else { *c })
+                })
             };
             let svg = match style {
                 Some((_, badge)) if !open && !excluded && !badge.is_empty() => {
@@ -168,8 +187,13 @@ fn render(path: &Path, folder: bool, open: bool, excluded: bool, side: f32, t: T
             ART.extensions.get(key)
         })
     {
+        let tint = if darken_light {
+            dim_color(*tint, 0.78)
+        } else {
+            *tint
+        };
         return div()
-            .text_color(rgb(*tint))
+            .text_color(rgb(tint))
             .child(bitmap(svg.clone(), side));
     }
     div().text_color(t.muted).child(crate::shell::symbol(

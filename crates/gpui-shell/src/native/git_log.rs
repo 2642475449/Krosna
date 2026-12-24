@@ -1,7 +1,7 @@
 use crate::{
     git::{
-        self,
-        log::{self, Detail, Row},
+        history_file::status_badge,
+        log::{self, Detail, Row, PAGE},
     },
     input::Input,
     layout::Rect,
@@ -17,9 +17,7 @@ use gpui::Focusable;
 use gpui::{
     div, prelude::*, px, Context, Div, Entity, FontWeight, Keystroke, ScrollHandle, Task, Window,
 };
-use std::path::{Path, PathBuf};
-
-use crate::git::log::PAGE;
+use std::path::PathBuf;
 
 pub(crate) struct Log {
     root: PathBuf,
@@ -475,47 +473,32 @@ impl Workbench {
                     .child(div().text_color(t.remove).child(format!("-{}", d.removed))),
             );
             for (i, f) in d.files.iter().enumerate() {
-                let path = Path::new(&f.path);
+                let (name, parent) = f.path_parts();
                 let current = f.path == s.file || f.old.as_ref() == Some(&s.file);
-                let action = git::Action::ShowFile(s.selected, f.path.clone(), f.old.clone());
+                let action = f.show_at(s.selected);
                 let root = s.root.clone();
-                right =
-                    right.child(
-                        row_gap()
-                            .id(("log-file", i))
-                            .h(px(30.))
-                            .px_3()
-                            .cursor_pointer()
-                            .when(current, |el| el.bg(t.active))
-                            .hover(move |el| el.bg(t.hover))
-                            .tooltip(tip(f.path.clone(), t))
-                            .child(
-                                div()
-                                    .font_family(CODE)
-                                    .text_color(match f.status {
-                                        'A' => t.add,
-                                        'D' => t.remove,
-                                        _ => t.accent,
-                                    })
-                                    .child(f.status.to_string()),
-                            )
-                            .child(crate::file_icons::icon(path, false, false, t))
-                            .child(
-                                div().max_w(gpui::relative(0.6)).truncate().child(
-                                    path.file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .into_owned(),
-                                ),
-                            )
-                            .child(div().flex_1().truncate().text_color(t.muted).child(
-                                path.parent().unwrap_or(Path::new("")).display().to_string(),
-                            ))
-                            .child(symbol("git", 13.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_comparison_at(root.clone(), action.clone(), cx)
-                            })),
-                    );
+                right = right.child(
+                    f.history_row(t, ("log-file", i))
+                        .h(px(30.))
+                        .px_3()
+                        .when(current, |el| el.bg(t.active))
+                        .hover(move |el| el.bg(t.hover))
+                        .child(status_badge(t, f.status))
+                        .child(f.icon(t))
+                        .child(div().max_w(gpui::relative(0.6)).truncate().child(name))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.muted)
+                                .child(parent),
+                        )
+                        .child(symbol("git", 13.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_comparison_at(root.clone(), action.clone(), cx)
+                        })),
+                );
             }
         }
         div()

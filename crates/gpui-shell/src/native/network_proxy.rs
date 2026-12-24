@@ -10,6 +10,15 @@ pub(crate) fn https_client(
     settings: &NetworkProxySettings,
     timeout: Duration,
 ) -> Result<reqwest::blocking::Client, String> {
+    https_client_builder(settings, timeout)?
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))
+}
+
+pub(crate) fn https_client_builder(
+    settings: &NetworkProxySettings,
+    timeout: Duration,
+) -> Result<reqwest::blocking::ClientBuilder, String> {
     let resolved = resolve_proxy(settings)?;
     let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(8))
@@ -19,9 +28,7 @@ pub(crate) fn https_client(
         let proxy = Proxy::https(url).map_err(|e| e.to_string())?;
         builder = builder.proxy(proxy.no_proxy(NoProxy::from_string(&resolved.no_proxy)));
     }
-    builder
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {e}"))
+    Ok(builder)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -1,23 +1,15 @@
 use super::{
     confirm::ConfirmTone,
     file_icons,
-    input::Input,
     layout::*,
     model::{self, Agent, Preview, Tab},
-    search,
     shell::{agent_icon, symbol, tip, Popup},
     style::Command,
-    ui::{self, col, row, tokens, ControlSize, JoinRows},
+    ui::{self, col, row, tokens, ControlSize},
     Workbench,
 };
-use gpui::{div, prelude::*, px, Context, Div, Entity, MouseButton, ScrollHandle};
-use std::{
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-};
+use gpui::{div, prelude::*, px, Context, Div, MouseButton, ScrollHandle};
+use std::path::{Path, PathBuf};
 
 pub(crate) const DEFAULT_AUX_MONITOR_WIDTH: f32 = 300.;
 pub(crate) const MIN_AUX_WIDTH: f32 = 220.;
@@ -40,6 +32,57 @@ pub(crate) enum AuxContent {
     TaskMonitor,
     File(Box<Tab>),
     Session(usize),
+}
+
+type AuxGroups = Vec<Vec<(&'static str, &'static str)>>;
+
+fn aux_groups(file: bool, temporary: bool) -> AuxGroups {
+    let mut groups = vec![vec![
+        ("aux-tab-close", "closeTab"),
+        ("aux-tab-close-others", "closeOtherTabs"),
+        ("aux-tab-close-all", "closeAllTabs"),
+    ]];
+    if file {
+        let mut actions = Vec::new();
+        if temporary {
+            actions.push(("aux-tab-pin", "pin"));
+        }
+        actions.push(("aux-tab-move", "openInWorkspace"));
+        groups.push(actions);
+        groups.push(vec![
+            ("aux-tab-reveal", "reveal"),
+            ("aux-tab-copy-path", "copyPath"),
+            ("aux-tab-associated", "openInAssociatedApp"),
+        ]);
+    }
+    groups
+}
+
+const DIVIDER_MARGIN: f32 = 4.;
+const DIVIDER_LINE: f32 = 1.;
+
+fn aux_height(groups: &AuxGroups) -> f32 {
+    crate::shell::MENU_CHROME_VERTICAL
+        + groups.iter().map(Vec::len).sum::<usize>() as f32 * ui::tokens::MENU_ITEM_H
+        + groups.len().saturating_sub(1) as f32 * (DIVIDER_LINE + 2. * DIVIDER_MARGIN)
+}
+
+#[test]
+fn aux_geometry_and_navigation() {
+    for (file, temporary, height) in [
+        (false, false, 103.),
+        (true, false, 245.),
+        (true, true, 276.),
+    ] {
+        let groups = aux_groups(file, temporary);
+        assert_eq!(aux_height(&groups), height);
+        let keys = crate::shell::group_keys(groups, |k| k != "aux-tab-close-others");
+        assert_eq!(keys[1], None);
+        if file {
+            assert_eq!(keys[3], None);
+            assert_eq!(keys.last(), Some(&Some("aux-tab-associated")));
+        }
+    }
 }
 
 pub(crate) struct AuxTab {
@@ -107,27 +150,6 @@ pub(crate) fn effective_aux_width(width: f32, window_width: f32) -> f32 {
     clamp_aux_width(width).min((available - main_min).max(0.))
 }
 
-pub(crate) struct AuxFilePicker {
-    pub view: AuxPickerView,
-    cancel: Arc<AtomicBool>,
-}
-
-#[derive(Clone)]
-pub(crate) struct AuxPickerView {
-    pub input: Entity<Input>,
-    query: String,
-    results: Arc<Vec<PathBuf>>,
-    pending: bool,
-    selected: usize,
-    scroll: ScrollHandle,
-}
-
-impl Drop for AuxFilePicker {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Docks {
     pub shell: Option<Agent>,
@@ -146,7 +168,6 @@ pub(super) struct Docks {
     pub aux_resizing: bool,
     pub aux_drag_width: Option<f32>,
     pub aux_scroll: ScrollHandle,
-    pub aux_picker: Option<AuxFilePicker>,
 }
 
 impl Docks {
@@ -540,286 +561,6 @@ impl Workbench {
         self.open_launcher_for_aux(cx);
     }
 
-    pub(crate) fn open_aux_file_picker(&mut self, cx: &mut Context<Self>) {
-        self.chrome.menu = None;
-        let input = cx.new(|cx| {
-            let mut field = Input::new(self.theme, "", cx);
-            field.borderless = true;
-            field.height = Some(40.);
-            field.font_size = 14.;
-            field.placeholder = self.aux_label("filePlaceholder");
-            field
-        });
-        cx.observe(&input, |this, field, cx| {
-            let Some(p) = this.chrome.docks.aux_picker.as_mut() else {
-                return;
-            };
-            let query = field.read(cx).text();
-            if field != p.view.input || query == p.view.query {
-                return;
-            }
-            p.view.query = query.clone();
-            p.view.selected = 0;
-            p.view.scroll = ScrollHandle::new();
-            p.cancel.store(true, Ordering::Relaxed);
-            p.cancel = Default::default();
-            let token = p.cancel.clone();
-            let needle = query.trim().to_lowercase().replace('\\', "/");
-            if needle.is_empty() {
-                p.view.results = Arc::new(Vec::new());
-                p.view.pending = false;
-                cx.notify();
-                return;
-            }
-            p.view.pending = true;
-            let root = this.project.root.clone();
-            let hidden = this.project.preferences.hidden;
-            let excludes = this.project.preferences.search_excludes.clone();
-            let delay = cx
-                .background_executor()
-                .timer(std::time::Duration::from_millis(75));
-            let task = cx.background_spawn(async move {
-                delay.await;
-                let mut rows = Vec::new();
-                for entry in search::project_walker(&root, hidden, &excludes)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                {
-                    if token.load(Ordering::Relaxed) {
-                        return None;
-                    }
-                    if entry.depth() == 0 || !entry.file_type().is_some_and(|f| f.is_file()) {
-                        continue;
-                    }
-                    let path = entry.path();
-                    if path
-                        .strip_prefix(&root)
-                        .unwrap_or(path)
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .replace('\\', "/")
-                        .contains(&needle)
-                    {
-                        rows.push(path.to_owned());
-                        if rows.len() >= 80 {
-                            break;
-                        }
-                    }
-                }
-                (!token.load(Ordering::Relaxed)).then_some((rows, token))
-            });
-            cx.spawn(async move |this, cx| {
-                if let Some((rows, token)) = task.await {
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(p) = &mut this.chrome.docks.aux_picker {
-                            if Arc::ptr_eq(&token, &p.cancel) {
-                                p.view.results = Arc::new(rows);
-                                p.view.selected =
-                                    p.view.selected.min(p.view.results.len().saturating_sub(1));
-                                p.view.pending = false;
-                                cx.notify();
-                            }
-                        }
-                    });
-                }
-            })
-            .detach();
-            cx.notify();
-        })
-        .detach();
-        self.chrome.docks.aux_picker = Some(AuxFilePicker {
-            view: AuxPickerView {
-                input,
-                query: String::new(),
-                results: Arc::new(Vec::new()),
-                pending: false,
-                selected: 0,
-                scroll: ScrollHandle::new(),
-            },
-            cancel: Default::default(),
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn aux_picker_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some(p) = &mut self.chrome.docks.aux_picker else {
-            return false;
-        };
-        if p.view.input.read(cx).composing() {
-            return false;
-        }
-        let count = p.view.results.len();
-        match key {
-            "escape" => self.chrome.docks.aux_picker = None,
-            "up" | "down" if count > 0 => {
-                p.view.selected =
-                    (p.view.selected + if key == "down" { 1 } else { count - 1 }) % count;
-                p.view.scroll.scroll_to_item(p.view.selected);
-            }
-            "enter" if !p.view.pending => self.choose_aux_picker_result(cx),
-            "enter" => {}
-            _ => return false,
-        }
-        cx.notify();
-        true
-    }
-
-    fn choose_aux_picker_result(&mut self, cx: &mut Context<Self>) {
-        let path = self
-            .chrome
-            .docks
-            .aux_picker
-            .as_ref()
-            .and_then(|p| p.view.results.get(p.view.selected).cloned());
-        self.chrome.docks.aux_picker = None;
-        if let Some(path) = path {
-            self.open_aux_file_path(path, true, cx);
-        } else {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn aux_picker_modal(
-        &self,
-        p: &AuxPickerView,
-        root: Div,
-        width: f32,
-        height: f32,
-        cx: &Context<Self>,
-    ) -> Div {
-        let t = self.theme;
-        let box_width = 520f32.min((width - 32.).max(240.));
-        let max_list_h = (height * 0.52).min(340.).max(120.);
-        let mut list = col()
-            .id("aux-picker-rows")
-            .p(px(5.))
-            .track_scroll(&p.scroll)
-            .max_h(px(max_list_h))
-            .overflow_y_scroll();
-        if p.results.is_empty() {
-            let key = if p.query.trim().is_empty() {
-                "fileHint"
-            } else if p.pending {
-                "loading"
-            } else {
-                "noFiles"
-            };
-            let text = if key == "loading" {
-                self.t("loading")
-            } else {
-                self.aux_label(key)
-            };
-            list = list.child(
-                div()
-                    .px(px(14.))
-                    .py(px(20.))
-                    .text_center()
-                    .text_size(px(tokens::TEXT_LABEL))
-                    .text_color(t.muted)
-                    .child(text),
-            );
-        }
-        for (i, path) in p.results.iter().enumerate() {
-            let rel = path.strip_prefix(&self.project.root).unwrap_or(path);
-            let parent = rel
-                .parent()
-                .map(|dir| dir.display().to_string())
-                .unwrap_or_default();
-            let active = i == p.selected;
-            list = list.child(
-                ui::list_row(t, ("aux-pick", i), active, 32.)
-                    .join_rows(
-                        "aux-pick",
-                        i,
-                        |j| (j == p.selected && j < p.results.len()).then_some(t.active),
-                        t.hover,
-                    )
-                    .px_2()
-                    .gap_2()
-                    .child(file_icons::icon(path, false, false, t))
-                    .child(
-                        div()
-                            .max_w(gpui::relative(0.68))
-                            .truncate()
-                            .text_size(px(tokens::TEXT_BODY))
-                            .text_color(t.text)
-                            .child(file_title(Some(path))),
-                    )
-                    .when(!parent.is_empty(), |d| {
-                        d.child(
-                            ui::mono(t, parent)
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(tokens::TEXT_MICRO))
-                                .text_color(t.tertiary),
-                        )
-                    })
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if let Some(p) = &mut this.chrome.docks.aux_picker {
-                            if p.view.selected != i {
-                                p.view.selected = i;
-                                cx.notify();
-                            }
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(p) = &mut this.chrome.docks.aux_picker {
-                            p.view.selected = i;
-                        }
-                        this.choose_aux_picker_result(cx);
-                    })),
-            );
-        }
-        let modal = ui::modal_shell(t, box_width)
-            .left(px((width - box_width) * 0.5))
-            .top(px((height * 0.14).min(120.)))
-            .child(
-                ui::modal_header(t)
-                    .px(px(14.))
-                    .h(px(42.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(tokens::TEXT_TITLE))
-                            .text_color(t.text)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.aux_label("openFile")),
-                    )
-                    .child(
-                        ui::icon_button(
-                            t,
-                            "aux-picker-close",
-                            ControlSize::IconSm,
-                            symbol("close", 14.),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.chrome.docks.aux_picker = None;
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                row()
-                    .px(px(12.))
-                    .border_b_1()
-                    .border_color(t.card_border)
-                    .gap_2()
-                    .child(div().text_color(t.muted).child(symbol("search", 14.)))
-                    .child(div().flex_1().min_w_0().child(p.input.clone())),
-            )
-            .child(list);
-        root.child(ui::modal_backdrop().on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.chrome.docks.aux_picker = None;
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        ))
-        .child(ui::motion::dialog(modal))
-    }
-
     pub(crate) fn request_close_aux_tabs(&mut self, tab_ids: Vec<usize>, cx: &mut Context<Self>) {
         if tab_ids.is_empty() {
             return;
@@ -985,138 +726,114 @@ impl Workbench {
         menu
     }
 
-    pub(crate) fn aux_tab_menu_height(&self, tab_id: usize) -> f32 {
-        let Some(tab) = self.chrome.docks.aux_tabs.iter().find(|t| t.id == tab_id) else {
-            return 42.;
+    fn aux_groups_for(&self, id: usize) -> AuxGroups {
+        self.chrome
+            .docks
+            .aux_tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| {
+                aux_groups(
+                    matches!(&tab.content, AuxContent::File(f) if f.path.is_some()),
+                    tab.temporary,
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    fn aux_enabled(&self, key: &str) -> bool {
+        key != "aux-tab-close-others" || self.chrome.docks.aux_tabs.len() > 1
+    }
+
+    pub(super) fn aux_keys(&self, id: usize) -> Vec<Option<&'static str>> {
+        crate::shell::group_keys(self.aux_groups_for(id), |key| self.aux_enabled(key))
+    }
+
+    pub(crate) fn aux_tab_menu_height(&self, id: usize) -> f32 {
+        aux_height(&self.aux_groups_for(id))
+    }
+
+    pub(super) fn aux_tab_action(&mut self, id: usize, key: &'static str, cx: &mut Context<Self>) {
+        if !matches!(self.chrome.menu, Some((Popup::AuxTab(current), ..)) if current == id) {
+            return;
+        }
+        let keys = self.aux_keys(id);
+        if !keys.is_empty() && !keys.contains(&Some(key)) {
+            return;
+        }
+        self.chrome.menu = None;
+        cx.notify();
+        let tabs = &self.chrome.docks.aux_tabs;
+        let Some(tab) = tabs.iter().find(|tab| tab.id == id) else {
+            return;
         };
-        let rows = match tab.kind {
-            AuxKind::File => {
-                let extra = if tab.temporary { 1 } else { 0 };
-                8 + extra
+        match key {
+            "aux-tab-close" => self.request_close_aux_tabs(vec![id], cx),
+            "aux-tab-close-others" | "aux-tab-close-all" => {
+                let ids = tabs
+                    .iter()
+                    .filter(|t| key == "aux-tab-close-all" || t.id != id)
+                    .map(|t| t.id)
+                    .collect();
+                self.request_close_aux_tabs(ids, cx);
             }
-            _ => 3,
-        };
-        let dividers = if tab.kind == AuxKind::File { 2. * 9. } else { 0. };
-        crate::shell::MENU_CHROME_VERTICAL + rows as f32 * ui::tokens::MENU_ITEM_H + dividers
+            "aux-tab-pin" => {
+                self.chrome.docks.pin_aux_tab(id);
+            }
+            "aux-tab-move" => self.move_aux_file_to_workspace(id, cx),
+            _ => {
+                let AuxContent::File(file) = &tab.content else {
+                    return;
+                };
+                let Some(path) = &file.path else { return };
+                match key {
+                    "aux-tab-reveal" => cx.reveal_path(path),
+                    "aux-tab-copy-path" => self.copy_path(path, cx),
+                    "aux-tab-associated" => cx.open_with_system(path),
+                    _ => {}
+                }
+            }
+        }
     }
 
     pub(crate) fn aux_tab_menu(
         &self,
         mut menu: gpui::Stateful<Div>,
-        tab_id: usize,
+        id: usize,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let t = self.theme;
-        let Some(tab) = self.chrome.docks.aux_tabs.iter().find(|t| t.id == tab_id) else {
-            return menu;
-        };
-        let can_close_others = self.chrome.docks.aux_tabs.len() > 1;
-        let file_path = match &tab.content {
-            AuxContent::File(f) => f.path.clone(),
-            _ => None,
-        };
-        let is_temp = tab.temporary;
-
-        menu = menu
-            .child(
-                ui::menu_item(t, "aux-tab-close")
-                    .child(self.t("closeTab"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.chrome.menu = None;
-                        this.request_close_aux_tabs(vec![tab_id], cx);
-                    })),
-            )
-            .child(
-                ui::menu_item_with_disabled(t, "aux-tab-close-others", !can_close_others)
-                    .child(self.t("closeOtherTabs"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !can_close_others {
-                            return;
-                        }
-                        this.chrome.menu = None;
-                        let ids = this
-                            .chrome
-                            .docks
-                            .aux_tabs
-                            .iter()
-                            .filter(|item| item.id != tab_id)
-                            .map(|item| item.id)
-                            .collect();
-                        this.request_close_aux_tabs(ids, cx);
-                    })),
-            )
-            .child(
-                ui::menu_item(t, "aux-tab-close-all")
-                    .child(self.t("closeAllTabs"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.chrome.menu = None;
-                        let ids = this
-                            .chrome
-                            .docks
-                            .aux_tabs
-                            .iter()
-                            .map(|item| item.id)
-                            .collect();
-                        this.request_close_aux_tabs(ids, cx);
-                    })),
-            );
-
-        if let Some(path) = file_path {
-            let sep = || div().h(px(1.)).mx_2().my(px(4.)).bg(t.border);
-            menu = menu.child(sep());
-            if is_temp {
+        for (index, group) in self.aux_groups_for(id).into_iter().enumerate() {
+            if index != 0 {
                 menu = menu.child(
-                    ui::menu_item(t, "aux-tab-pin")
-                        .child(self.aux_label("pin"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.chrome.menu = None;
-                            this.chrome.docks.pin_aux_tab(tab_id);
-                            cx.notify();
-                        })),
+                    div()
+                        .flex_shrink_0()
+                        .h(px(DIVIDER_LINE))
+                        .mx_2()
+                        .my(px(DIVIDER_MARGIN))
+                        .bg(t.border),
                 );
             }
-            let p_folder = path.clone();
-            let p_copy = path.clone();
-            let p_assoc = path;
-            menu = menu
-                .child(
-                    ui::menu_item(t, "aux-tab-move")
-                        .child(self.aux_label("openInWorkspace"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.chrome.menu = None;
-                            this.move_aux_file_to_workspace(tab_id, cx);
-                        })),
-                )
-                .child(sep())
-                .child(
-                    ui::menu_item(t, "aux-tab-reveal")
-                        .child(self.t("reveal"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.chrome.menu = None;
-                            cx.reveal_path(&p_folder);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    ui::menu_item(t, "aux-tab-copy-path")
-                        .child(self.t("copyPath"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.chrome.menu = None;
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                p_copy.to_string_lossy().to_string(),
-                            ));
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    ui::menu_item(t, "aux-tab-associated")
-                        .child(self.t("openInAssociatedApp"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.chrome.menu = None;
-                            cx.open_with_system(&p_assoc);
-                            cx.notify();
-                        })),
+            for (key, label) in group {
+                let enabled = self.aux_enabled(key);
+                let text = match label {
+                    "pin" | "openInWorkspace" => self.aux_label(label),
+                    _ => self.t(label),
+                };
+                menu = menu.child(
+                    ui::menu_item_with_disabled(t, key, !enabled)
+                        .flex_shrink_0()
+                        .child(text)
+                        .when(enabled && self.chrome.menu_key == Some(key), |d| {
+                            d.bg(t.hover)
+                        })
+                        .when(enabled, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.aux_tab_action(id, key, cx);
+                            }))
+                        }),
                 );
+            }
         }
         menu
     }

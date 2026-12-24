@@ -15,14 +15,16 @@ use std::{
 };
 pub(crate) mod context_menu;
 mod preview;
+mod question;
 pub(crate) use preview::special;
 type Anchor = Point<Pixels>;
 
 #[derive(Default)]
 pub(super) struct State {
     context: Option<context_menu::Menu>,
+    pub(super) question: Option<question::Draft>,
     menu: Option<Menu>,
-    pub(super) hover: Option<(Anchor, Arc<gpui::Image>)>,
+    pub(super) hover: Option<(Anchor, preview::Thumbnail)>,
     hover_task: Option<gpui::Task<()>>,
     lookup: Option<gpui::Task<()>>,
     ready: Option<(Request, PathBuf, Preview)>,
@@ -103,7 +105,19 @@ impl Menu {
 }
 impl State {
     pub fn visible(&self) -> bool {
-        self.context.is_some() || self.menu.is_some()
+        self.question.is_some() || self.context.is_some() || self.menu.is_some()
+    }
+    pub(super) fn clear_hover(&mut self, cx: &mut Context<Workbench>) {
+        self.hover_task = None;
+        self.release_image(cx);
+    }
+    fn release_image(&mut self, cx: &mut Context<Workbench>) {
+        if let Some((_, image)) = self.hover.take() {
+            if let preview::Thumbnail::Scaled(rendered, _) = image {
+                cx.drop_image(rendered, None);
+            }
+            cx.notify();
+        }
     }
 }
 
@@ -193,8 +207,7 @@ impl Workbench {
             | Event::Dropped
             | Event::Confirm { .. } => return,
             Event::ContextMenu(anchor) => {
-                state.hover_task = None;
-                state.hover = None;
+                state.clear_hover(cx);
                 state.lookup = None;
                 state.ready = None;
                 state.menu = None;
@@ -205,8 +218,15 @@ impl Workbench {
                 self.toast(crate::ui::Toast::Warning, self.link_label(key), cx);
             }
             Event::Hover(value) => {
-                state.hover_task = None;
-                state.hover = None;
+                if value.is_none() && state.hover.is_some() {
+                    // 沿用旧版移出宽限期，再次命中链接会取消此任务。
+                    state.hover_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(120)).await;
+                        let _ = this.update(cx, |this, cx| this.chrome.links.release_image(cx));
+                    }));
+                    return;
+                }
+                state.clear_hover(cx);
                 if state.visible() {
                     return;
                 }
@@ -223,6 +243,7 @@ impl Workbench {
                     let root = self.project.root.clone();
                     let cache = state.cache.clone();
                     let source = source.downgrade();
+                    let epoch = self.epoch;
                     state.hover_task = Some(cx.spawn(async move |this, cx| {
                         let mut path = None;
                         if !link.web {
@@ -233,10 +254,7 @@ impl Workbench {
                             let paths = cx
                                 .background_spawn(async move {
                                     let paths = resolve_link(&root, &cwd, &candidate, &cache);
-                                    let image = match paths.as_slice() {
-                                        [p] if p.starts_with(&root) => Some(p.clone()),
-                                        _ => None,
-                                    };
+                                    let image = preview::unique_local(&paths);
                                     (!paths.is_empty(), image)
                                 })
                                 .await;
@@ -244,7 +262,7 @@ impl Workbench {
                                 .update(cx, |term, cx| term.validate_hover(&link, paths.0, cx));
                             path = paths.1;
                         }
-                        if !crate::documents::picture::image_name(&link.target) {
+                        if !preview::supported(&link.target) || (!link.web && path.is_none()) {
                             return;
                         }
                         cx.background_executor()
@@ -260,6 +278,12 @@ impl Workbench {
                             })
                             .await;
                         let _ = this.update(cx, |this, cx| {
+                            if this.epoch != epoch
+                                || source.upgrade().is_none()
+                                || this.chrome.links.visible()
+                            {
+                                return;
+                            }
                             this.chrome.links.hover = image.map(|img| (anchor, img));
                             cx.notify();
                         });
@@ -267,8 +291,7 @@ impl Workbench {
                 }
             }
             Event::Link(link, cwd, anchor, direct) => {
-                state.hover_task = None;
-                state.hover = None;
+                state.clear_hover(cx);
                 state.lookup = None;
                 state.ready = None;
                 let request = Request {
@@ -443,22 +466,24 @@ impl Workbench {
     pub(super) fn link_overlay(&self, root: Div, w: f32, h: f32, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let s = &self.chrome.links;
+        if let Some(draft) = &s.question {
+            return self.question_overlay(root, draft, w, h, cx);
+        }
         if let Some(menu) = &s.context {
             return self.terminal_context_overlay(root, menu, w, h, cx);
         }
         let Some(m) = &s.menu else {
             if let Some((a, image)) = &s.hover {
-                let x = f32::from(a.x);
-                let y = f32::from(a.y);
+                let [x, y, width, height] = image.bounds(*a, w, h);
                 return root.child(
                     ui::popup_surface(t)
-                        .left(px(if x + 338. > w { x - 328. } else { x + 14. }))
-                        .top(px((y + 12.).min(h - 244.)))
+                        .left(px(x))
+                        .top(px(y))
                         .p_1()
                         .child(
-                            gpui::img(image.clone())
-                                .w(px(310.))
-                                .h(px(224.))
+                            gpui::img(image.source())
+                                .w(px(width))
+                                .h(px(height))
                                 .object_fit(gpui::ObjectFit::Contain),
                         ),
                 );
@@ -656,7 +681,7 @@ impl Workbench {
                         .border_color(t.border)
                         .text_color(t.muted)
                         .cursor_pointer()
-                        .hover(move |s| s.bg(t.hover).text_color(t.text).border_color(t.accent))
+                        .hover(move |s| s.text_color(t.text).border_color(t.accent))
                         .tooltip(ui::tooltip(copy_tip, t))
                         .child(symbol("copy", 13.))
                         .on_click(cx.listener(|this, _, _, cx| this.copy_link_target(cx))),

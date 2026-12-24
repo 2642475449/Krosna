@@ -81,6 +81,7 @@ pub(crate) struct HookEvent {
     pub emit_attention: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct HookIngestServer {
     pub config: Arc<HookIngestConfig>,
     pub runtime: Arc<HookStatusRuntime>,
@@ -197,6 +198,19 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, ()> {
     Ok(out)
 }
 
+fn route_diagnostic(method: &str, path: &str) -> String {
+    // 不记录查询参数、未知路径中的标识符或请求头。
+    let method = match method {
+        "GET" | "POST" | "PUT" | "DELETE" | "HEAD" | "OPTIONS" | "PATCH" => method,
+        _ => "other",
+    };
+    let path = match path.split(['?', '#']).next().unwrap_or_default() {
+        p @ ("/api/v1/runtime" | "/internal/session-events" | "/internal/claude-rate-limits" | "/") => p,
+        _ => "<unknown>",
+    };
+    format!("hook ingest rejected: status=404 method={method} path={path}")
+}
+
 fn handle_connection(
     stream: TcpStream,
     config: &HookIngestConfig,
@@ -259,13 +273,13 @@ fn handle_connection(
 
     if method != "POST" || path != "/internal/session-events" {
         drain_unread(&mut reader, content_length);
-        eprintln!("hook ingest rejected: status=404");
+        crate::log_limit::warn(&route_diagnostic(method, path));
         write_response(&mut writer, 404, "Not Found", "not_found");
         return;
     }
     if token.as_deref() != Some(config.token.as_str()) {
         drain_unread(&mut reader, content_length);
-        eprintln!("hook ingest rejected: status=401");
+        crate::log_limit::warn("hook ingest rejected: status=401");
         write_response(&mut writer, 401, "Unauthorized", "unauthorized");
         return;
     }
@@ -274,7 +288,7 @@ fn handle_connection(
         match read_chunked_body(&mut reader) {
             Ok(bytes) => bytes,
             Err(()) => {
-                eprintln!("hook ingest rejected: status=400 reason=bad_chunked");
+                crate::log_limit::warn("hook ingest rejected: status=400 reason=bad_chunked");
                 write_response(&mut writer, 400, "Bad Request", "bad_request");
                 return;
             }
@@ -282,13 +296,13 @@ fn handle_connection(
     } else {
         let len = content_length.unwrap_or(0);
         if len > MAX_BODY_BYTES {
-            eprintln!("hook ingest rejected: status=413");
+            crate::log_limit::warn("hook ingest rejected: status=413");
             write_response(&mut writer, 413, "Payload Too Large", "payload_too_large");
             return;
         }
         let mut buf = vec![0u8; len];
         if reader.read_exact(&mut buf).is_err() {
-            eprintln!("hook ingest rejected: status=400 reason=short_body");
+            crate::log_limit::warn("hook ingest rejected: status=400 reason=short_body");
             write_response(&mut writer, 400, "Bad Request", "bad_request");
             return;
         }
@@ -296,7 +310,7 @@ fn handle_connection(
     };
 
     let Ok(payload) = serde_json::from_slice::<HookIngressPayload>(&body_bytes) else {
-        eprintln!("hook ingest rejected: status=400 reason=bad_json");
+        crate::log_limit::warn("hook ingest rejected: status=400 reason=bad_json");
         write_response(&mut writer, 400, "Bad Request", "bad_json");
         return;
     };
@@ -341,6 +355,15 @@ mod tests {
             .unwrap_or(0);
         let body = resp.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
         (status, body)
+    }
+
+    #[test]
+    fn route_diagnostics_exclude_private_request_data() {
+        assert_eq!(
+            route_diagnostic("POST", "/api/v1/runtime?token=private"),
+            "hook ingest rejected: status=404 method=POST path=/api/v1/runtime"
+        );
+        assert!(!route_diagnostic("private", "/other/private").contains("private"));
     }
 
     #[test]

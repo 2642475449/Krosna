@@ -145,30 +145,59 @@ impl History {
         }
     }
 
+    fn pack(&mut self, row: &Row) {
+        if self.pages.back().map_or(true, |p| p.rows.len() == PAGE) {
+            self.bytes += size_of::<Page>();
+            self.pages.push_back(Arc::default());
+        }
+        if let Some(page) = self.pages.back_mut() {
+            self.bytes -= page.bytes();
+            Arc::make_mut(page).push(row);
+            self.bytes += page.bytes();
+            self.cold += 1;
+        }
+    }
+    // 后台终端无需为最近的行长期保留整行单元格。只试写末页与新页，
+    // 若压缩不能节省空间或超出预算，则不改变原历史。
+    pub fn compact(&mut self) {
+        if self.hot.len() < 8 {
+            return;
+        }
+        let mut packed = Self::default();
+        let tail = self.pages.back().filter(|page| page.rows.len() < PAGE);
+        let old = tail.map_or(0, |page| page.bytes());
+        if let Some(page) = tail {
+            packed.pages.push_back(page.clone());
+            packed.bytes = old;
+        }
+        let mut raw = 0;
+        for row in &self.hot {
+            raw += row.cells.capacity() * size_of::<Cell>();
+            packed.pack(row);
+        }
+        let bytes = self.bytes - old + packed.bytes;
+        if bytes > BUDGET || bytes >= self.bytes + raw {
+            return;
+        }
+        if old > 0 {
+            self.pages.pop_back();
+        }
+        self.pages.append(&mut packed.pages);
+        self.cold += self.hot.len();
+        self.bytes = bytes;
+        self.hot = VecDeque::new();
+    }
+
     pub fn push(&mut self, row: Row, limit: usize) {
         self.total += 1;
         self.hot.push_back(Arc::new(row));
         if self.hot.len() > HOT.min(limit) {
             if let Some(row) = self.hot.pop_front().filter(|_| limit > HOT) {
-                if self.pages.back().map_or(true, |p| p.rows.len() == PAGE) {
-                    self.bytes += size_of::<Page>();
-                    self.pages.push_back(Arc::default());
-                }
-                if let Some(page) = self.pages.back_mut() {
-                    self.bytes -= page.bytes();
-                    Arc::make_mut(page).push(&row);
-                    self.bytes += page.bytes();
-                    self.cold += 1;
-                }
+                self.pack(&row);
             }
         }
-        if self.len() > limit {
-            self.skipped += 1;
-            self.cold -= 1;
-            if self.skipped == PAGE {
-                self.pop_page();
-            }
-        }
+        // 压缩后的末页允许不满 PAGE，淘汰时按实际行数处理。
+        self.truncate_front(limit);
         while self.bytes > BUDGET {
             self.pop_page()
         }

@@ -122,6 +122,17 @@ impl Bindings {
             self.get(VOICE)
         }
     }
+    pub(super) fn global_voice_key(&self) -> &str {
+        let key = self.voice_key();
+        // 鼠标侧键只在工作台内处理，不交给 Windows 注册。
+        match key.rsplit('+').next() {
+            Some("MouseBack" | "MouseForward") => "",
+            _ => key,
+        }
+    }
+    pub(super) fn search_key(&self) -> &str {
+        self.get(SEARCH)
+    }
     fn get(&self, id: &str) -> &str {
         self.values
             .get(id)
@@ -165,13 +176,13 @@ pub(super) fn legacy(cmd: Command) -> bool {
     )
 }
 impl Workbench {
-    fn sc(&self, k: &str) -> String {
+    pub(super) fn sc(&self, k: &str) -> String {
         self.labels["prefs"]["shortcuts"][k]
             .as_str()
             .unwrap_or_default()
             .to_owned()
     }
-    fn save_binding(&mut self, change: Option<(&str, &str)>, cx: &mut Context<Self>) {
+    pub(crate) fn save_binding(&mut self, change: Option<(&str, &str)>, cx: &mut Context<Self>) {
         let next = match change {
             None => Overrides::new(),
             Some((id, key)) => match self.bindings.change(id, key) {
@@ -194,6 +205,10 @@ impl Workbench {
             Ok(()) => {
                 self.bindings.cancel();
                 self.bindings.values = next;
+                self.share(cx, |other, _| {
+                    other.bindings.cancel();
+                    other.bindings.values.clone_from(&self.bindings.values);
+                });
                 if change.is_none_or(|(id, key)| key == default_key(id)) {
                     self.toast(ui::Toast::Success, self.sc("resetSuccess"), cx);
                 }
@@ -344,6 +359,7 @@ impl Workbench {
             && !self.settings_modal_open()
             && self.chrome.close_dialog.is_none()
             && self.chrome.confirm.is_none()
+            && self.chrome.project_open.is_none()
             && self.chrome.menu.is_none()
             && self.chrome.quick.is_none()
             && self.chrome.launch.is_none()
@@ -597,6 +613,22 @@ mod tests {
         }
         assert_eq!(chord(ctrl, "MouseBack"), "Ctrl+MouseBack");
         assert_eq!(chord(ctrl, "tab"), "Ctrl+Tab");
+    }
+    #[test]
+    fn global_voice_key_tracks_keyboard_binding_and_pauses_during_capture() {
+        let mut b = Bindings::default();
+        assert_eq!(b.global_voice_key(), "Ctrl+Shift+V");
+        b.values = b.change(VOICE, "Ctrl+Q").expect("custom voice shortcut");
+        assert_eq!(b.global_voice_key(), "Ctrl+Q");
+        b.recording = Some(VOICE);
+        assert_eq!(b.global_voice_key(), "");
+        b.cancel();
+        assert_eq!(b.global_voice_key(), "Ctrl+Q");
+        for key in ["MouseBack", "Alt+MouseForward", ""] {
+            b.values = b.change(VOICE, key).expect("local or cleared");
+            assert_eq!(b.global_voice_key(), "");
+            assert_eq!(b.voice_key(), key);
+        }
     }
     #[test]
     fn clear_reassign_conflicting_restore_and_voice() {

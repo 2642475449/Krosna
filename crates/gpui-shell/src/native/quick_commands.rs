@@ -24,21 +24,49 @@ const LEGACY_PROJECT_DIRECTORY: &str = ".termflow";
 include!("../../../../src-tauri/src/migrate_project_file.rs");
 include!("../../../../src-tauri/src/commands/quick_command_file.rs");
 
-const AGENTS: [(&str, Agent); 7] = [
-    ("codex", Agent::Codex),
-    ("claude", Agent::Claude),
-    ("antigravity", Agent::Antigravity),
-    ("opencode", Agent::OpenCode),
-    ("qoder", Agent::Qoder),
-    ("pi", Agent::Pi),
-    ("grok", Agent::Grok),
-];
 fn agent(c: &CommandDefinition) -> Option<Agent> {
-    AGENTS
-        .iter()
-        .find(|(key, _)| Some(*key) == c.agent_id.as_deref())
-        .map(|v| v.1)
+    crate::agent_panel::catalog()
+        .find(|(id, _)| Some(*id) == c.agent_id.as_deref())
+        .map(|(_, a)| a)
 }
+
+fn command_agents(mut found: Vec<Agent>) -> Vec<Agent> {
+    found.sort_by_key(|a| *a != Agent::Codex);
+    found
+}
+
+fn refresh_binding(draft: &mut CommandDefinition, editing: bool, installed: &[Agent]) {
+    if !editing && draft.agent_id.is_none() {
+        draft.agent_id = installed
+            .first()
+            .copied()
+            .and_then(command_id)
+            .map(String::from);
+    }
+}
+
+fn command_id(a: Agent) -> Option<&'static str> {
+    crate::agent_panel::catalog()
+        .find(|(_, value)| *value == a)
+        .map(|(id, _)| id)
+}
+
+// 同一用户的原生窗口共用写锁，锁内重新读取项目与全局文件。
+fn command_lock(global: &Path) -> Result<fs::File, String> {
+    if let Some(parent) = global.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(global.with_extension("lock"))
+        .map_err(|e| e.to_string())?;
+    file.try_lock().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 fn flatten(s: &str) -> String {
     s.split(['\r', '\n'])
         .map(str::trim)
@@ -87,7 +115,13 @@ fn load(root: &Path, legacy: &[String]) -> Result<Vec<CommandDefinition>, String
     }
     Ok(items)
 }
+// 冒烟流程跨项目切换，全局文件和锁都限定在该次测试的临时目录。
+static SMOKE_GLOBAL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn global_file() -> Result<PathBuf, String> {
+    if let Some(path) = SMOKE_GLOBAL.get() {
+        return Ok(path.clone());
+    }
     Ok(dirs_next::data_dir()
         .ok_or("APPDATA")?
         .join("com.krosna.desktop")
@@ -116,6 +150,8 @@ use super::ui::{
 };
 #[derive(Default)]
 pub(super) struct Commands {
+    probe: Option<gpui::Task<()>>,
+    instance: std::sync::Arc<()>,
     split: usize,
     items: Vec<CommandDefinition>,
     pub popup: Option<Popup>,
@@ -145,6 +181,8 @@ pub(super) struct Job {
 }
 impl Commands {
     fn open_dialog(&mut self, dialog: Popup) {
+        self.probe = None;
+        self.instance = std::sync::Arc::new(());
         self.return_query = match self.popup.take() {
             Some(Popup::List(query)) => Some(query),
             _ => None,
@@ -154,6 +192,7 @@ impl Commands {
     }
 
     fn dismiss(&mut self) {
+        self.probe = None;
         self.popup = self.return_query.take().map(Popup::List);
         self.error = None;
     }
@@ -259,6 +298,7 @@ impl Workbench {
         })
         .detach();
         self.chrome.commands.scroll = Default::default();
+        self.chrome.commands.probe = None;
         self.chrome.commands.return_query = None;
         self.chrome.commands.popup = Some(Popup::List(q));
         self.chrome.commands.index = 0;
@@ -334,7 +374,9 @@ impl Workbench {
         page
     }
     fn select_command(&mut self, id: String, cx: &mut Context<Self>) {
+        self.chrome.commands.error = None;
         self.project.preferences.selected_command = id;
+        self.chrome.commands.probe = None;
         self.chrome.commands.return_query = None;
         self.chrome.commands.popup = None;
         self.changed(cx)
@@ -374,21 +416,139 @@ impl Workbench {
             q.set_max_len(Some(4000));
             q
         });
-        let installed = super::terminal::installed();
+        for field in [&label, &body] {
+            let mut revision = field.read(cx).revision();
+            cx.observe(field, move |this, input, cx| {
+                let current = input.read(cx).revision();
+                if revision == current {
+                    return;
+                }
+                revision = current;
+                if let Some(Popup::Edit { label, body, .. }) = &this.chrome.commands.popup {
+                    if *label == input || *body == input {
+                        if this.chrome.commands.error.as_ref() == Some(&this.qc("incomplete")) {
+                            this.chrome.commands.error = None;
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .detach();
+        }
+        let prompt = draft.action == "agent-prompt";
         self.chrome.commands.open_dialog(Popup::Edit {
             label,
             body,
             draft,
-            installed,
+            installed: Vec::new(),
             advanced: false,
             focus_init: true,
         });
+        if prompt {
+            self.probe_command(false, cx);
+        }
         cx.notify()
     }
+
+    fn probe_command(&mut self, submit: bool, cx: &mut Context<Self>) {
+        let state = &mut self.chrome.commands;
+        let Some(Popup::Edit {
+            draft, label, body, ..
+        }) = &state.popup
+        else {
+            return;
+        };
+        if state.probe.is_some() {
+            return;
+        }
+        let snapshot = (
+            draft.clone(),
+            label.read(cx).revision(),
+            body.read(cx).revision(),
+        );
+        let input = label.clone();
+        let instance = state.instance.clone();
+        let epoch = self.epoch;
+        let job = cx.background_spawn(async { command_agents(crate::launch::installed_agents()) });
+        state.probe = Some(cx.spawn(async move |this, cx| {
+            let found = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = &mut this.chrome.commands;
+                let Some(Popup::Edit {
+                    draft,
+                    label,
+                    body,
+                    installed,
+                    ..
+                }) = &mut state.popup
+                else {
+                    return;
+                };
+                if !std::sync::Arc::ptr_eq(&instance, &state.instance)
+                    || *label != input
+                    || draft.action != "agent-prompt"
+                {
+                    return;
+                }
+                state.probe = None;
+                cx.notify();
+                if this.epoch != epoch {
+                    return;
+                }
+                *installed = found;
+                if submit {
+                    if snapshot
+                        == (
+                            draft.clone(),
+                            label.read(cx).revision(),
+                            body.read(cx).revision(),
+                        )
+                        && agent(draft).is_some_and(|a| installed.contains(&a))
+                    {
+                        this.commit_command(cx);
+                    }
+                } else {
+                    refresh_binding(
+                        draft,
+                        state.items.iter().any(|c| c.id == draft.id),
+                        installed,
+                    );
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     fn save_command(&mut self, cx: &mut Context<Self>) {
+        if let Some(Popup::Edit {
+            draft, installed, ..
+        }) = &self.chrome.commands.popup
+        {
+            if draft.action == "agent-prompt" {
+                if agent(draft).is_some_and(|a| installed.contains(&a)) {
+                    self.probe_command(true, cx);
+                }
+                return;
+            }
+        }
+        self.commit_command(cx);
+    }
+
+    fn commit_command(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.chrome.commands.popup,
+            Some(Popup::Edit { .. } | Popup::Delete(_))
+        ) {
+            return;
+        }
         let result = (|| -> Result<String, String> {
-            let (mut items, split) =
-                load_all(&self.project.root, &self.project.preferences.commands)?;
+            let global_path = global_file()?;
+            let _lock = command_lock(&global_path)?;
+            let (mut items, split) = load_scoped(
+                &self.project.root,
+                &self.project.preferences.commands,
+                &global_path,
+            )?;
             if items != self.chrome.commands.items || split != self.chrome.commands.split {
                 return Err(self.qc("projectChanged"));
             }
@@ -422,6 +582,9 @@ impl Workbench {
                     {
                         return Err(self.qc("agentRequired"));
                     }
+                    if d.action == "terminal-command" {
+                        d.agent_id = None;
+                    }
                     selected = d.id.clone();
                     if let Some(v) = items.iter_mut().find(|v| v.id == d.id) {
                         *v = d;
@@ -430,6 +593,9 @@ impl Workbench {
                     }
                 }
                 Some(Popup::Delete(d)) => {
+                    if !items.contains(d) {
+                        return Err(self.qc("projectChanged"));
+                    }
                     items.retain(|v| v.id != d.id);
                     if selected == d.id {
                         selected = items.first().map(|v| v.id.clone()).unwrap_or_default();
@@ -438,7 +604,7 @@ impl Workbench {
                 _ => return Err(self.qc("incomplete")),
             }
             if global {
-                write_file(&global_file()?, &items)?;
+                write_file(&global_path, &items)?;
                 std::mem::swap(&mut items, &mut globals);
             } else {
                 write_file(&project_file(&self.project.root.to_string_lossy())?, &items)?;
@@ -574,7 +740,7 @@ impl Workbench {
                 return;
             }
         } else if matches!(self.chrome.commands.popup, Some(Popup::Delete(_))) && k.key == "enter" {
-            self.save_command(cx);
+            if !e.is_held { self.save_command(cx); }
         } else {
             return;
         }
@@ -851,16 +1017,14 @@ impl Workbench {
                 let editing = self.chrome.commands.items.iter().any(|v| v.id == draft.id);
                 let label_text = label.read(cx).text();
                 let body_text = body.read(cx).text();
-                let can_save = !label_text.trim().is_empty()
+                let probing = self.chrome.commands.probe.is_some();
+                let can_save = !probing
+                    && !body_text.contains('\0')
+                    && !label_text.trim().is_empty()
                     && !body_text.trim().is_empty()
                     && (!prompt || agent(draft).is_some_and(|a| installed.contains(&a)));
-                let field_label = |text: String| {
-                    div()
-                        .text_size(px(tokens::TEXT_BODY))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(t.muted)
-                        .child(text)
-                };
+                let field_label =
+                    |text| crate::ui::field_label(t, text, crate::ui::FieldSize::Body);
                 let header = modal_header(t)
                     .px_5()
                     .py_3()
@@ -903,19 +1067,21 @@ impl Workbench {
                                     ..
                                 }) = &mut this.chrome.commands.popup
                                 {
+                                    if draft.action == kind {
+                                        return;
+                                    }
                                     draft.action = kind.into();
-                                    draft.agent_id = if kind == "agent-prompt" {
-                                        AGENTS
-                                            .iter()
-                                            .find(|(_, a)| installed.contains(a))
-                                            .map(|(k, _)| k.to_string())
-                                    } else {
-                                        None
-                                    };
+                                    installed.clear();
                                     body.update(cx, |v, cx| {
                                         v.placeholder = next_ph;
                                         cx.notify();
                                     });
+                                    this.chrome.commands.instance = std::sync::Arc::new(());
+                                    this.chrome.commands.probe = None;
+                                    this.chrome.commands.error = None;
+                                    if kind == "agent-prompt" {
+                                        this.probe_command(false, cx);
+                                    }
                                     cx.notify()
                                 }
                             }),
@@ -977,14 +1143,16 @@ impl Workbench {
                     );
                 if prompt {
                     let mut agent_block = col().gap(px(6.)).child(field_label(self.qc("agent")));
-                    if installed.is_empty() {
+                    if probing {
+                        agent_block = agent_block.child(ui::muted(t, self.t("loading")));
+                    } else if installed.is_empty() {
                         agent_block = agent_block.child(
                             ui::muted(t, self.qc("noInstalledAgents")).text_color(t.tertiary),
                         );
                     } else {
                         let mut agents = row().flex_wrap();
-                        for (key, a) in AGENTS {
-                            if installed.contains(&a) {
+                        for &a in installed {
+                            if let Some(key) = command_id(a) {
                                 agents = agents.child(
                                     button(
                                         t,
@@ -1006,6 +1174,9 @@ impl Workbench {
                             }
                         }
                         agent_block = agent_block.child(agents);
+                        if !agent(draft).is_some_and(|a| installed.contains(&a)) {
+                            agent_block = agent_block.child(ui::muted(t, self.qc("agentRequired")));
+                        }
                     }
                     form = form.child(agent_block);
                 }
@@ -1094,26 +1265,7 @@ impl Workbench {
                             }),
                     );
                 if let Some(e) = &self.chrome.commands.error {
-                    let err_bg = gpui::Rgba {
-                        a: 0.10,
-                        ..t.danger
-                    };
-                    let err_border = gpui::Rgba {
-                        a: 0.40,
-                        ..t.danger
-                    };
-                    form = form.child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .rounded(px(tokens::RADIUS_OVERLAY))
-                            .bg(err_bg)
-                            .border_1()
-                            .border_color(err_border)
-                            .text_size(px(tokens::TEXT_LABEL))
-                            .text_color(t.danger)
-                            .child(e.clone()),
-                    );
+                    form = form.child(ui::form_error(t, e.clone()));
                 }
                 let footer = modal_footer(t)
                     .justify_end()
@@ -1175,42 +1327,19 @@ impl Workbench {
             }
             Popup::Delete(c) => {
                 let width = 460f32.min((w - 24.).max(240.));
-                let header = modal_header(t)
-                    .px_5()
-                    .py_3()
-                    .justify_between()
-                    .child(ui::heading(self.qc("deleteConfirmTitle")))
-                    .child(
-                        ui::icon_button(
-                            t,
-                            "close-command-delete",
-                            ControlSize::IconSm,
-                            symbol("close", 13.),
-                        )
-                        .text_color(t.muted)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.chrome.commands.dismiss();
-                            cx.notify();
-                        })),
-                    );
-                let mut body = col().min_w_0().p_5().gap_3().child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(tokens::TEXT_BODY))
-                        .text_color(t.text)
-                        .child(
-                            self.qc("deleteConfirmContent")
-                                .replace("{{label}}", &c.label),
-                        ),
-                );
-                if let Some(e) = &self.chrome.commands.error {
-                    body = body.child(
-                        div()
-                            .text_size(px(tokens::TEXT_LABEL))
-                            .text_color(t.danger)
-                            .child(e.clone()),
-                    );
-                }
+                let close = ui::icon_button(
+                    t,
+                    "close-command-delete",
+                    ControlSize::IconSm,
+                    symbol("close", 13.),
+                )
+                .text_color(t.muted)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.chrome.commands.dismiss();
+                    cx.notify();
+                }));
+                let target = c.clone();
+                let instance = self.chrome.commands.instance.clone();
                 let footer = modal_footer(t)
                     .justify_end()
                     .child(
@@ -1230,19 +1359,31 @@ impl Workbench {
                         ui_button(
                             t,
                             "save-command",
-                            ButtonVariant::Danger,
+                            ButtonVariant::DangerSolid,
                             ControlSize::Regular,
                             self.t("delete"),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.save_command(cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if std::sync::Arc::ptr_eq(&instance, &this.chrome.commands.instance)
+                                && matches!(&this.chrome.commands.popup, Some(Popup::Delete(d)) if d == &target) {
+                                this.save_command(cx);
+                            }
+                        })),
                     );
-                let modal = modal_shell(t, width)
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .child(header)
-                    .child(body)
-                    .child(footer);
+                let modal = ui::confirm_content(
+                    t,
+                    width,
+                    h,
+                    self.qc("deleteConfirmTitle"),
+                    Some(
+                        self.qc("deleteConfirmContent")
+                            .replace("{{label}}", &c.label),
+                    ),
+                    self.chrome.commands.error.clone(),
+                    close,
+                    footer,
+                )
+                .relative();
                 return root.child(
                     modal_backdrop()
                         .flex()
@@ -1293,9 +1434,8 @@ impl Workbench {
         self.chrome.files.focused = false;
         self.chrome.commands.popup = None;
         if c.action == "agent-prompt" {
-            let Some(a) = agent(&c).filter(|a| super::terminal::installed().contains(a)) else {
+            let Some(a) = agent(&c).filter(|a| crate::launch::installed_agents().contains(a)) else {
                 self.edit_command(Some(c), cx);
-                self.chrome.commands.error = Some(self.qc("agentRequired"));
                 return;
             };
             let root = self.project.root.clone();
@@ -1693,6 +1833,8 @@ pub(super) async fn smoke(
     use std::time::Duration;
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = dunce::canonicalize(tmp.path()).map_err(|e| e.to_string())?;
+    let global = root.join("global.json");
+    SMOKE_GLOBAL.set(global.clone()).map_err(|_| "duplicate command smoke")?;
     let pause = || Duration::from_millis(160);
     view.update(cx, |this, cx| {
         this.switch(root.clone(), cx);
@@ -1886,15 +2028,112 @@ pub(super) async fn smoke(
         }).map_err(|e| e.to_string())?;
     }
     println!("COMMAND_BACK_OK edit delete query");
+    let before = load(&root, &[])?;
+    let project = project_file(&root.to_string_lossy())?;
+    let lock = command_lock(&global)?;
     view.update(cx, |this, cx| {
         this.chrome
             .commands
             .open_dialog(Popup::Delete(items[0].clone()));
         this.save_command(cx);
+        assert!(this.chrome.commands.error.is_some());
+        assert!(matches!(this.chrome.commands.popup, Some(Popup::Delete(_))));
     });
-    if load(&root, &[])?.len() != 1 {
-        return Err("delete failed".into());
+    drop(lock);
+    assert_eq!(load(&root, &[])?, before);
+    let mut external = before.clone();
+    external[0].label.push('!');
+    write_file(&project, &external)?;
+    view.update(cx, |this, cx| {
+        this.save_command(cx);
+        assert_eq!(this.chrome.commands.error, Some(this.qc("projectChanged")));
+        assert_eq!(this.chrome.commands.items, before);
+    });
+    assert_eq!(load(&root, &[])?, external);
+    write_file(&project, &before)?;
+    cx.background_executor().timer(pause()).await;
+    window
+        .update(cx, |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("enter").expect("enter"),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            assert!(matches!(
+                view.read(cx).chrome.commands.popup,
+                Some(Popup::Delete(_))
+            ));
+            crate::smoke::keys(w, cx, &["enter"]);
+            let this = view.read(cx);
+            assert!(this.chrome.commands.popup.is_none());
+            assert!(this.chrome.commands.error.is_none());
+            assert_eq!(this.project.preferences.selected_command, before[1].id);
+        })
+        .map_err(|e| e.to_string())?;
+    assert_eq!(load(&root, &[])?, before[1..]);
+    let mut shared = before[0].clone();
+    shared.id = "shared".into();
+    write_file(&global, &[shared.clone()])?;
+    let bytes = fs::read(&global).map_err(|e| e.to_string())?;
+    view.update(cx, |this, cx| {
+        this.reload_commands();
+        this.chrome
+            .commands
+            .open_dialog(Popup::Delete(before[1].clone()));
+        this.save_command(cx);
+        assert!(this.project.preferences.selected_command.is_empty());
+        assert_eq!(this.selected_command(), Some(&shared));
+    });
+    assert_eq!(fs::read(&global).map_err(|e| e.to_string())?, bytes);
+    view.update(cx, |this, cx| {
+        this.chrome.commands.open_dialog(Popup::Delete(shared));
+        this.save_command(cx);
+        assert!(this.selected_command().is_none());
+    });
+    assert!(load_scoped(&root, &[], &global)?.0.is_empty());
+    println!("COMMAND_CONFLICT_OK lock external retry scopes");
+    // 文件格式允许旧提示没有绑定。检测完成后也不能自动改绑或由快捷键绕过校验。
+    let mut unbound = before[0].clone();
+    unbound.action = "agent-prompt".into();
+    unbound.agent_id = None;
+    write_file(&project, &[unbound.clone()])?;
+    view.update(cx, |this, cx| {
+        this.reload_commands();
+        this.edit_command(Some(unbound.clone()), cx);
+        this.chrome.commands.dismiss();
+        this.edit_command(Some(unbound.clone()), cx);
+    });
+    for _ in 0..100 {
+        cx.background_executor()
+            .timer(Duration::from_millis(40))
+            .await;
+        if view.update(cx, |this, _| this.chrome.commands.probe.is_none()) {
+            break;
+        }
     }
+    cx.background_executor().timer(pause()).await;
+    window
+        .update(cx, |_, w, cx| {
+            let state = &view.read(cx).chrome.commands;
+            assert!(state.probe.is_none());
+            assert!(
+                matches!(&state.popup, Some(Popup::Edit { draft, installed, .. })
+            if draft == &unbound && !installed.contains(&Agent::Cmd)
+                && !installed.contains(&Agent::PowerShell))
+            );
+            crate::smoke::keys(w, cx, &["ctrl-s", "ctrl-enter"]);
+            assert!(matches!(
+                view.read(cx).chrome.commands.popup,
+                Some(Popup::Edit { .. })
+            ));
+            crate::smoke::keys(w, cx, &["escape"]);
+        })
+        .map_err(|e| e.to_string())?;
+    assert_eq!(load(&root, &[])?, vec![unbound]);
+    println!("COMMAND_BINDING_OK reopen ctrl-s ctrl-enter");
     println!("QUICK_RUN_OK select save multiline exit stop tabs delete project-switch rerun");
     Ok(())
 }
@@ -1902,6 +2141,82 @@ pub(super) async fn smoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_matches_command_schema_and_default_order() -> Result<(), String> {
+        use Agent::*;
+        let expected = [
+            ("codex", Codex),
+            ("claude", Claude),
+            ("antigravity", Antigravity),
+            ("opencode", OpenCode),
+            ("qoder", Qoder),
+            ("pi", Pi),
+            ("grok", Grok),
+        ];
+        for (id, a) in expected {
+            assert_eq!(command_id(a), Some(id));
+            let item = CommandDefinition {
+                id: id.into(),
+                action: "agent-prompt".into(),
+                agent_id: Some(id.into()),
+                label: id.into(),
+                command: "test".into(),
+                append_enter: true,
+            };
+            assert_eq!(agent(&item), Some(a));
+            validate(&[item])?;
+        }
+        for mask in 0..128 {
+            let mut found = vec![Cmd, PowerShell];
+            let wanted: Vec<_> = expected
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, (_, a))| *a)
+                .collect();
+            found.extend(wanted.iter().rev().copied());
+            found.extend(wanted.iter().copied());
+            assert_eq!(
+                command_agents(crate::agent_panel::available(&found)),
+                wanted
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_prompt_never_rebinds_silently() {
+        let mut draft = CommandDefinition {
+            id: "old".into(),
+            action: "agent-prompt".into(),
+            agent_id: None,
+            label: "a".into(),
+            command: "b".into(),
+            append_enter: true,
+        };
+        refresh_binding(&mut draft, true, &[Agent::Claude]);
+        assert_eq!(draft.agent_id, None);
+        refresh_binding(&mut draft, false, &[]);
+        assert_eq!(draft.agent_id, None);
+        refresh_binding(&mut draft, false, &[Agent::Codex, Agent::Claude]);
+        assert_eq!(agent(&draft), Some(Agent::Codex));
+        for editing in [true, false] {
+            refresh_binding(&mut draft, editing, &[Agent::Claude]);
+            assert_eq!(agent(&draft), Some(Agent::Codex));
+        }
+    }
+
+    #[test]
+    fn native_writers_exclude_each_other() -> Result<(), String> {
+        let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let file = tmp.path().join("global.json");
+        let guard = command_lock(&file)?;
+        assert!(command_lock(&file).is_err());
+        drop(guard);
+        assert!(command_lock(&file).is_ok());
+        Ok(())
+    }
+
     #[test]
     fn original_file_roundtrip_and_legacy() -> Result<(), String> {
         let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;

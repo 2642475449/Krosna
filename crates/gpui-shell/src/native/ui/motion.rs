@@ -149,9 +149,9 @@ impl RenderOnce for Switch {
     }
 }
 
-/// 在内容后面独立绘制悬停底色，保留父按钮的点击、提示和焦点监听。
+/// 仅用于无边框控件。有边框的控件直接更新自身样式，避免叠画圆角。
 #[derive(IntoElement)]
-pub(super) struct Hover(pub Rgba, pub Option<Rgba>);
+pub(super) struct Hover(pub Rgba);
 
 impl RenderOnce for Hover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -166,9 +166,6 @@ impl RenderOnce for Hover {
             .rounded(px(RADIUS_CONTROL))
             .bg(self.0)
             .opacity(p)
-            .when_some(self.1, |d, color| {
-                d.inset(px(-1.)).border_1().border_color(color)
-            })
             .on_hover(move |value, _, cx| {
                 over.update(cx, |over, cx| {
                     *over = *value;
@@ -207,14 +204,53 @@ mod tests {
                     .size_full()
                     .bg(t.panel)
                     .child(
-                        crate::ui::toggle_button(t, "test-button", "Test", false)
-                            .w(px(100.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.0 = !this.0;
-                                cx.notify();
-                            })),
+                        crate::ui::button(
+                            t,
+                            "test-button",
+                            crate::ui::ButtonVariant::Ghost,
+                            crate::ui::ControlSize::Compact,
+                            "Test",
+                        )
+                        .w(px(100.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.0 = !this.0;
+                            cx.notify();
+                        })),
                     )
                     .child(crate::ui::toggle(t, "test-switch", self.0))
+                    .children((0..4).map(|index| {
+                        use crate::ui::{
+                            button, row_gap, toggle_button, ButtonVariant::*, ControlSize,
+                        };
+                        let theme = Theme::load(index);
+                        row_gap()
+                            .id(("button-sample", index))
+                            .bg(theme.app)
+                            .p_2()
+                            .child(button(
+                                theme,
+                                "main",
+                                Primary,
+                                ControlSize::Regular,
+                                "Primary",
+                            ))
+                            .child(button(
+                                theme,
+                                "alt",
+                                Secondary,
+                                ControlSize::Regular,
+                                "Secondary",
+                            ))
+                            .child(button(
+                                theme,
+                                "delete",
+                                Danger,
+                                ControlSize::Regular,
+                                "Danger",
+                            ))
+                            .child(toggle_button(theme, "filter", "Filter", false))
+                            .child(toggle_button(theme, "selected", "Selected", true))
+                    }))
                     .child({
                         // 模拟关闭中的菜单仍覆盖按钮，点击应穿过遮罩落在原按钮上。
                         let mut fade = MenuFade::default();
@@ -235,7 +271,7 @@ mod tests {
         let (send, result) = std::sync::mpsc::channel();
         gpui_platform::application().run(move |cx| {
             FRAMES.set(Some(Vec::new()));
-            let bounds = Bounds::centered(None, size(px(320.), px(160.)), cx);
+            let bounds = Bounds::centered(None, size(px(540.), px(300.)), cx);
             let window = cx.open_window(
                 WindowOptions {
                     focus: false,

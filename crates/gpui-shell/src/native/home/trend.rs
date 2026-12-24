@@ -139,21 +139,65 @@ fn bars(stats: &ModelStats, hidden: &BTreeSet<String>, capacity: usize) -> (usiz
 }
 
 #[derive(Clone)]
-struct TrendTip {
+pub(super) struct UsageTip {
     theme: Theme,
     date: String,
     title: String,
     total_label: String,
     total: String,
-    rows: Vec<(Rgba, String, String)>,
+    rows: Vec<(Option<Rgba>, String, String)>,
+    activity: Option<(String, Rgba, String)>,
 }
 
-impl Render for TrendTip {
+impl UsageTip {
+    pub(super) fn heatmap(view: &Workbench, date: NaiveDate, color: Rgba) -> Self {
+        let h = &view.labels["home"];
+        let tr = |key: &str| h[key].as_str().unwrap_or_default().to_owned();
+        let unit = tr("tokenUnit");
+        let amount = |value| format!("{} {unit}", number(value));
+        let count = view.usage.days.get(&date.to_string()).map_or(0, |v| v[2]);
+        let mut rows = Vec::new();
+        let mut remaining = count;
+        for (name, value) in view
+            .usage
+            .daily_models
+            .get(&date)
+            .into_iter()
+            .flatten()
+            .take(8)
+        {
+            rows.push((None, name.clone(), amount(*value)));
+            remaining = remaining.saturating_sub(*value);
+        }
+        if remaining > 0 {
+            rows.push((None, tr("otherModels"), amount(remaining)));
+        }
+        Self {
+            theme: view.theme,
+            date: date.to_string(),
+            title: tr("modelDetailsTitle"),
+            total_label: tr("modelTotal"),
+            total: amount(count),
+            activity: Some((
+                tr("activityLevel"),
+                color,
+                h["activityLevels"][super::heat_level(count)]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )),
+            rows,
+        }
+    }
+}
+
+impl Render for UsageTip {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         TIP_RENDERED.store(true, std::sync::atomic::Ordering::Relaxed);
         let t = self.theme;
-        let width = (f32::from(w.viewport_size().width) - 24.).clamp(220., 320.);
+        let width = (f32::from(w.viewport_size().width) - 24.)
+            .clamp(220., if self.activity.is_some() { 300. } else { 320. });
         let mut content = ui_col()
             .w(px(width))
             .rounded(px(RADIUS_OVERLAY))
@@ -170,10 +214,6 @@ impl Render for TrendTip {
                 row()
                     .justify_between()
                     .gap_2()
-                    .pb(px(8.))
-                    .mb(px(6.))
-                    .border_b_1()
-                    .border_color(t.card_border)
                     .child(
                         ui_col()
                             .flex_1()
@@ -199,12 +239,36 @@ impl Render for TrendTip {
                             ),
                     ),
             );
+        if let Some((label, color, level)) = &self.activity {
+            content = content.child(
+                row()
+                    .mt_1()
+                    .h(px(30.))
+                    .px_2()
+                    .rounded(px(6.))
+                    .bg(t.hover)
+                    .text_color(t.muted)
+                    .child(div().flex_1().child(label.clone()))
+                    .child(div().size(px(10.)).rounded(px(3.)).bg(*color))
+                    .child(
+                        div()
+                            .ml_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(level.clone()),
+                    ),
+            );
+        }
+        if !self.rows.is_empty() {
+            content = content.child(div().mt(px(8.)).mb(px(6.)).h(px(1.)).bg(t.card_border));
+        }
         for (color, name, amount) in &self.rows {
             content = content.child(
                 row()
                     .h(px(23.))
                     .gap_2()
-                    .child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(*color))
+                    .when_some(*color, |r, c| {
+                        r.child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(c))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -439,7 +503,8 @@ impl Workbench {
                 format!("{start} – {end}")
             };
             let unit = tr("tokenUnit");
-            let mut detail = TrendTip {
+            let mut detail = UsageTip {
+                activity: None,
                 theme: t,
                 date,
                 title: tr("modelDetailsTitle"),
@@ -456,7 +521,7 @@ impl Workbench {
             };
             for (&index, &value) in &bar.values {
                 detail.rows.push((
-                    colors[index],
+                    Some(colors[index]),
                     stats.ranked[index].0.clone(),
                     format!("{} {unit}", number(value)),
                 ));
@@ -675,12 +740,24 @@ static TIP_RENDERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 #[test]
 #[ignore = "requires a desktop"]
 fn trend_tooltip_in_window() {
+    check_usage_tooltip(true);
+}
+
+#[test]
+#[ignore = "requires a desktop"]
+fn heatmap_tooltip_in_window() {
+    check_usage_tooltip(false);
+}
+
+#[cfg(test)]
+fn check_usage_tooltip(trend: bool) {
+    TIP_RENDERED.store(false, std::sync::atomic::Ordering::Relaxed);
     use gpui::{point, size, Bounds, MouseMoveEvent, PlatformInput, WindowBounds, WindowOptions};
     let dir = tempfile::tempdir().expect("project");
     let root = dunce::canonicalize(dir.path()).expect("root");
     let db = crate::Database::connect(rusqlite::Connection::open_in_memory().expect("sqlite"))
         .expect("db");
-    let narrow = std::env::var_os("KROSNA_TEST_NARROW").is_some();
+    let narrow = trend && std::env::var_os("KROSNA_TEST_NARROW").is_some();
     gpui_platform::application().run(move |cx| {
         let bounds = Bounds::centered(
             None,
@@ -699,7 +776,27 @@ fn trend_tooltip_in_window() {
                     this.project.model.sidebar = false;
                     this.apply_theme_mode(if narrow { 0 } else { 2 }, w, cx);
                     this.usage_checked = Some(std::time::Instant::now());
-                    this.models = true;
+                    this.models = trend;
+                    if !trend {
+                        let today = chrono::Local::now().date_naive();
+                        this.usage.tokens[0] = 64_705_123;
+                        for age in 0..182 {
+                            let date = today - Duration::days(age);
+                            this.usage.days.insert(date.to_string(), [0, 0, 64_705_123]);
+                            this.usage.daily_models.insert(
+                                date,
+                                vec![
+                                    ("model-a".into(), 46_437_610),
+                                    ("model-b".into(), 17_931_515),
+                                    ("model-c".into(), 335_998),
+                                ],
+                            );
+                        }
+                        let tip = UsageTip::heatmap(&this, today, this.theme.accent);
+                        assert_eq!(tip.total, "64,705,123 Token");
+                        assert_eq!(tip.rows.len(), 3);
+                        assert_eq!(tip.rows[0].2, "46,437,610 Token");
+                    }
                     this.model_range = ModelRange::Week;
                     this.usage.scale = [10, 20, 1_000_000_000];
                     let stats = &mut this.usage.models[ModelRange::Week as usize];
@@ -725,7 +822,11 @@ fn trend_tooltip_in_window() {
                             .update(cx, |_, w, cx| {
                                 w.dispatch_event(
                                     PlatformInput::MouseMove(MouseMoveEvent {
-                                        position: point(w.viewport_size().width * 0.55, px(375.)),
+                                        position: if trend {
+                                            point(w.viewport_size().width * 0.55, px(375.))
+                                        } else {
+                                            point(px(631.), px(656.))
+                                        },
                                         pressed_button: None,
                                         modifiers: Default::default(),
                                     }),

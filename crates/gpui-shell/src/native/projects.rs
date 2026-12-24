@@ -14,10 +14,22 @@ use std::{
 #[derive(Default)]
 pub(super) struct Switcher {
     open: Vec<PathBuf>,
-    icons: HashMap<String, Icon>,
-    logos: HashMap<String, String>,
+    cache: SharedIcons,
+    inspection: crate::recent::Inspection,
+    generation: u64,
     selected: usize,
 }
+#[derive(Default)]
+struct Images {
+    loaded: bool,
+    icons: HashMap<String, Icon>,
+    logos: HashMap<String, String>,
+    generation: u64,
+}
+#[derive(Default, Clone)]
+struct SharedIcons(std::rc::Rc<std::cell::RefCell<Images>>);
+impl gpui::Global for SharedIcons {}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     RenameSession(usize),
@@ -38,6 +50,7 @@ pub(super) struct Form {
     show_options: bool,
     pub busy: bool,
     error: Option<String>,
+    validation_error: bool,
 }
 impl Form {
     pub(super) fn any_focused(&self, w: &gpui::Window, cx: &gpui::App) -> bool {
@@ -107,15 +120,40 @@ fn fallback(path: &Path) -> Icon {
 }
 impl Workbench {
     pub(super) fn refresh_recent(&mut self, cx: &mut Context<Self>) {
-        let (paths, icons) = match self.database.project_history() {
-            Ok(v) => v,
+        self.projects.cache = cx.default_global::<SharedIcons>().clone();
+        let load_icons = !self.projects.cache.0.borrow().loaded;
+        let paths = match self.database.project_history(load_icons) {
+            Ok((paths, icons)) => {
+                if load_icons {
+                    let mut cache = self.projects.cache.0.borrow_mut();
+                    cache.icons = icons;
+                    cache.loaded = true;
+                }
+                paths
+            }
             Err(e) => {
                 self.failure = Some(e);
-                (vec![], HashMap::new())
+                vec![]
             }
         };
-        self.projects.icons = icons;
+        let batch = {
+            let mut cache = self.projects.cache.0.borrow_mut();
+            cache.generation += 1;
+            cache.generation
+        };
+        self.projects.generation = batch;
         let mut open = vec![self.project.root.clone()];
+        for peer in self.other_workbenches(cx) {
+            let other = peer.read(cx);
+            open.push(other.project.root.clone());
+            open.extend(
+                other
+                    .terminals
+                    .iter()
+                    .filter(|(_, terms)| terms.values().any(|term| term.read(cx).status.running()))
+                    .map(|(path, _)| path.clone()),
+            );
+        }
         for (path, terms) in &self.terminals {
             if terms.values().any(|term| term.read(cx).status.running()) {
                 open.push(path.clone());
@@ -138,24 +176,79 @@ impl Workbench {
             .collect();
         let epoch = self.epoch;
         let fetch = cx.background_spawn(async move {
-            paths
+            let report = crate::recent::Inspection::inspect(&paths);
+            let mut paths = paths;
+            report.filter(&mut paths);
+            let logos = paths
                 .into_iter()
+                .filter(|p| !report.unavailable.contains(&key(p)))
                 .filter_map(|p| Some((key(&p), detect(&p)?)))
-                .collect()
+                .collect();
+            (report, logos)
         });
         cx.spawn(async move |this, cx| {
-            let logos = fetch.await;
+            let (report, logos) = fetch.await;
             let _ = this.update(cx, |this, cx| {
-                if this.epoch == epoch {
-                    this.projects.logos = logos;
+                if this.epoch == epoch && this.projects.generation == batch {
+                    report.filter(&mut this.recent);
+                    this.projects.inspection = report;
+                    this.clamp_project_selection();
+                    let mut cache = this.projects.cache.0.borrow_mut();
+                    let updated = cache.generation == batch;
+                    if updated {
+                        cache.logos = logos;
+                    }
+                    drop(cache);
+                    if updated {
+                        this.share(cx, |_, _| {});
+                    }
                     cx.notify();
                 }
             });
         })
         .detach();
     }
-    fn icon_pref(&self, path: &Path) -> Icon {
+    fn clamp_project_selection(&mut self) {
+        let len = self.projects.open.len() + self.recent.len();
+        self.projects.selected = self.projects.selected.min(len.saturating_sub(1));
+    }
+    pub(super) fn remove_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
+        match self.database.hide_recent(path, true) {
+            Ok(()) => {
+                self.forget_recent(path);
+                self.share(cx, |peer, _| peer.forget_recent(path));
+            }
+            Err(e) => self.failure = Some(e),
+        }
+        cx.notify();
+    }
+    fn forget_recent(&mut self, path: &Path) {
+        let hidden = key(path);
+        self.recent.retain(|p| key(p) != hidden);
+        self.clamp_project_selection();
+    }
+    pub(super) fn store_project_icon(
+        &self,
+        path: &Path,
+        icon: &Icon,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.database.save_icon(path, icon)?;
         self.projects
+            .cache
+            .0
+            .borrow_mut()
+            .icons
+            .insert(key(path), icon.clone());
+        self.share(cx, |_, _| {});
+        cx.notify();
+        Ok(())
+    }
+    pub(super) fn icon_pref(&self, path: &Path) -> Icon {
+        self.projects
+            .cache
+            .0
+            .borrow()
             .icons
             .get(&key(path))
             .cloned()
@@ -171,8 +264,9 @@ impl Workbench {
             .rounded(px(radius))
             .overflow_hidden()
             .text_color(t.text);
+        let cache = self.projects.cache.0.borrow();
         let image = match icon.mode.as_str() {
-            "auto" | "" => self.projects.logos.get(&key(path)),
+            "auto" | "" => cache.logos.get(&key(path)),
             "image" => icon
                 .image
                 .as_ref()
@@ -235,7 +329,7 @@ impl Workbench {
                 self.chrome.menu = None;
                 self.projects.selected = 0;
                 if let Some(path) = target.filter(|p| p != &self.project.root) {
-                    self.switch(path, cx);
+                    self.open_project(path, cx);
                 }
             }
             _ => return false,
@@ -338,10 +432,7 @@ impl Workbench {
                             self.project_label("common", "recent")
                         })
                         .when(!paths.is_empty(), |d| {
-                            d.child(
-                                ui::mono(t, paths.len().to_string())
-                                    .text_color(t.tertiary),
-                            )
+                            d.child(ui::mono(t, paths.len().to_string()).text_color(t.tertiary))
                         }),
                 );
             if paths.is_empty() {
@@ -377,7 +468,11 @@ impl Workbench {
                 let target = path.clone();
                 let edit = path.clone();
                 let hide = path.clone();
-                let title = name(path);
+                let title = if !open && self.projects.inspection.unavailable.contains(&key(path)) {
+                    format!("{} · {}", name(path), self.t("projectUnavailable"))
+                } else {
+                    name(path)
+                };
                 let hover_bg = if current { current_hover } else { t.hover };
                 list = list.child(
                     row()
@@ -446,7 +541,7 @@ impl Workbench {
                                     this.chrome.menu = None;
                                     this.projects.selected = 0;
                                     if !current {
-                                        this.switch(target.clone(), cx);
+                                        this.open_project(target.clone(), cx);
                                     }
                                     cx.notify();
                                 })),
@@ -464,6 +559,27 @@ impl Workbench {
                                 .bg(hover_bg)
                                 .invisible()
                                 .group_hover("project-row", |s| s.visible())
+                                .when(
+                                    open && !current && self.background_owner(path, cx).is_some(),
+                                    |d| {
+                                        let path = path.clone();
+                                        d.child(
+                                            ui::icon_button(
+                                                t,
+                                                ("detach-project", id),
+                                                ControlSize::IconSm,
+                                                symbol("external", 13.),
+                                            )
+                                            .tooltip(tip(self.t("detachProject"), t))
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.detach_project(path.clone(), cx);
+                                                }),
+                                            ),
+                                        )
+                                    },
+                                )
                                 .child(
                                     ui::icon_button_with_hover(
                                         ("edit-project", id),
@@ -478,9 +594,11 @@ impl Workbench {
                                             .replace("{{name}}", &title),
                                         t,
                                     ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.start_form(Action::Icon, edit.clone(), cx)
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.start_form(Action::Icon, edit.clone(), cx)
+                                        },
+                                    )),
                                 )
                                 .when(!open, |d| {
                                     d.child(
@@ -493,15 +611,11 @@ impl Workbench {
                                         )
                                         .text_color(t.muted)
                                         .tooltip(tip(self.launcher("removeRecentProject"), t))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            match this.database.hide_recent(&hide, true) {
-                                                Ok(()) => {
-                                                    this.recent.retain(|path| path != &hide);
-                                                }
-                                                Err(e) => this.failure = Some(e),
-                                            }
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.remove_recent(&hide, cx);
+                                            }),
+                                        ),
                                     )
                                 }),
                         ),
@@ -565,6 +679,31 @@ impl Workbench {
         } else {
             (None, None)
         };
+        for field in std::iter::once(&input)
+            .chain(dir_input.iter())
+            .chain(branch_input.iter())
+        {
+            let mut revision = field.read(cx).revision();
+            cx.observe(field, move |this, field, cx| {
+                let current = field.read(cx).revision();
+                if revision == current {
+                    return;
+                }
+                revision = current;
+                if let Some(form) = &mut this.chrome.project_form {
+                    if form.validation_error
+                        && (form.input == field
+                            || form.dir_input.as_ref() == Some(&field)
+                            || form.branch_input.as_ref() == Some(&field))
+                    {
+                        form.error = None;
+                        form.validation_error = false;
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         self.chrome.project_form = Some(Form {
             action,
             path,
@@ -576,6 +715,7 @@ impl Workbench {
             show_options: false,
             busy: false,
             error: None,
+            validation_error: false,
         });
         cx.notify();
     }
@@ -638,11 +778,10 @@ impl Workbench {
                 f.icon.mode = "emoji".into();
                 f.icon.emoji = value.chars().take(12).collect();
             }
-            if let Err(e) = self.database.save_icon(&f.path, &f.icon) {
+            if let Err(e) = self.store_project_icon(&f.path, &f.icon, cx) {
                 f.error = Some(e);
                 self.chrome.project_form = Some(f);
             } else {
-                self.projects.icons.insert(key(&f.path), f.icon);
                 self.popup(
                     super::shell::Popup::Projects,
                     108.,
@@ -667,8 +806,7 @@ impl Workbench {
         let shallow = f.shallow;
         let dest = if clone {
             if let Some(dir) = &custom_dir {
-                destination(&f.path, &value, true)
-                    .and_then(|_| destination(&f.path, dir, false))
+                destination(&f.path, &value, true).and_then(|_| destination(&f.path, dir, false))
             } else {
                 destination(&f.path, &value, true)
             }
@@ -676,6 +814,7 @@ impl Workbench {
             destination(&f.path, &value, false)
         };
         let Some(path) = dest else {
+            f.validation_error = true;
             f.error = Some(self.launcher(if clone {
                 "cloneFailed"
             } else {
@@ -685,7 +824,10 @@ impl Workbench {
             cx.notify();
             return;
         };
+        let input = f.input.clone();
+        let epoch = self.epoch;
         f.busy = true;
+        f.validation_error = false;
         f.error = None;
         self.chrome.project_form = Some(f);
         cx.notify();
@@ -701,10 +843,13 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch || !this.chrome.project_form.as_ref().is_some_and(|f| f.input == input) {
+                    return;
+                }
                 match result {
                     Ok(path) => {
                         this.chrome.project_form = None;
-                        this.switch(path, cx);
+                        this.open_project(path, cx);
                     }
                     Err(e) => {
                         let msg = if e.is_empty() {
@@ -772,13 +917,7 @@ impl Workbench {
             }
             _ => true,
         };
-        let field_label = |text: String| {
-            div()
-                .text_size(px(tokens::TEXT_LABEL))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.muted)
-                .child(text)
-        };
+        let field_label = |text| crate::ui::field_label(t, text, crate::ui::FieldSize::Label);
         let header = modal_header(t)
             .px_5()
             .py_3()
@@ -977,13 +1116,21 @@ impl Workbench {
             body = body.child(
                 ui::col()
                     .gap(px(6.))
-                    .child(field_label(self.project_label("projectIcons", "fallbackColor")))
+                    .child(field_label(
+                        self.project_label("projectIcons", "fallbackColor"),
+                    ))
                     .child(colors),
             );
         }
         if f.busy && f.action == Action::Clone {
-            let accent_bg = gpui::Rgba { a: 0.08, ..t.accent };
-            let accent_border = gpui::Rgba { a: 0.35, ..t.accent };
+            let accent_bg = gpui::Rgba {
+                a: 0.08,
+                ..t.accent
+            };
+            let accent_border = gpui::Rgba {
+                a: 0.35,
+                ..t.accent
+            };
             body = body.child(
                 ui::col()
                     .gap(px(2.))
@@ -1009,20 +1156,7 @@ impl Workbench {
             );
         }
         if let Some(e) = &f.error {
-            let err_bg = gpui::Rgba { a: 0.10, ..t.danger };
-            let err_border = gpui::Rgba { a: 0.40, ..t.danger };
-            body = body.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(tokens::RADIUS_OVERLAY))
-                    .bg(err_bg)
-                    .border_1()
-                    .border_color(err_border)
-                    .text_size(px(tokens::TEXT_LABEL))
-                    .text_color(t.danger)
-                    .child(e.clone()),
-            );
+            body = body.child(ui::form_error(t, e.clone()));
         }
         let mut footer = modal_footer(t).justify_end();
         if !f.busy {

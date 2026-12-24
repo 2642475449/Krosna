@@ -58,6 +58,7 @@ mod explorer;
 mod file_icons;
 mod git;
 mod git_log;
+mod file_history;
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/hook_ingest_core.rs"]
 mod hook_ingest_core;
@@ -66,7 +67,10 @@ mod home;
 #[path = "../icons.rs"]
 mod icons;
 mod input;
+mod instance;
+mod lifecycle;
 mod launch;
+mod log_limit;
 mod network_proxy;
 mod notifications;
 // 共享 PowerShell 脚本所需的会话类型，原生版不启动 Tauri 的输出服务。
@@ -81,11 +85,15 @@ mod powershell_integration;
 mod path_utils;
 mod persistence;
 mod projects;
+mod recent;
+mod project_windows;
+mod project_startup;
 mod quick_commands;
 mod quick_find;
 mod quick_settings;
 mod search;
 mod shell;
+mod shared_settings;
 mod shortcuts;
 mod voice;
 mod session_menu;
@@ -127,6 +135,9 @@ use std::path::PathBuf;
 use style::{Command, Theme, COMMANDS, LOCALES, THEMES};
 
 struct Workbench {
+    view_id: gpui::EntityId,
+    window: gpui::WindowHandle<Self>,
+    placement: Option<project_windows::Placement>,
     toasts: gpui::Entity<ui::Toasts>,
     voice: voice::Voice,
     bindings: shortcuts::Bindings,
@@ -153,10 +164,9 @@ struct Workbench {
     task_snapshots: task_monitor::TaskSnapshotMap,
     ensured_hooks: std::collections::HashSet<model::Agent>,
     window_active: bool,
-    tray: Option<tray::Tray>,
     notification_tx: async_channel::Sender<notifications::Target>,
     project: Project,
-    database: Database,
+    database: std::rc::Rc<Database>,
     panel: Panel,
     recent: Vec<PathBuf>,
     projects: projects::Switcher,
@@ -171,51 +181,75 @@ struct Workbench {
     listing: Option<String>,
     request: usize,
     theme: Theme,
-    labels: serde_json::Value,
+    labels: std::sync::Arc<serde_json::Value>,
 }
 impl Workbench {
-    fn new(root: PathBuf, database: Database, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(root: PathBuf, database: impl Into<std::rc::Rc<Database>>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let database = database.into();
+        let loaded = database.load(&root);
+        let failure = loaded.as_ref().err().cloned();
+        Self::from_project(loaded.unwrap_or_else(|_| Project::new(root)), database, failure, w, cx)
+    }
+
+    fn from_project(
+        project: Project,
+        database: std::rc::Rc<Database>,
+        failure: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build_project(project, database, failure, None, w, cx)
+    }
+
+    fn build_project(
+        mut project: Project,
+        database: std::rc::Rc<Database>,
+        failure: Option<String>,
+        source: Option<gpui::Entity<Self>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(w, cx);
-        let project = database.load(&root);
-        let failure = project.as_ref().err().cloned();
-        let mut project = project.unwrap_or_else(|_| Project::new(root));
-        project.apply_startup_preferences();
+        let failure = failure.or(database.apply_general(&mut project).err());
+        if source.is_none() {
+            project.apply_startup_preferences();
+        }
         cx.observe_window_activation(w, |this, w, cx| {
             this.window_active = w.is_window_active();
             if !this.window_active {
                 this.bindings.cancel();
             } else {
+                lifecycle::activated(this.view_id, cx);
                 this.mark_active_session_read(cx);
             }
             cx.notify();
         })
         .detach();
-        let (hook_ingest, hook_rx) = match hook_ingest::HookIngestServer::start() {
-            Ok((server, rx)) => (Some(server), Some(rx)),
-            Err(e) => {
-                eprintln!("hook ingest startup failed: {e}");
-                (None, None)
-            }
-        };
+        let hook_ingest = project_windows::register(w, cx);
         let (notification_tx, rx) = async_channel::unbounded();
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(target) = rx.recv().await {
-                if this.update_in(cx, |this, w, cx| {
-                    crate::tray::show_window(w);
-                    this.tray = None;
-                    this.open_notification(target, w, cx);
-                    cx.notify();
-                }).is_err() {
+                if this
+                    .update_in(cx, |this, w, cx| {
+                        this.restore_window(w, cx);
+                        this.open_notification(target, w, cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
         })
         .detach();
         let mut this = Self {
+            view_id: cx.entity_id(),
+            window: w.window_handle().downcast().expect("workbench window"),
+            placement: project_windows::Placement::capture(w, cx),
             notification_tx,
             toasts: cx.new(|_| ui::Toasts::default()),
-            voice: voice::Voice::new(&database, Theme::load(project.palette),cx),
+            voice: voice::Voice::new(&database, Theme::load(project.palette), cx),
             bindings: shortcuts::Bindings::load(&database).unwrap_or_else(|e| {
                 eprintln!("shortcut settings: {e}");
                 Default::default()
@@ -245,7 +279,6 @@ impl Workbench {
             task_snapshots: Default::default(),
             ensured_hooks: Default::default(),
             window_active: w.is_window_active(),
-            tray: None,
             database,
             panel: Panel::Files,
             recent: vec![],
@@ -266,33 +299,32 @@ impl Workbench {
         w.on_window_should_close(cx, move |w, cx| {
             entity
                 .update(cx, |this, cx| {
-                    this.editors.exit = Some(editor::Exit::Quit);
-                    if this.drain_editors() {
+                    if lifecycle::exiting(cx)
+                        || project_windows::opening(cx)
+                        || this.editors.exit.is_some()
+                        || this.chrome.confirm.is_some()
+                        || this.chrome.project_open.is_some()
+                    {
                         return false;
                     }
-                    this.editors.exit = None;
                     this.confirm_quit(w, cx)
                 })
                 .unwrap_or(true)
         });
         w.observe_window_appearance(|w, _| w.refresh()).detach();
-        this.hydrate(cx);
-        this.watch_usage(w, cx);
-        if let Some(rx) = hook_rx {
-            cx.spawn(async move |this, cx| {
-                while let Ok(event) = rx.recv().await {
-                    if this
-                        .update(cx, |this, cx| this.handle_hook_event(event, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
+        if this.window_active {
+            lifecycle::activated(this.view_id, cx);
         }
+        if let Some(source) = source {
+            this.take_background(source, cx);
+            this.hydrate_moved(cx);
+        } else {
+            this.hydrate(cx);
+        }
+        this.watch_usage(w, cx);
         this
     }
+
     fn t(&self, key: &str) -> String {
         self.labels[key].as_str().expect("translation").to_owned()
     }
@@ -367,8 +399,9 @@ impl Workbench {
         };
         if load {
             self.watch_files(cx);
-            self.load_file(path, cx);
+            self.load_file(path.clone(), cx);
         }
+        self.record_recent_file(&path);
         self.changed(cx);
     }
     fn load_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -475,7 +508,11 @@ impl Workbench {
             }
             Command::Next => {
                 let p = m.pane(id);
-                m.select(id, (p.selected + 1) % p.tabs.len());
+                let next = (p.selected + 1) % p.tabs.len();
+                m.select(id, next);
+                if let Some(path) = m.pane(id).tabs.get(next).and_then(|t| t.path.clone()) {
+                    self.record_recent_file(&path);
+                }
             }
             Command::Pane => {
                 let i = m.panes.iter().position(|p| p.id == id).expect("active");
@@ -495,11 +532,9 @@ impl Workbench {
             Command::Theme => {
                 self.project.preferences.follow_system = false;
                 self.project.palette = (self.project.palette + 1) % THEMES.len();
-                self.theme = Theme::load(self.project.palette);
             }
             Command::Language => {
                 self.project.language = (self.project.language + 1) % LOCALES.len();
-                self.labels = style::locale(self.project.language);
             }
             Command::Reset => {
                 m.width = 248.;
@@ -507,7 +542,8 @@ impl Workbench {
             }
         }
         if matches!(cmd, Command::Theme | Command::Language) {
-            self.terminal_appearance(cx);
+            self.update_theme(cx);
+            return;
         }
         self.changed(cx);
     }
@@ -534,6 +570,10 @@ impl Workbench {
                     cx.stop_propagation();
                     w.prevent_default();
                 }
+                "enter" if e.is_held || (self.chrome.links.question.is_some() && e.keystroke.modifiers.control) => {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
                 "enter" => {
                     let default = self.chrome.confirm.as_ref().map(|d| d.default_action);
                     self.resolve_confirm(default, w, cx);
@@ -542,6 +582,19 @@ impl Workbench {
                 }
                 _ => {}
             }
+            return;
+        }
+        if self.chrome.project_open.is_some() {
+            let k = &e.keystroke;
+            if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+                self.open_key(&k.key, cx);
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.chrome.links.question.is_some() {
+            self.question_key(e, w, cx);
             return;
         }
         if self.terminal_context_key(e, w, cx) {
@@ -579,15 +632,8 @@ impl Workbench {
             }
             return;
         }
-        if self.chrome.docks.aux_picker.is_some() {
-            if self.aux_picker_key(&k.key, cx) {
-                cx.stop_propagation();
-                w.prevent_default();
-            }
-            return;
-        }
         if self.chrome.quick.is_some() {
-            if self.quick_key(&k.key, w, cx) {
+            if self.quick_key(&k.key, k.modifiers.shift, w, cx) {
                 cx.stop_propagation();
                 w.prevent_default();
             }
@@ -607,7 +653,12 @@ impl Workbench {
             return;
         }
         if self.tools.page.is_none() && self.chrome.menu.is_none() && !w.has_active_prompt() {
-            if self.git_log_key(k, w, cx) {
+            if self.focus.is_focused(w) && !self.chrome.files.focused && self.markdown_key(e, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+            if self.history_key(k, w, cx) || self.git_log_key(k, w, cx) {
                 cx.stop_propagation();
                 w.prevent_default();
                 return;
@@ -662,8 +713,8 @@ impl Workbench {
         }
         if let Some((kind, ..)) = self.chrome.menu {
             if !w.has_active_prompt() {
-                if let shell::Popup::Session(id) = kind {
-                    self.session_menu_key(id, &k.key, w, cx);
+                if matches!(kind, shell::Popup::Session(_) | shell::Popup::Tab(..) | shell::Popup::File | shell::Popup::AuxTab(_)) {
+                    self.context_menu_key(kind, k, w, cx);
                 } else if kind == shell::Popup::Projects {
                     self.project_menu_key(&k.key, cx);
                 } else if k.key == "escape" {
@@ -716,23 +767,13 @@ fn main() -> std::io::Result<()> {
     let smoke = first.as_deref() == Some(std::ffi::OsStr::new("--smoke"));
     let demo = first.as_deref() == Some(std::ffi::OsStr::new("--terminal-preview"));
     let temporary = demo || smoke || first.as_deref() == Some(std::ffi::OsStr::new("--temporary"));
-    let root = std::path::absolute(
-        if temporary { args.next() } else { first }.unwrap_or_else(|| ".".into()),
-    )?;
-    if !root.is_dir() {
-        return Err(std::io::ErrorKind::NotADirectory.into());
-    }
-    let root = dunce::canonicalize(root)?;
-    // 临时预览允许指定项目内文件，不写入正式工作区。
-    let mut initial_files = Vec::new();
-    if temporary && !demo && !smoke {
-        for file in args {
-            let path = model::inside(&root, &root.join(file))?;
-            if path.is_file() {
-                initial_files.push(path)
-            }
-        }
-    }
+    let requested = if temporary { args.next() } else { first }.map(PathBuf::from);
+    let instance = if temporary {
+        None
+    } else {
+        let Some(primary) = instance::acquire(requested.as_deref())? else { return Ok(()); };
+        Some(primary)
+    };
     let database = if temporary {
         rusqlite::Connection::open_in_memory()
             .map_err(|e| e.to_string())
@@ -741,6 +782,16 @@ fn main() -> std::io::Result<()> {
         Database::open()
     }
     .map_err(std::io::Error::other)?;
+    let root = project_startup::resolve(&database, requested, temporary)?;
+    let mut initial_files = Vec::new();
+    if let Some(root) = root.as_ref().filter(|_| temporary && !demo && !smoke) {
+        for file in args {
+            let path = model::inside(root, &root.join(file))?;
+            if path.is_file() {
+                initial_files.push(path)
+            }
+        }
+    }
     gpui_platform::application().run(move |cx| {
         cx.on_window_closed(|cx, closed_id| {
             let overlay = cx
@@ -765,19 +816,13 @@ fn main() -> std::io::Result<()> {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1220.), px(780.)), cx);
+        let Some(root) = root else {
+            project_startup::launch(database, instance, cx);
+            return;
+        };
+        let options = project_windows::options(&root, &database, smoke, cx);
         let task = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(820.), px(540.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Krosna GPUI".into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
-                focus: !smoke,
-                ..Default::default()
-            },
+            options,
             move |w, cx| {
                 cx.new(move |cx| {
                     let mut this = Workbench::new(root, database, w, cx);
@@ -798,10 +843,13 @@ fn main() -> std::io::Result<()> {
                 })
             },
         );
-        cx.spawn(async move |_| {
+        cx.spawn(async move |cx| {
             if let Err(e) = task.await {
                 eprintln!("{e}");
                 std::process::exit(1)
+            }
+            if let Some(primary) = instance {
+                cx.update(|cx|primary.listen(cx));
             }
         })
         .detach();

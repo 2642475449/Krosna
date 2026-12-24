@@ -1,6 +1,8 @@
 pub mod conflict;
 pub(super) mod details;
 pub(super) mod log;
+pub(super) mod file_history;
+pub(super) mod history_file;
 #[path = "../../../../src-tauri/src/commands/git/process.rs"]
 mod process;
 #[cfg(test)]
@@ -25,7 +27,6 @@ pub enum Action {
     Diff(Change),
     Show(String),
     ShowFile(git2::Oid, String, Option<String>),
-    FileHistory(PathBuf),
     Toggle(Change),
     StageAll,
     UnstageAll,
@@ -41,7 +42,7 @@ impl Action {
     pub fn writes(&self) -> bool {
         !matches!(
             self,
-            Self::Refresh | Self::Diff(_) | Self::Show(_) | Self::ShowFile(..) | Self::FileHistory(_)
+            Self::Refresh | Self::Diff(_) | Self::Show(_) | Self::ShowFile(..)
         )
     }
     pub fn label(&self) -> &'static str {
@@ -49,7 +50,7 @@ impl Action {
             Self::Resolve(..) => "resolveFile",
             Self::Init => "gitInitAction",
             Self::Refresh => "refresh",
-            Self::Diff(_) | Self::Show(_) | Self::ShowFile(..) | Self::FileHistory(_) => "diff",
+            Self::Diff(_) | Self::Show(_) | Self::ShowFile(..) => "diff",
             Self::Toggle(c) => {
                 if c.staged {
                     "unstage"
@@ -486,24 +487,6 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
             } else {
                 run(dir, &["pull", "--ff-only", "--", &remote, &reference])
             }
-        }
-        Action::FileHistory(file) => {
-            let rel = file.strip_prefix(dir).map_err(error)?;
-            let rel = rel.to_str().ok_or("invalid path")?;
-            run(
-                dir,
-                &[
-                    "log",
-                    "--follow",
-                    "--max-count=100",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--format=%h  %ad  %an  %s",
-                    "--date=short",
-                    "--",
-                    rel,
-                ],
-            )
         }
         Action::ShowFile(oid, file, old) => {
             let commit = repo.find_commit(*oid).map_err(error)?;

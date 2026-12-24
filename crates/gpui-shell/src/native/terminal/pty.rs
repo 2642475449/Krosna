@@ -113,6 +113,37 @@ pub struct HookEnv {
     pub token: String,
 }
 
+impl HookEnv {
+    fn apply(&self, cmd: &mut CommandBuilder) {
+        // 外层工作台的上下文脚本会向同一端口请求 /api/v1/runtime。
+        // 原生端口只接收会话事件，不继承该脚本，保留独立的 KROSNA_CLI。
+        cmd.env_remove("KROSNA_RUNTIME_HELPER");
+        cmd.env("KROSNA_SESSION_ID", &self.session_id);
+        cmd.env("KROSNA_PROJECT_PATH", &self.project_path);
+        cmd.env("KROSNA_INGEST_PORT", self.port.to_string());
+        cmd.env("KROSNA_INGEST_TOKEN", &self.token);
+    }
+}
+
+#[test]
+fn native_hook_does_not_redirect_parent_runtime_requests() {
+    let mut cmd = CommandBuilder::new("node");
+    cmd.env("KROSNA_RUNTIME_HELPER", "parent.cjs");
+    cmd.env("KROSNA_CLI", "krosna.cmd");
+    cmd.env("KROSNA_INGEST_PORT", "1000");
+    HookEnv {
+        session_id: "session".into(),
+        project_path: "project".into(),
+        port: 2000,
+        token: "fixture".into(),
+    }
+    .apply(&mut cmd);
+    assert!(cmd.get_env("KROSNA_RUNTIME_HELPER").is_none());
+    assert_eq!(cmd.get_env("KROSNA_CLI"), Some("krosna.cmd".as_ref()));
+    assert_eq!(cmd.get_env("KROSNA_INGEST_PORT"), Some("2000".as_ref()));
+    assert_eq!(cmd.get_env("KROSNA_SESSION_ID"), Some("session".as_ref()));
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Starting,
@@ -214,6 +245,68 @@ fn interactive_color_environment() {
     }
 }
 
+// npm 的 .cmd 会把带换行的参数交给 cmd.exe 再解析，导致选区和问题被截断。
+// 只识别标准 npm 转发入口，直接以 argv 传递提示词，不执行脚本中的命令文本。
+fn npm_prompt_command(shim: &Path) -> Option<CommandBuilder> {
+    if !shim.extension()?.to_str()?.eq_ignore_ascii_case("cmd")
+        || shim.metadata().ok()?.len() > 16 * 1024
+    {
+        return None;
+    }
+    let script = std::fs::read_to_string(shim).ok()?;
+    let line = script.trim_end().lines().next_back()?.trim().strip_suffix("%*")?.trim_end();
+    let (prefix, target) = line.strip_suffix('"')?.rsplit_once(r#""%dp0%\"#)?;
+    let relative = Path::new(target);
+    if !relative.starts_with("node_modules")
+        || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let dir = shim.parent()?;
+    let entry = dir.join(relative);
+    if !entry.is_file() {
+        return None;
+    }
+    match entry.extension()?.to_str()? {
+        "exe" if prefix.trim().is_empty() => Some(CommandBuilder::new(entry)),
+        "js" | "cjs" | "mjs" if prefix.trim_end().ends_with(r#""%_prog%""#) => {
+            let local = dir.join("node.exe");
+            let node = if local.is_file() { local } else { executable(&["node"])? };
+            if node.extension()? != "exe" {
+                return None;
+            }
+            let mut cmd = CommandBuilder::new(node);
+            cmd.arg(entry);
+            Some(cmd)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn npm_question_uses_direct_argv_for_js_and_exe() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pkg = dir.path().join("node_modules").join("demo");
+    std::fs::create_dir_all(&pkg)?;
+    let shim = dir.path().join("demo.cmd");
+    std::fs::write(dir.path().join("node.exe"), "")?;
+    std::fs::write(pkg.join("cli.js"), "")?;
+    std::fs::write(pkg.join("cli.exe"), "")?;
+    std::fs::write(&shim, r#"endLocal & "%_prog%"  "%dp0%\node_modules\demo\cli.js" %*"#)?;
+    let mut cmd = npm_prompt_command(&shim).expect("node shim");
+    let text = "选区\n\"quoted\" C:\\demo\n问题";
+    cmd.arg(text);
+    assert_eq!(cmd.get_argv()[1], pkg.join("cli.js"));
+    assert_eq!(cmd.get_argv()[2], text);
+    std::fs::write(&shim, r#""%dp0%\node_modules\demo\cli.exe"   %*"#)?;
+    let exe = npm_prompt_command(&shim).expect("exe shim");
+    assert_eq!(exe.get_argv()[0], pkg.join("cli.exe"));
+    std::fs::write(&shim, r#""%dp0%\node_modules\..\node.exe" %*"#)?;
+    assert!(npm_prompt_command(&shim).is_none());
+    Ok(())
+}
+
 fn command(
     agent: Agent,
     cwd: &Path,
@@ -257,11 +350,12 @@ fn command(
         }
         _ => {
             let path = executable(names).ok_or_else(|| "NOT_FOUND".to_string())?;
-            if matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("exe" | "com")
-            ) {
-                let mut cmd = CommandBuilder::new(path);
+            let direct = match path.extension().and_then(|s| s.to_str()) {
+                Some("exe" | "com") => Some(CommandBuilder::new(&path)),
+                Some("cmd") if prompt.is_some() => npm_prompt_command(&path),
+                _ => None,
+            };
+            if let Some(mut cmd) = direct {
                 cmd.args(flags.iter().copied());
                 if version {
                     cmd.arg("--version");
@@ -477,10 +571,7 @@ impl Process {
                         cmd.arg("-NoProfile");
                     }
                     if let Some(hook) = hook_env {
-                        cmd.env("KROSNA_SESSION_ID", &hook.session_id);
-                        cmd.env("KROSNA_PROJECT_PATH", &hook.project_path);
-                        cmd.env("KROSNA_INGEST_PORT", hook.port.to_string());
-                        cmd.env("KROSNA_INGEST_TOKEN", &hook.token);
+                        hook.apply(&mut cmd);
                     }
                     crate::network_proxy::apply_to_pty_command(&mut cmd, &proxy);
                     if let Some(script) = script.filter(|_| shell) {

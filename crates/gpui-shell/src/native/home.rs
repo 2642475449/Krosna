@@ -140,7 +140,8 @@ impl Workbench {
             if !matches!(
                 cx.update(|w, cx| this.update(cx, |this, cx| {
                     // 复用 30 秒定时器刷新侧栏相对时间，不触发持久化。
-                    if w.is_visible() && this.project.model.sidebar
+                    if w.is_visible()
+                        && this.project.model.sidebar
                         && this.panel == crate::Panel::Sessions
                         && this.project.model.sidebar_sessions().next().is_some()
                     {
@@ -588,20 +589,24 @@ impl Workbench {
                 let date = start + Duration::days(idx as i64);
                 let count = u.days.get(&date.to_string()).map_or(0, |v| v[2]);
                 let level = heat_level(count);
-                let label = if date > today {
-                    tr("futureDate")
+                let color = shade(level);
+                let cell = div()
+                    .id(("day", idx))
+                    .size(px(side))
+                    .rounded(px(5.))
+                    .bg(color);
+                line = line.child(if date > today {
+                    cell.opacity(0.2).tooltip(tip(tr("futureDate"), t))
                 } else {
-                    format!("{date} · {} {}", number(count), tr("tokenUnit"))
-                };
-                line = line.child(
-                    div()
-                        .id(("day", idx))
-                        .size(px(side))
-                        .rounded(px(5.))
-                        .bg(shade(level))
-                        .when(date > today, |d| d.opacity(0.2))
-                        .tooltip(tip(label, t)),
-                );
+                    let view = cx.weak_entity();
+                    cell.tooltip(move |w, cx| {
+                        let Some(entity) = view.upgrade() else {
+                            return tip(date.to_string(), t)(w, cx);
+                        };
+                        let detail = trend::UsageTip::heatmap(entity.read(cx), date, color);
+                        cx.new(|_| detail).into()
+                    })
+                });
             }
             heat = heat.child(line);
         }

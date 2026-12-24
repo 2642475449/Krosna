@@ -6,7 +6,7 @@ pub(in crate::native) mod xml;
 type Span = (u32, u32, usize);
 
 // The renderer supplies bounded visible fragments. Never parse or retain an entire large file.
-pub(super) struct Highlighter {
+pub struct Highlighter {
     xml: bool,
     engine: Engine,
     config: Option<HighlightConfiguration>,
@@ -105,7 +105,7 @@ pub(super) fn is_xml(path: &Path) -> bool {
 }
 
 impl Highlighter {
-    pub(super) fn new(path: &Path) -> Self {
+    pub fn new(path: &Path) -> Self {
         let ext = path
             .extension()
             .and_then(|v| v.to_str())
@@ -117,6 +117,68 @@ impl Highlighter {
             config: configuration(&ext),
             cache: HashMap::new(),
         }
+    }
+
+    pub fn spans_bytes(&mut self, text: &str) -> Vec<(std::ops::Range<usize>, u8)> {
+        if text.is_empty() || text.len() > 32768 {
+            return Vec::new();
+        }
+        if self.xml {
+            return xml::spans(text)
+                .into_iter()
+                .filter_map(|(utf16_start, utf16_len, color)| {
+                    let mut byte_start = None;
+                    let mut byte_end = None;
+                    let mut units = 0u32;
+                    for (bi, ch) in text.char_indices() {
+                        if units == utf16_start {
+                            byte_start = Some(bi);
+                        }
+                        units += ch.len_utf16() as u32;
+                        if units == utf16_start + utf16_len {
+                            byte_end = Some(bi + ch.len_utf8());
+                            break;
+                        }
+                    }
+                    Some((byte_start?..byte_end?, color.min(6) as u8))
+                })
+                .collect();
+        }
+        let Some(config) = self.config.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(events) = self
+            .engine
+            .highlight(config, text.as_bytes(), None, |_| None)
+        else {
+            return Vec::new();
+        };
+        let mut stack = Vec::new();
+        let mut spans = Vec::new();
+        for event in events {
+            match event {
+                Ok(HighlightEvent::HighlightStart(h)) => stack.push(match h.0 {
+                    7 | 8 => 2,
+                    9 | 12 => 3,
+                    10 => 0,
+                    11 => 1,
+                    index => index.min(6),
+                } as u8),
+                Ok(HighlightEvent::HighlightEnd) => {
+                    stack.pop();
+                }
+                Ok(HighlightEvent::Source { start, end }) => {
+                    if let Some(&color) = stack.last() {
+                        if start < end && text.is_char_boundary(start) && text.is_char_boundary(end)
+                        {
+                            spans.push((start..end, color));
+                        }
+                    }
+                }
+                Err(_) => return Vec::new(),
+            }
+        }
+        spans
     }
 
     pub(super) fn spans(&mut self, text: &str) -> Vec<Span> {

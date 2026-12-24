@@ -42,6 +42,9 @@ pub struct Theme {
     pub remove: Rgba,
 }
 impl Theme {
+    pub fn is_light(&self) -> bool {
+        0.2126 * self.panel.r + 0.7152 * self.panel.g + 0.0722 * self.panel.b > 0.5
+    }
     pub fn load(index: usize) -> Self {
         // 直接读取四套主题中声明的颜色，避免与前端配色分叉。
         let block = CSS
@@ -135,7 +138,14 @@ impl Theme {
         }
     }
 }
-pub fn locale(index: usize) -> serde_json::Value {
+pub fn locale(index: usize) -> std::sync::Arc<serde_json::Value> {
+    use std::sync::{Arc, OnceLock};
+    static CACHE: [OnceLock<Arc<serde_json::Value>>; LOCALES.len()] =
+        [const { OnceLock::new() }; LOCALES.len()];
+    CACHE[index].get_or_init(|| Arc::new(parse_locale(index))).clone()
+}
+
+fn parse_locale(index: usize) -> serde_json::Value {
     let mut json: serde_json::Value = serde_json::from_str(LOCALES[index]).expect("translations");
     let mut labels = json["nativeLayout"].take();
     labels["noticeUnits"] = serde_json::json!({
@@ -151,7 +161,9 @@ pub fn locale(index: usize) -> serde_json::Value {
     labels["taskMonitor"] = json["taskMonitor"].take();
     for key in [
         "quickSearchRecentEmpty",
+        "quickSearchRecentUnavailable",
         "quickSearchEmpty",
+        "quickSearchIndexUnavailable",
         "quickSearchPlaceholder",
         "quickSearchLimit",
         "quickSearchCount",
@@ -172,7 +184,7 @@ pub fn locale(index: usize) -> serde_json::Value {
     labels["detecting"] = json["newSession"]["detecting"].clone();
     for (group, keys) in [
         ("tabBar", "restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
-        ("sidebar", "openSession copyProjectPath renameSession pinSession unpinSession archiveSession sessionArchived gitFileHistory"),
+        ("sidebar", "openSession copyProjectPath renameSession pinSession unpinSession pinnedSection sessionsSection archiveSession sessionArchived gitFileHistory"),
         ("common", "openInFileManager openInExplorer openInAssociatedApp"),
         ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut openFailed"),
     ] {
@@ -181,6 +193,7 @@ pub fn locale(index: usize) -> serde_json::Value {
         }
     }
     labels["logTitle"] = json["gitFileHistory"]["logTitle"].clone();
+    labels["historyLimit"] = json["filePreview"]["tooLargeGitDiff"].clone();
     labels["logText"] = json["gitFileHistory"].clone();
     labels["logFiles"] = json["sidebar"]["gitGraphTooltipFilesChanged"].clone();
     labels["copyPath"] = json["common"]["copyPath"].take();
@@ -214,6 +227,7 @@ pub fn locale(index: usize) -> serde_json::Value {
         "gitCommitPlaceholderShort",
         "gitWorktreeBranches",
         "copyRelativePath",
+        "copyAbsolutePath",
         "gitInitTitle",
         "gitInitDescription",
         "gitInitAction",

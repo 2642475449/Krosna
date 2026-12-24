@@ -38,4 +38,4 @@ pub const ROW_COMPACT_H: f32 = 24.;
 pub const ROW_LIST_H: f32 = 34.;
 
 #[allow(dead_code)]
-pub const BACKDROP_ALPHA: f32 = 0.36;
+pub const BACKDROP_ALPHA: f32 = 0.45;

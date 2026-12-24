@@ -63,6 +63,38 @@ pub(crate) const SECTIONS: &[(&str, &str, &str)] = &[
 fn label(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
+
+fn scope_tab(
+    t: Theme,
+    id: impl Into<gpui::ElementId>,
+    title: String,
+    count: usize,
+    selected: bool,
+) -> gpui::Stateful<Div> {
+    row()
+        .id(id)
+        .h(px(40.))
+        .px_3()
+        .flex_shrink(1.)
+        .min_w_0()
+        .cursor_pointer()
+        .border_b_2()
+        .border_color(if selected { t.accent } else { t.panel })
+        .hover(move |d| d.bg(t.hover))
+        .tooltip(crate::ui::tooltip(title.clone(), t))
+        .child(div().min_w_0().truncate().child(title))
+        .child(
+            div()
+                .flex_none()
+                .rounded(px(5.))
+                .px_1()
+                .text_size(px(10.))
+                .bg(t.hover)
+                .text_color(t.text)
+                .child(count.to_string()),
+        )
+}
+
 fn section_title(labels: &Value, key: &str) -> String {
     if key == "archived" {
         label(&labels["archivedTitle"])
@@ -87,25 +119,61 @@ impl Workbench {
     pub(crate) fn preference_trigger(
         &self,
         key: &'static str,
+        selected: Option<usize>,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        crate::ui::select_trigger(key, self.tools.pref_menu == Some(key), cx, move |this, open| {
-            this.tools.pref_menu = open.then_some(key);
-        })
+        crate::ui::select_trigger(
+            key,
+            self.tools.pref_menu == Some(key),
+            cx,
+            move |this, open| {
+                if open {
+                    this.tools.pref_scroll = gpui::ScrollHandle::new();
+                    if let Some(i) = selected {
+                        this.tools.pref_scroll.scroll_to_item(i);
+                    }
+                }
+                this.tools.pref_menu = open.then_some(key);
+            },
+        )
     }
 
     pub(crate) fn preference_dropdown(
         &self,
         list: gpui::Stateful<Div>,
+        target: gpui::Bounds<gpui::Pixels>,
+        right: bool,
         open: bool,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        self.chrome.dropdown.layer(list.when(open, |d| {
-            d.on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.tools.pref_menu = None;
-                cx.notify();
-            }))
-        }))
+        let size = self.tools.pref_viewport;
+        let list = list
+            .track_scroll(&self.tools.pref_scroll)
+            .max_w((size.width - px(12.)).max(px(1.)))
+            .when(open, |d| {
+                d.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.tools.pref_menu = None;
+                    cx.notify();
+                }))
+            });
+        let (anchor, corner) = if right {
+            (gpui::Anchor::TopRight, gpui::Anchor::BottomRight)
+        } else {
+            (gpui::Anchor::TopLeft, gpui::Anchor::BottomLeft)
+        };
+        gpui::deferred(
+            gpui::anchored()
+                .position_mode(gpui::AnchoredPositionMode::Local)
+                .anchor(anchor)
+                .attach(target, corner)
+                .snap_to_window_with_margin(px(6.))
+                .child(self.chrome.dropdown.layer(list)),
+        )
+        .into_any_element()
+    }
+
+    pub(crate) fn preference_height(&self, limit: f32) -> f32 {
+        limit.min((f32::from(self.tools.pref_viewport.height) - 12.).max(1.))
     }
 
     fn choice(
@@ -139,23 +207,17 @@ impl Workbench {
             .map(|o| o.1.clone())
             .unwrap_or_else(|| value.to_string());
         let control = select_trigger_box(t, open).child(
-            self.preference_trigger(key, cx)
+            self.preference_trigger(key, options.iter().position(|o| o.0 == value), cx)
                 .child(choice_label(value, name, 270.))
                 .child(crate::ui::select_arrow(open, 13.)),
         );
         if self.chrome.dropdown.key() != Some(key) {
             return control;
         }
-        let mut list = select_dropdown(t, "settings-options", 240.);
+        let mut list = select_dropdown(t, gpui::SharedString::from(format!("settings-options-{key}")), self.preference_height(240.));
         for (v, text) in options {
             list = list.child(
-                row()
-                    .id((key, v))
-                    .h(px(30.))
-                    .px_3()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.hover))
-                    .when(v == value, |d| d.bg(t.active))
+                crate::ui::list_row(t, (key, v), v == value, 30.).rounded_none().flex_shrink_0()
                     .child(choice_label(v, text, 310.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let p = &mut this.project.preferences;
@@ -197,10 +259,16 @@ impl Workbench {
                                 p.stale_days = v as u16;
                                 this.tools.show_stale = false;
                             }
+                            "project-open" => {
+                                this.save_open_mode(v,cx);
+                                this.tools.pref_menu = None;
+                                cx.notify();
+                                return;
+                            }
                             "close" => {
-                                p.close_behavior = crate::database::CloseBehavior::from_index(v);
-                                p.confirm_close =
-                                    p.close_behavior == crate::database::CloseBehavior::Ask;
+                                this.tools.pref_menu = None;
+                                this.set_close_behavior(crate::database::CloseBehavior::from_index(v),cx);
+                                return;
                             }
                             _ => return,
                         }
@@ -210,12 +278,7 @@ impl Workbench {
             );
         }
         let target = gpui::Bounds::new(gpui::point(px(0.), px(-4.)), gpui::size(px(150.), px(40.)));
-        control.child(gpui::deferred(
-            gpui::anchored()
-                .position_mode(gpui::AnchoredPositionMode::Local)
-                .attach(target, gpui::Anchor::BottomLeft)
-                .child(self.preference_dropdown(list, open, cx)),
-        ))
+        control.child(self.preference_dropdown(list, target, false, open, cx))
     }
     pub(super) fn settings_placeholder(&mut self, cx: &mut Context<Self>) {
         let text = self.labels["prefs"]["menu"]["searchPlaceholder"]
@@ -238,7 +301,7 @@ impl Workbench {
         self.update_theme(cx)
     }
 
-    pub(crate) fn update_theme(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_appearance(&mut self, cx: &mut Context<Self>) {
         self.theme = Theme::load(self.project.palette);
         self.labels = style::locale(self.project.language);
         self.terminal_appearance(cx);
@@ -266,7 +329,7 @@ impl Workbench {
             });
         }
         self.voice.overlay.update_theme(self.theme, cx);
-        self.changed(cx);
+        cx.notify();
     }
     fn pref_matches(&self, key: &str, query: &str) -> bool {
         if query.is_empty() {
@@ -284,6 +347,8 @@ impl Workbench {
                 label(&g["appearance"]["dark"]),
                 label(&g["uiLanguage"]),
                 label(&g["startupSection"]),
+                label(&g["projectOpenBehavior"]),
+                label(&g["projectOpenBehaviorDesc"]),
                 label(&g["windowsIntegrationSection"]),
                 label(&g["explorerContextMenu"]),
                 label(&g["sessionsSection"]),
@@ -361,6 +426,7 @@ impl Workbench {
             "voiceRecognition" => vec![
                 "OpenAI MiMo DashScope DeepSeek ASR API Key".into(),
                 self.vt("global"),
+                label(&self.labels["prefs"]["voiceRecognition"]["layout"]["recognition"]),
                 self.vt("polishingLabel"),
                 self.vt("triggerButton"),
                 self.vt("inputTargetLabel"),
@@ -926,6 +992,15 @@ impl Workbench {
                 )),
             )
             .child(block(t, label(&g["startupSection"])).child(item(
+                t,
+                label(&g["projectOpenBehavior"]),
+                label(&g["projectOpenBehaviorDesc"]),
+                self.choice("project-open", vec![
+                    (0, label(&g["projectOpenAsk"])),
+                    (1, label(&g["projectOpenCurrent"])),
+                    (2, label(&g["projectOpenNew"])),
+                ], self.database.open_mode(), cx),
+            )).child(item(
                 t,
                 label(&g["restoreWorkspace"]),
                 self.t("startupHelp"),

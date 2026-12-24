@@ -25,6 +25,7 @@ pub struct Page {
 mod markdown;
 use markdown::markdown;
 pub(crate) use markdown::ViewState;
+pub(crate) use markdown::selection::Selection;
 pub use markdown::Block;
 struct Apartment;
 impl Drop for Apartment {

@@ -584,7 +584,7 @@ fn first_command_updates_open_session_and_persists() {
     use gpui::WindowOptions;
     let dir = tempfile::tempdir().expect("project");
     let root = dunce::canonicalize(dir.path()).expect("root");
-    let mut db =
+    let db =
         Database::connect(rusqlite::Connection::open_in_memory().expect("db")).expect("connect");
     let mut project = Project::new(root.clone());
     let id = project.model.create_session(Agent::Cmd, root.clone());

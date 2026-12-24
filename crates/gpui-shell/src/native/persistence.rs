@@ -51,9 +51,47 @@ impl super::Project {
     }
 }
 
+const RESTORE_LIMIT: usize = 2;
+#[derive(Default)]
+struct RestoreScheduler {
+    waiting: bool,
+    scheduled: bool,
+}
+impl gpui::Global for RestoreScheduler {}
+
+// 只在有队列等待且终端状态发生变化时唤醒。延迟到当前实体更新结束后再访问各窗口。
+pub(super) fn wake_restore(cx: &mut gpui::App) {
+    if !cx
+        .try_global::<RestoreScheduler>()
+        .is_some_and(|s| s.waiting && !s.scheduled)
+    {
+        return;
+    }
+    cx.global_mut::<RestoreScheduler>().scheduled = true;
+    cx.defer(|cx| {
+        cx.global_mut::<RestoreScheduler>().scheduled = false;
+        if crate::lifecycle::exiting(cx) {
+            return;
+        }
+        cx.global_mut::<RestoreScheduler>().waiting = false;
+        let mut views = crate::project_windows::views(cx);
+        views.retain(|v| !v.read(cx).restore_queue.is_empty());
+        views.sort_by_key(|v| !v.read(cx).window_active);
+        for view in views {
+            view.update(cx, |this, cx| this.advance_restore(cx));
+        }
+    });
+}
+
 impl Workbench {
+    fn starting_count(&self, cx: &gpui::App) -> usize {
+        self.terminals
+            .values()
+            .flat_map(|m| m.values())
+            .filter(|term| term.read(cx).status == super::terminal::Status::Starting)
+            .count()
+    }
     pub(super) fn advance_restore(&mut self, cx: &mut Context<Self>) {
-        const CONCURRENCY: usize = 2;
         if self.restore_queue.is_empty() {
             return;
         }
@@ -61,14 +99,13 @@ impl Workbench {
             self.restore_queue.clear();
             return;
         }
-        let mut starting = self
-            .terminals
-            .get(&self.project.root)
-            .into_iter()
-            .flatten()
-            .filter(|(_, term)| term.read(cx).status == super::terminal::Status::Starting)
-            .count();
-        while starting < CONCURRENCY {
+        let mut starting = self.starting_count(cx)
+            + self
+                .other_workbenches(cx)
+                .iter()
+                .map(|v| v.read(cx).starting_count(cx))
+                .sum::<usize>();
+        while starting < RESTORE_LIMIT {
             let Some(id) = self.restore_queue.pop_front() else {
                 break;
             };
@@ -80,13 +117,30 @@ impl Workbench {
                 starting += 1;
             }
         }
+        if !self.restore_queue.is_empty() {
+            cx.default_global::<RestoreScheduler>().waiting = true;
+        }
     }
 
     pub(super) fn hydrate(&mut self, cx: &mut Context<Self>) {
-        if self.voice.busy {self.stop_voice(true,cx);}
+        self.load_workspace(true, cx);
+    }
+
+    pub(super) fn hydrate_moved(&mut self, cx: &mut Context<Self>) {
+        self.load_workspace(false, cx);
+    }
+
+    fn load_workspace(&mut self, resume: bool, cx: &mut Context<Self>) {
+        if self.voice.busy {
+            self.stop_voice(true, cx);
+        }
+        self.update_project_title(cx);
         self.epoch += 1;
         let project = crate::database::projects::key(&self.project.root);
-        match self.database.load_attention(&project, crate::hook_ingest_core::now_ms()) {
+        match self
+            .database
+            .load_attention(&project, crate::hook_ingest_core::now_ms())
+        {
             Ok(mut notices) => {
                 for s in &self.project.model.sessions {
                     self.attention.remove(&s.session_uuid);
@@ -105,6 +159,7 @@ impl Workbench {
         self.drag = None;
         self.hover = None;
         self.panel = Panel::Sessions;
+        self.chrome.links.clear_hover(cx);
         self.chrome = Default::default();
         self.chrome.docks = self.runners.remove(&self.project.root).unwrap_or_default();
         self.chrome.docks.height = self.project.preferences.runner_height;
@@ -113,7 +168,10 @@ impl Workbench {
             &self.project.root,
             &mut self.project.preferences,
         ));
-        if let Err(e) = self.database.load_notifications(&mut self.project.preferences) {
+        if let Err(e) = self
+            .database
+            .load_notifications(&mut self.project.preferences)
+        {
             self.failure = Some(e);
         }
         self.reload_commands();
@@ -123,7 +181,7 @@ impl Workbench {
         self.tools.split = !self.project.preferences.unified_diff;
         self.refresh_chrome(cx);
         self.labels = locale(self.project.language);
-        if let Err(e) = self.database.hide_recent(&self.project.root, false) {
+        if let Err(e) = self.database.record_open(&self.project.root) {
             self.failure = Some(e);
         }
         self.refresh_recent(cx);
@@ -148,12 +206,18 @@ impl Workbench {
         // 后台项目完成时，等对应项目重新加载后再写入它自己的快照。
         let mut activity_changed = false;
         for session in &mut self.project.model.sessions {
-            if let Some(notice) = self.attention.get(&session.session_uuid).filter(|n| !n.failed) {
+            if let Some(notice) = self
+                .attention
+                .get(&session.session_uuid)
+                .filter(|n| !n.failed)
+            {
                 activity_changed |= session.record_activity(notice.at as u64);
             }
             if let Some(status) = self.session_status.get(&session.session_uuid) {
-                if matches!(status.activity, crate::hook_ingest::CliActivity::Completed { .. })
-                    && status.last_event_type.as_deref() == Some("assistant_complete")
+                if matches!(
+                    status.activity,
+                    crate::hook_ingest::CliActivity::Completed { .. }
+                ) && status.last_event_type.as_deref() == Some("assistant_complete")
                 {
                     if let Ok(at) = u64::try_from(status.updated_at) {
                         activity_changed |= session.record_activity(at);
@@ -161,8 +225,10 @@ impl Workbench {
                 }
             }
         }
-        self.restore_queue = self.project.restore_order();
-        self.advance_restore(cx);
+        if resume {
+            self.restore_queue = self.project.restore_order();
+            self.advance_restore(cx);
+        }
         if activity_changed || (self.failure.is_none() && self.project.is_new()) {
             self.changed(cx);
         }
@@ -180,7 +246,7 @@ impl Workbench {
                 match result {
                     Ok(Ok(Some(mut paths))) => {
                         if let Some(path) = paths.pop() {
-                            this.switch(path, cx)
+                            this.open_project(path, cx)
                         }
                     }
                     Ok(Ok(None)) => return,
@@ -193,6 +259,17 @@ impl Workbench {
         .detach();
     }
     pub(super) fn switch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.chrome.close_dialog.is_some()
+            || self.chrome.confirm.is_some()
+            || crate::lifecycle::exiting(cx)
+        {
+            return;
+        }
+        if self.route_project(&path, cx) {
+            self.chrome.project_open = None;
+            cx.notify();
+            return;
+        }
         self.editors.exit = Some(super::editor::Exit::Project(path.clone()));
         if self.drain_editors() {
             return;
@@ -200,6 +277,9 @@ impl Workbench {
         self.editors.exit = None;
         self.save_task = None;
         if !self.flush() {
+            if let Some(error) = self.failure.clone() {
+                self.open_failed(error, cx);
+            }
             cx.notify();
             return;
         }
@@ -212,19 +292,56 @@ impl Workbench {
                 }
             })
             .map_err(|e| e.to_string())
-            .and_then(|path| self.database.load(&path));
+            .and_then(|path| {
+                if let Some(p) = self
+                    .chrome
+                    .project_open
+                    .as_ref()
+                    .filter(|p| p.archive.is_some())
+                {
+                    if p.path != path {
+                        return Err(self.t("archiveStale"));
+                    }
+                    self.database.load(&p.path)
+                } else {
+                    self.database.load(&path)
+                }
+            });
         match result {
-            Ok(project) => {
-                self.snapshot_current_project_tasks();
+            Ok(mut project) => {
+                let archive = self
+                    .chrome
+                    .project_open
+                    .as_ref()
+                    .filter(|p| p.path == project.root)
+                    .and_then(|p| p.archive.clone());
+                if archive
+                    .as_ref()
+                    .is_some_and(|r| !project.model.session(r.id).is_some_and(|s| r.matches(s)))
+                {
+                    self.open_failed(self.t("archiveStale"), cx);
+                    return;
+                }
+                if let Err(e) = self.database.apply_general(&mut project) {
+                    self.open_failed(e, cx);
+                    return;
+                }
+                self.save_placement();
+                self.park_project(cx);
+                self.snapshot_current_project_tasks(cx);
                 self.runners.insert(
                     self.project.root.clone(),
                     std::mem::take(&mut self.chrome.docks),
                 );
-                self.project = project;
                 self.failure = None;
+                self.open_succeeded(&project.root, 1, cx);
+                self.project = project;
                 self.hydrate(cx);
+                if let Some(record) = archive {
+                    self.apply_archive(record, cx);
+                }
             }
-            Err(e) => self.failure = Some(e),
+            Err(e) => self.open_failed(e, cx),
         }
         cx.notify();
     }
@@ -261,6 +378,7 @@ impl Workbench {
 }
 impl Drop for Workbench {
     fn drop(&mut self) {
+        self.save_placement();
         if !self.flush() {
             eprintln!("GPUI_WORKSPACE_SAVE {:?}", self.failure);
         }
@@ -314,7 +432,9 @@ fn restore_skips_ambiguous_or_missing_conversations() {
 fn unbound_codex_opens_without_guessing_a_conversation() {
     use super::{model::Agent, Project};
     let mut project = Project::new(PathBuf::from("workspace"));
-    let id = project.model.create_session(Agent::Codex, project.root.clone());
+    let id = project
+        .model
+        .create_session(Agent::Codex, project.root.clone());
     project.model.sessions[0].session_uuid.clear();
     assert!(project.can_restore_tab(id));
     project.model.sessions[0].launched_once = true;
@@ -346,7 +466,7 @@ fn check_native_restore(legacy_codex: bool) {
 
     let dir = tempfile::tempdir().expect("project");
     let root = dunce::canonicalize(dir.path()).expect("root");
-    let mut db = Database::connect(rusqlite::Connection::open_in_memory().expect("sqlite"))
+    let db = Database::connect(rusqlite::Connection::open_in_memory().expect("sqlite"))
         .expect("database");
     let mut project = Project::new(root.clone());
     let [first, closed, background, focused] =
@@ -377,9 +497,11 @@ fn check_native_restore(legacy_codex: bool) {
                                 .await;
                             if view.update(cx, |this, cx| {
                                 assert!(this.terminal(closed).is_none());
-                                if legacy_codex && !this.terminal(focused).is_some_and(|t| {
-                                    t.read(cx).contains_output("Codex")
-                                }) {
+                                if legacy_codex
+                                    && !this
+                                        .terminal(focused)
+                                        .is_some_and(|t| t.read(cx).contains_output("Codex"))
+                                {
                                     return false;
                                 }
                                 [first, focused, background].iter().all(|&id| {

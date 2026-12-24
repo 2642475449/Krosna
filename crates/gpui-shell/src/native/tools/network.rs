@@ -401,19 +401,10 @@ impl Workbench {
             grid = grid.child(line);
         }
 
-        let connectivity_section = column()
-            .flex_none()
-            .gap_3()
-            .border_t_1()
-            .border_color(t.card_border)
-            .pt_5()
-            .child(
-                row()
-                    .justify_between()
-                    .child(heading(text(&net["connectivityTitle"])))
-                    .child(test_all_btn),
-            )
-            .child(grid);
+        let connectivity_section =
+            ui::section_with_action(t, heading(text(&net["connectivityTitle"])), test_all_btn)
+                .gap_3()
+                .child(grid);
 
         column()
             .flex_none()

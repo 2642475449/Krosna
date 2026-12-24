@@ -353,51 +353,42 @@ impl Workbench {
                     .child(symbol("shield", 13.))
                     .child(label(&a["localExecutionBadge"])),
             ));
-        let info = column()
-            .flex_none()
-            .gap_4()
-            .border_t_1()
-            .border_color(t.card_border)
-            .pt_5()
-            .child(
+        let info = crate::ui::section_with_action(
+            t,
+            heading(label(&a["softwareInfo"])),
+            button(
+                t,
+                "copy-diagnostics",
                 row()
-                    .justify_between()
-                    .child(heading(label(&a["softwareInfo"])))
-                    .child(
-                        button(
-                            t,
-                            "copy-diagnostics",
-                            row()
-                                .child(symbol(
-                                    if self.tools.about_copied.is_some() {
-                                        "check"
-                                    } else {
-                                        "copy"
-                                    },
-                                    14.,
-                                ))
-                                .child(self.copy_label(label(&a["copyDiagnostics"]))),
-                            false,
-                        )
-                        .px_3()
-                        .h(px(32.))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.copy_about(diagnostics(), cx);
-                        })),
-                    ),
+                    .child(symbol(
+                        if self.tools.about_copied.is_some() {
+                            "check"
+                        } else {
+                            "copy"
+                        },
+                        14.,
+                    ))
+                    .child(self.copy_label(label(&a["copyDiagnostics"]))),
+                false,
             )
-            .child(item(
-                t,
-                label(&a["version"]),
-                String::new(),
-                heading(VERSION.to_owned()),
-            ))
-            .child(item(
-                t,
-                label(&a["onboardingGuide"]),
-                label(&a["onboardingGuideDesc"]),
-                action("openOnboardingGuide", AboutDetail::Guide),
-            ));
+            .px_3()
+            .h(px(32.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.copy_about(diagnostics(), cx);
+            })),
+        )
+        .child(item(
+            t,
+            label(&a["version"]),
+            String::new(),
+            heading(VERSION.to_owned()),
+        ))
+        .child(item(
+            t,
+            label(&a["onboardingGuide"]),
+            label(&a["onboardingGuideDesc"]),
+            action("openOnboardingGuide", AboutDetail::Guide),
+        ));
         column()
             .flex_none()
             .gap_6()

@@ -15,6 +15,7 @@ mod navigation;
 mod opening;
 mod session;
 mod syntax;
+pub use syntax::Highlighter as SyntaxHighlighter;
 mod view;
 
 use crate::{Document, RecoveryStatus};
