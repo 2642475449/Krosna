@@ -119,13 +119,22 @@ impl Workbench {
                     .child(div().flex_1().truncate().child(DEFS[i].name))
                     .when(Some(i) == selected, |d| d.bg(t.active))
                     .when(!installed, |d| {
-                        d.text_color(t.muted).child(div().text_size(px(11.)).child(
+                        d.text_color(t.muted).child(
                             if self.agent_panel.rows[i].is_some() {
-                                self.t("notInstalled")
+                                div()
+                                    .text_size(px(11.))
+                                    .child(self.t("notInstalled"))
+                                    .into_any_element()
                             } else {
-                                "…".into()
+                                ui::rotating_icon(
+                                    gpui::svg()
+                                        .data(include_bytes!("../voice/loading.svg").as_slice())
+                                        .size(px(11.))
+                                        .text_color(t.muted),
+                                )
+                                .into_any_element()
                             },
-                        ))
+                        )
                     })
                     .when(installed, |d| {
                         d.cursor_pointer()
@@ -304,13 +313,14 @@ impl Workbench {
                 "sessions"
             };
             let value = match info {
-                None => "…".into(),
-                Some(r) if !r.installed => label(&a["notInstalled"]),
-                Some(r) => r
-                    .version
-                    .as_deref()
-                    .map(version)
-                    .unwrap_or_else(|| label(&a["versionError"])),
+                None => None,
+                Some(r) if !r.installed => Some(label(&a["notInstalled"])),
+                Some(r) => Some(
+                    r.version
+                        .as_deref()
+                        .map(version)
+                        .unwrap_or_else(|| label(&a["versionError"])),
+                ),
             };
             let updates = &a["updates"];
             let upgrade = &a["upgrade"];
@@ -321,9 +331,10 @@ impl Workbench {
             let state = match &p.versions[i] {
                 VersionCheck::Checking => "checking",
                 VersionCheck::Failed => "failed",
-                _ => latest
+                _ => value
                     .as_deref()
-                    .map_or("unknown", |v| version_status(&value, v)),
+                    .zip(latest.as_deref())
+                    .map_or("unknown", |(local, v)| version_status(local, v)),
             };
             let available = installed && state == "updateAvailable";
             let hint = match &p.versions[i] {
@@ -415,7 +426,18 @@ impl Workbench {
                                     .child(name),
                             )
                             .when(Some(i) == selected && installed, |d| {
-                                d.child(badge(t, format!("✓ {}", label(&a["defaultBadge"]))))
+                                d.child(
+                                    row()
+                                        .gap(px(4.))
+                                        .rounded_md()
+                                        .px_2()
+                                        .py(px(2.))
+                                        .bg(t.active)
+                                        .text_color(t.accent)
+                                        .text_size(px(11.))
+                                        .child(symbol("check", 11.))
+                                        .child(label(&a["defaultBadge"])),
+                                )
                             })
                             .tooltip(tip(label(&a["viewDetails"]), t))
                             .when(info.is_some(), |d| {
@@ -429,13 +451,21 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            div()
+                        .child(match value {
+                            Some(text) => div()
                                 .truncate()
                                 .when(installed, |d| d.font_family(style::CODE))
                                 .when(!installed, |d| d.text_color(t.yellow))
-                                .child(value),
-                        )
+                                .child(text)
+                                .into_any_element(),
+                            None => ui::rotating_icon(
+                                gpui::svg()
+                                    .data(include_bytes!("../voice/loading.svg").as_slice())
+                                    .size(px(12.))
+                                    .text_color(t.muted),
+                            )
+                            .into_any_element(),
+                        })
                         .when_some(latest.filter(|_| available || !installed), |d, v| {
                             if !installed {
                                 return d.child(ui::mono(t, v).truncate());
@@ -550,7 +580,14 @@ impl Workbench {
                                 .when(info.is_some(), |d| {
                                     d.child(symbol(icon, 13.)).child(label(&a["actions"][key]))
                                 })
-                                .when(info.is_none(), |d| d.child("…"))
+                                .when(info.is_none(), |d| {
+                                    d.child(ui::rotating_icon(
+                                        gpui::svg()
+                                            .data(include_bytes!("../voice/loading.svg").as_slice())
+                                            .size(px(12.))
+                                            .text_color(t.muted),
+                                    ))
+                                })
                                 .when(installed, |d| {
                                     d.hover(move |s| s.border_color(t.accent))
                                 })
@@ -559,10 +596,11 @@ impl Workbench {
                                 .text_size(px(12.))
                                 .when(info.is_none(), |d| d.opacity(0.4))
                                 .when(info.is_some() && !installed, |d| {
+                                    let hover_bg = ui::mix_color(t.accent, t.text, 0.12);
                                     d.bg(t.accent)
                                         .text_color(t.on_primary)
                                         .border_color(t.accent)
-                                        .hover(move |s| s.bg(t.accent).opacity(0.9))
+                                        .hover(move |s| s.bg(hover_bg).border_color(hover_bg))
                                 })
                                 .when(info.is_some(), |d| {
                                     d.on_mouse_down(MouseButton::Left, cx.listener(toggle))
@@ -1044,7 +1082,18 @@ impl Workbench {
             );
         };
         if u.status == "loading" {
-            return body.child(label(&a["loading"]));
+            return body.child(
+                row()
+                    .gap_2()
+                    .text_color(t.muted)
+                    .child(ui::rotating_icon(
+                        gpui::svg()
+                            .data(include_bytes!("../voice/loading.svg").as_slice())
+                            .size(px(12.))
+                            .text_color(t.muted),
+                    ))
+                    .child(label(&a["loading"])),
+            );
         }
         if u.status == "idle" {
             if let Some(plan) = &u.plan {

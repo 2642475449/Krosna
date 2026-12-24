@@ -426,14 +426,12 @@ impl Workbench {
         let y = ((r.y + 74.) * scale).round() as i32;
         let width = ((r.x + r.w - 1.) * scale).round() as i32 - left;
         let height = ((r.y + r.h - 2.) * scale).round() as i32 - y;
-        let visible = self.chrome.menu.is_none()
-            && !self.chrome.links.visible()
-            && self.chrome.launch.is_none()
-            && self.chrome.quick.is_none()
-            && self.chrome.commands.popup.is_none()
-            && self.chrome.project_form.is_none()
-            && self.tools.page.is_none()
-            && !self.tools.inline_diff;
+        let visible = diff_child_visible(
+            &self.chrome,
+            self.agent_panel.meter.open,
+            self.tools.page.is_some(),
+            self.tools.inline_diff,
+        );
         let d = self.diff.as_mut().expect("diff");
         let handles = d.children.lock().0;
         let count = if d.split { 2 } else { 1 };
@@ -498,12 +496,11 @@ impl Workbench {
                 .map(str::to_owned)
                 .unwrap_or_else(|| self.labels[key].as_str().unwrap_or(key).to_owned());
             let short = match key {
-                "gitPreviousChange" => "↑",
-                "gitNextChange" => "↓",
-                "refresh" => "↻",
-                _ => label.as_str(),
-            }
-            .to_owned();
+                "gitPreviousChange" => crate::shell::symbol("arrow-up", 13.).into_any_element(),
+                "gitNextChange" => crate::shell::symbol("arrow-down", 13.).into_any_element(),
+                "refresh" => crate::shell::symbol("reload", 13.).into_any_element(),
+                _ => label.clone().into_any_element(),
+            };
             bar = bar.child(
                 button(t, key, short, false)
                     .tooltip(super::shell::tip(label, t))
@@ -761,6 +758,51 @@ pub(super) async fn smoke(
         }
     }
     Err("image diff timeout".into())
+}
+
+fn diff_child_visible(
+    chrome: &super::shell::Chrome,
+    meter_open: bool,
+    page_open: bool,
+    inline_diff: bool,
+) -> bool {
+    !editor::editor_obscures_overlay(chrome, meter_open) && !page_open && !inline_diff
+}
+
+#[test]
+fn diff_child_hides_for_confirm_and_modal_overlays() {
+    let mut chrome = super::shell::Chrome::default();
+    assert!(diff_child_visible(&chrome, false, false, false));
+    assert!(!diff_child_visible(&chrome, true, false, false));
+    assert!(!diff_child_visible(&chrome, false, true, false));
+    assert!(!diff_child_visible(&chrome, false, false, true));
+
+    chrome.confirm = Some(crate::confirm::ConfirmDialog {
+        title: "gitSyncChanges".into(),
+        detail: None,
+        cancel: "cancel".into(),
+        actions: vec![],
+        default_action: 0,
+    });
+    assert!(!diff_child_visible(&chrome, false, false, false));
+    chrome.confirm = None;
+
+    chrome.close_dialog = Some(false);
+    assert!(!diff_child_visible(&chrome, false, false, false));
+    chrome.close_dialog = None;
+
+    chrome.project_open = Some(crate::project_windows::OpenPrompt {
+        archive: None,
+        path: PathBuf::from("demo"),
+        remember: false,
+        busy: false,
+        visible: true,
+        error: None,
+    });
+    assert!(!diff_child_visible(&chrome, false, false, false));
+    chrome.project_open = None;
+
+    assert!(diff_child_visible(&chrome, false, false, false));
 }
 
 #[test]

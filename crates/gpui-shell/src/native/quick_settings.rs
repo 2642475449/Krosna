@@ -210,6 +210,14 @@ impl Workbench {
                 _ => self.quick_label(key),
             };
             let mut entry = item(false, i, expanded || (menu.keyboard && menu.main == i))
+                .when(i == 3 && self.chrome.checking_update, |d| {
+                    d.child(crate::ui::rotating_icon(
+                        gpui::svg()
+                            .data(include_bytes!("voice/loading.svg").as_slice())
+                            .size(px(12.))
+                            .text_color(t.muted),
+                    ))
+                })
                 .child(div().flex_1().truncate().child(label));
             if i < 2 {
                 entry = entry.child(
@@ -218,7 +226,11 @@ impl Workbench {
                         .text_color(t.muted)
                         .text_size(px(12.))
                         .child(self.choice_label(i, self.choice_index(i)))
-                        .child(div().when(expanded, |d| d.text_color(t.accent)).child("›")),
+                        .child(
+                            div()
+                                .text_color(if expanded { t.accent } else { t.muted })
+                                .child(super::shell::symbol("right", 11.)),
+                        ),
                 );
             } else if i == 2 {
                 entry = entry.child(self.shortcut_hint("openSettings"));

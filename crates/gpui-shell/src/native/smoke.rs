@@ -670,9 +670,23 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                             assert!(input.focus_handle(cx).is_focused(w));
                             keys(w, cx, &["c"]);
                             assert_eq!(input.read(cx).text(), "a\nbc");
-                            check_commit_shortcuts(w, cx, &view);
-                            println!("GIT_COMMIT_INPUT_OK");
-                            cx.quit();
+                            let side = view.read(cx).chrome.side_rect.expect("Git sidebar");
+                            drag(w, cx, side.x + side.w - 24., 230., 0., 0.);
+                            w.on_next_frame(move |w, cx| {
+                                assert!(matches!(view.read(cx).chrome.menu,
+                                    Some((crate::shell::Popup::GitActions, ..))));
+                                keys(w, cx, &["escape"]);
+                                assert!(view.read(cx).chrome.menu.is_none());
+                                w.on_next_frame(move |w, cx| {
+                                    drag(w, cx, 120., 170., 0., 0.);
+                                    w.on_next_frame(move |w, cx| {
+                                        assert!(input.focus_handle(cx).is_focused(w));
+                                        check_commit_shortcuts(w, cx, &view);
+                                        println!("GIT_COMMIT_INPUT_OK");
+                                        cx.quit();
+                                    });
+                                });
+                            });
                         });
                     });
                 });
@@ -905,6 +919,18 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
 fn check_commit_shortcuts(w: &mut Window, cx: &mut App, view: &Entity<Workbench>) {
     view.update(cx, |this, cx| {
         let repo = this.tools.git.as_mut().expect("test repo");
+        *repo = crate::git::Snapshot::default();
+        repo.target = Some(("origin".into(), "refs/heads/main".into()));
+        repo.ahead = 2;
+        this.tools.git_busy = false;
+        cx.notify();
+    });
+    // 干净工作区的主按钮为推送，但提交快捷键绝不能触发远程操作。
+    keys(w, cx, &["ctrl-enter"]);
+    assert!(view.read(cx).chrome.confirm.is_none());
+    view.update(cx, |this, cx| {
+        let repo = this.tools.git.as_mut().expect("test repo");
+        repo.worktree = Some([7; 32]);
         repo.changes.push(crate::git::Change {
             path: "a".into(),
             staged: false,
@@ -914,17 +940,11 @@ fn check_commit_shortcuts(w: &mut Window, cx: &mut App, view: &Entity<Workbench>
         cx.notify();
     });
     keys(w, cx, &["ctrl-enter"]);
-    assert_eq!(
-        view.read(cx)
-            .chrome
-            .confirm
-            .as_ref()
-            .expect("sidebar")
-            .title,
-        view.read(cx).t("gitStageAllAndCommit")
-    );
-    keys(w, cx, &["escape"]);
+    assert!(view.read(cx).chrome.confirm.is_none());
+    assert!(view.read(cx).tools.git_busy);
     view.update(cx, |this, cx| {
+        this.epoch = this.epoch.wrapping_add(1);
+        this.tools.git_busy = false;
         this.tools.page = Some(crate::style::Command::Git);
         cx.notify();
     });

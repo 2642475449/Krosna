@@ -1,6 +1,6 @@
 use super::*;
-use crate::ui::{button_state, ButtonVariant, ControlSize};
-use git::Action;
+use crate::ui::ControlSize;
+use git::{Action, CommitMode};
 
 #[derive(Clone, Copy)]
 pub(super) enum SubmitSource {
@@ -31,7 +31,12 @@ impl SubmitSource {
             return SubmitPlan {
                 label: "gitStageAllAndCommit",
                 action: (ready && !repo.blocked)
-                    .then(|| Action::StageAllAndCommit(text.to_owned(), repo.worktree)),
+                    .then_some(repo.worktree).flatten()
+                    .map(|digest| Action::Commit {
+                        message: text.to_owned(),
+                        stage_all: Some(digest),
+                        mode: CommitMode::Normal,
+                    }),
             };
         }
 
@@ -39,7 +44,7 @@ impl SubmitSource {
             && (repo.finish_merge || (!repo.blocked && staged));
         SubmitPlan {
             label: if sidebar { "gitCommit" } else { "commit" },
-            action: (ready && allowed).then(|| Action::Commit(text.to_owned())),
+            action: (ready && allowed).then(|| Action::Commit { message: text.to_owned(), stage_all: None, mode: CommitMode::Normal }),
         }
     }
 }
@@ -86,6 +91,7 @@ impl Workbench {
         let epoch = self.epoch;
         let serial = self.tools.serial;
         let stamp = repo.stamp.clone();
+        let upstream_counts = (repo.ahead, repo.behind);
         let _ = w;
         self.show_confirm(
             label.clone(),
@@ -97,13 +103,10 @@ impl Workbench {
                 if this.epoch != epoch {
                     return;
                 }
-                let same_commit = !this.tools.git_busy && this.tools.git.as_ref().is_some_and(|s| {
-                    s.stamp == stamp && match &action {
-                        Action::Commit(_) => true,
-                        Action::StageAllAndCommit(_, reviewed) => s.worktree == *reviewed,
-                        _ => false,
-                    }
-                });
+                let same_commit = !this.tools.git_busy
+                    && this.tools.git.as_ref().is_some_and(|s| {
+                        confirm_matches_snapshot(&action, s, &stamp, upstream_counts)
+                    });
                 if this.tools.serial == serial || same_commit {
                     this.git_run(action, cx)
                 } else {
@@ -242,7 +245,7 @@ impl Workbench {
         let detailed = self.panel == crate::Panel::Git;
         let op = action.clone();
         let task = cx.background_spawn(async move {
-            let result = git::execute(&root, &op, &stamp);
+            let (result, partial) = git::workflow(&root, &op, &stamp);
             let snapshot = if op.writes() || matches!(op, Action::Refresh) {
                 Some(if detailed {
                     git::inspect_sidebar(&root)
@@ -252,10 +255,10 @@ impl Workbench {
             } else {
                 None
             };
-            (result, snapshot)
+            (result, snapshot, partial)
         });
         cx.spawn(async move |this, cx| {
-            let (result, snapshot) = task.await;
+            let (result, snapshot, partial) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if epoch != this.epoch {
                     return;
@@ -271,7 +274,7 @@ impl Workbench {
                     }
                     match snapshot {
                         Ok(s) => {
-                            let hint = commit_placeholder(&this.t("gitCommitPlaceholderShort"));
+                            let hint = this.t("gitCommitPlaceholderShort").replace("{{branch}}", &s.branch);
                             this.tools.fields[0].update(cx, |f, cx| {
                                 f.placeholder = hint;
                                 cx.notify()
@@ -311,7 +314,15 @@ impl Workbench {
                         }
                         Action::Refresh => {}
                         _ => {
-                            if !refresh_failed {
+                            if let Some((commit_oid, error)) = partial {
+                                let oid = commit_oid
+                                    .map(|id| id.to_string()[..8].to_owned())
+                                    .unwrap_or_default();
+                                let hint = this.t("gitCommitRemotePartial")
+                                    .replace("{{oid}}", &oid)
+                                    .replace("{{detail}}", &this.translated_error(&error));
+                                this.toast(crate::ui::Toast::Error, hint, cx);
+                            } else if !refresh_failed {
                                 this.toast(
                                     crate::ui::Toast::Success,
                                     format!("{} · {}", this.t(action.label()), this.t("done")),
@@ -320,7 +331,7 @@ impl Workbench {
                             }
                             let submitted = match action {
                                 Action::Create(ref text) => Some((1, text)),
-                                Action::Commit(ref text) | Action::StageAllAndCommit(ref text, _) => {
+                                Action::Commit { message: ref text, .. } => {
                                     Some((0, text))
                                 }
                                 _ => None,
@@ -337,6 +348,8 @@ impl Workbench {
                                 Action::Switch(_)
                                     | Action::Create(_)
                                     | Action::Pull
+                                    | Action::Sync
+                                    | Action::Commit { mode: CommitMode::Sync, .. }
                                     | Action::Resolve(..)
                             ) {
                                 this.refresh_project_files(cx);
@@ -433,11 +446,11 @@ impl Workbench {
                 })))
                 .child(input.clone())
                 .child(
-                    button_state(
+                    git_sidebar::commit_action_button(
                         t,
                         "submit",
-                        ButtonVariant::Primary,
                         ControlSize::Compact,
+                        enabled,
                         !enabled,
                         self.t(plan.label),
                     )
@@ -534,7 +547,13 @@ impl Workbench {
                             .group("git-branch-item")
                             .h(px(34.))
                             .child(div().flex_1().truncate().child(branch.clone()))
-                            .when(branch == &repo.branch, |d| d.child("✓"))
+                            .when(branch == &repo.branch, |d| {
+                                d.child(
+                                    div()
+                                        .text_color(t.accent)
+                                        .child(crate::shell::symbol("check", 13.)),
+                                )
+                            })
                             .when(branch != &repo.branch, |d| {
                                 d.child(
                                     button(t, ("branch", i), self.t("switchBranch"), false)
@@ -567,16 +586,46 @@ impl Workbench {
     }
 }
 
-fn commit_placeholder(template: &str) -> String {
-    template
-        .replace("({{branch}})", "")
-        .trim()
-        .to_owned()
+fn confirm_matches_snapshot(
+    action: &Action,
+    repo: &git::Snapshot,
+    stamp: &str,
+    upstream_counts: (usize, usize),
+) -> bool {
+    repo.stamp == stamp
+        && match action {
+            Action::Commit { mode, stage_all, .. } => {
+                let same_worktree = stage_all.is_none() || repo.worktree == *stage_all;
+                let same_remote = !matches!(mode, CommitMode::Push | CommitMode::Sync)
+                    || (repo.ahead, repo.behind) == upstream_counts;
+                same_worktree && same_remote
+            }
+            _ => false,
+        }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{commit_placeholder, git, Action, Section, SubmitSource};
+    use super::{confirm_matches_snapshot, git, Action, CommitMode, Section, SubmitSource};
+
+    #[test]
+    fn confirm_rejects_remote_commit_when_upstream_counts_change() {
+        let mut repo = git::Snapshot::default();
+        repo.stamp = "abc".into();
+        repo.ahead = 1;
+        repo.behind = 0;
+        let commit = |mode| Action::Commit {
+            message: "msg".into(),
+            stage_all: None,
+            mode,
+        };
+        assert!(confirm_matches_snapshot(&commit(CommitMode::Push), &repo, "abc", (1, 0)));
+        assert!(!confirm_matches_snapshot(&commit(CommitMode::Push), &repo, "abc", (1, 1)));
+        assert!(!confirm_matches_snapshot(&commit(CommitMode::Sync), &repo, "abc", (0, 0)));
+        assert!(confirm_matches_snapshot(&commit(CommitMode::Normal), &repo, "abc", (0, 2)));
+        assert!(confirm_matches_snapshot(&commit(CommitMode::Amend), &repo, "abc", (0, 2)));
+        assert!(!confirm_matches_snapshot(&commit(CommitMode::Normal), &repo, "old", (1, 0)));
+    }
 
     #[test]
     fn submit_plan_keeps_stage_all_exclusive_to_sidebar() {
@@ -597,7 +646,7 @@ mod tests {
         let all = plan(sidebar, &repo);
         assert_eq!(all.label, "gitStageAllAndCommit");
         assert!(
-            matches!(all.action, Some(Action::StageAllAndCommit(msg, stamp))
+            matches!(all.action, Some(Action::Commit { message: msg, stage_all: stamp, .. })
             if msg == "msg" && stamp == repo.worktree)
         );
         assert!(plan(panel, &repo).action.is_none());
@@ -619,7 +668,7 @@ mod tests {
             for (source, label) in [(sidebar, "gitCommit"), (panel, "commit")] {
                 let commit = plan(source, &repo);
                 assert_eq!(commit.label, label);
-                assert!(matches!(commit.action, Some(Action::Commit(msg)) if msg == "msg"));
+                assert!(matches!(commit.action, Some(Action::Commit { message: msg, .. }) if msg == "msg"));
                 assert!(source.plan(&repo, false, "  ").action.is_none());
                 assert!(source.plan(&repo, true, "msg").action.is_none());
             }
@@ -633,7 +682,7 @@ mod tests {
         for source in [sidebar, panel] {
             assert!(matches!(
                 plan(source, &repo).action,
-                Some(Action::Commit(_))
+                Some(Action::Commit { .. })
             ));
         }
     }
@@ -657,16 +706,16 @@ mod tests {
     }
 
     #[test]
-    fn commit_placeholder_strips_branch_suffix_across_locales() {
+    fn commit_placeholder_shows_branch_across_locales() {
         for i in 0..3 {
             let labels = crate::style::locale(i);
             let raw = labels["gitCommitPlaceholderShort"]
                 .as_str()
                 .unwrap_or_default();
-            let text = commit_placeholder(raw);
+            let text = raw.replace("{{branch}}", "topic");
             assert!(!text.is_empty(), "locale {i}");
             assert!(!text.contains("{{branch}}"), "locale {i}: {text}");
-            assert!(!text.ends_with(')'), "locale {i}: {text}");
+            assert!(text.contains("topic"), "locale {i}: {text}");
         }
     }
 }

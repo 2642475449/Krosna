@@ -4,6 +4,7 @@ use gpui::{rgb, Rgba};
 // 拉丁与数字优先使用 Segoe UI，中文/日文由 DirectWrite 自动回退到 Microsoft YaHei UI，与旧版一致。
 pub const UI: &str = "Segoe UI";
 pub const CODE: &str = "Consolas";
+#[allow(dead_code)]
 pub const ICON: &str = "Segoe MDL2 Assets";
 pub const THEMES: [&str; 4] = ["dark-starry", "dark-mocha", "light-glass", "light-warm"];
 const CSS: &str = include_str!("../../../../src/styles/themes.css");
@@ -233,6 +234,12 @@ fn parse_locale(index: usize) -> serde_json::Value {
         "gitInitAction",
         "gitCommit",
         "gitStageAllAndCommit",
+        "gitCommitAmend",
+        "gitCommitAndPush",
+        "gitCommitAndSync",
+        "gitCommitRemotePartial",
+        "gitSyncChanges",
+        "gitStageAllCommitConfirmContent",
         "gitStageAll",
         "gitUnstage",
         "gitGenerateShort",
@@ -257,6 +264,25 @@ fn parse_locale(index: usize) -> serde_json::Value {
     ] {
         labels[k] = json["sidebar"][k].take();
     }
+    labels["gitSyncHint"] = json["sidebar"]["remoteActions"]["statusHint"].clone();
+    labels["gitSync"] = json["sidebar"]["remoteActions"]["sync"].clone();
+    labels["gitPullShort"] = json["sidebar"]["remoteActions"]["pull"].clone();
+    let rebase_op = json["sidebar"]["gitOperationRebase"]
+        .as_str()
+        .unwrap_or("rebase")
+        .to_owned();
+    labels["gitContinueRebase"] = serde_json::Value::String(
+        json["sidebar"]["gitContinueOperation"]
+            .as_str()
+            .unwrap_or("Continue {{operation}}")
+            .replace("{{operation}}", &rebase_op),
+    );
+    labels["gitAbortRebase"] = serde_json::Value::String(
+        json["sidebar"]["gitAbortOperation"]
+            .as_str()
+            .unwrap_or("Abort {{operation}}")
+            .replace("{{operation}}", &rebase_op),
+    );
     for key in [
         "createFile",
         "createFolder",

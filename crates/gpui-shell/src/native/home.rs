@@ -313,9 +313,8 @@ impl Workbench {
                                 .tooltip(tip(tr("manualRefresh"), t))
                                 .child(
                                     div()
-                                        .font_family(super::style::ICON)
-                                        .text_size(px(16.))
-                                        .child("\u{e72c}"),
+                                        .text_color(t.muted)
+                                        .child(super::shell::symbol("reload", 15.)),
                                 )
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.refresh_usage(true, cx)),

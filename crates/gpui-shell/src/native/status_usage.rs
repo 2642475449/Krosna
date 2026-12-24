@@ -17,7 +17,7 @@ pub(crate) struct Meter {
     active: Option<Agent>,
     data: Snapshot,
     loading: bool,
-    open: bool,
+    pub(super) open: bool,
     watch: Option<gpui::Task<()>>,
     close: Option<gpui::Task<()>>,
 }
@@ -358,7 +358,17 @@ impl Workbench {
             button = button.child(ring(t, w.remaining))
         }
         if m.data.windows.is_empty() {
-            button = button.child(if m.loading { "…" } else { "—" })
+            button = button.child(if m.loading {
+                crate::ui::rotating_icon(
+                    gpui::svg()
+                        .data(include_bytes!("voice/loading.svg").as_slice())
+                        .size(px(12.))
+                        .text_color(t.muted),
+                )
+                .into_any_element()
+            } else {
+                "—".into_any_element()
+            })
         }
         if m.data.windows.len() > max {
             button = button.child(format!("+{}", m.data.windows.len() - max))
@@ -557,7 +567,17 @@ impl Workbench {
                             .justify_center()
                             .hover(move |s| s.bg(t.hover))
                             .cursor_pointer()
-                            .child(symbol("reload", 15.))
+                            .child(if m.loading {
+                                crate::ui::rotating_icon(
+                                    gpui::svg()
+                                        .data(include_bytes!("voice/loading.svg").as_slice())
+                                        .size(px(13.))
+                                        .text_color(t.muted),
+                                )
+                                .into_any_element()
+                            } else {
+                                symbol("reload", 15.).into_any_element()
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_meter(true, cx);
                                 cx.notify()

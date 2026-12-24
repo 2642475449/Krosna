@@ -64,9 +64,15 @@ impl Workbench {
             .font_weight(FontWeight::SEMIBOLD)
             .tooltip(tip(hint.clone(), t))
             .child(if pending {
-                "…".to_owned()
+                ui::rotating_icon(
+                    gpui::svg()
+                        .data(include_bytes!("../voice/loading.svg").as_slice())
+                        .size(px(12.))
+                        .text_color(t.tertiary),
+                )
+                .into_any_element()
             } else {
-                self.t("gitGenerateShort")
+                self.t("gitGenerateShort").into_any_element()
             });
         generate = if disabled {
             generate

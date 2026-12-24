@@ -622,7 +622,7 @@ impl Workbench {
         let mut copies = HashMap::new();
         let show = self.tools.page.is_none()
             && !self.tools.inline_diff
-            && !editor_obscures_overlay(&self.chrome);
+            && !editor_obscures_overlay(&self.chrome, self.agent_panel.meter.open);
         let active = m.pane(m.active).tab().path.clone();
         let open: HashSet<_> = m
             .panes
@@ -747,7 +747,7 @@ impl Workbench {
     }
 }
 // 原生子窗口位于 GPUI 绘制层之上。退出确认时标签仍在，需阻止重建编辑器和分屏副本。
-fn editor_obscures_overlay(chrome: &super::shell::Chrome) -> bool {
+pub(super) fn editor_obscures_overlay(chrome: &super::shell::Chrome, meter_open: bool) -> bool {
     chrome.close_dialog.is_some()
         || chrome.confirm.is_some()
         || chrome.project_open.is_some()
@@ -757,6 +757,8 @@ fn editor_obscures_overlay(chrome: &super::shell::Chrome) -> bool {
         || chrome.commands.popup.is_some()
         || chrome.launch.is_some()
         || chrome.project_form.is_some()
+        || chrome.update_notice.is_some()
+        || meter_open
 }
 
 #[test]
@@ -764,10 +766,11 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
     let mut chrome = super::shell::Chrome::default();
     for remember in [false, true] {
         chrome.close_dialog = Some(remember);
-        assert!(editor_obscures_overlay(&chrome));
+        assert!(editor_obscures_overlay(&chrome, false));
     }
     chrome.close_dialog = None;
-    assert!(!editor_obscures_overlay(&chrome));
+    assert!(!editor_obscures_overlay(&chrome, false));
+    assert!(editor_obscures_overlay(&chrome, true));
     chrome.confirm = Some(crate::confirm::ConfirmDialog {
         title: "test".into(),
         detail: None,
@@ -775,9 +778,9 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
         actions: vec![],
         default_action: 0,
     });
-    assert!(editor_obscures_overlay(&chrome));
+    assert!(editor_obscures_overlay(&chrome, false));
     chrome.confirm = None;
-    assert!(!editor_obscures_overlay(&chrome));
+    assert!(!editor_obscures_overlay(&chrome, false));
 }
 
 impl Workbench {

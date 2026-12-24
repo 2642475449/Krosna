@@ -815,7 +815,17 @@ impl Workbench {
                         column()
                             .p_3()
                             .gap_1()
-                            .child(row().text_size(px(11.)).child("●  ●  ●    Krosna"))
+                            .child(
+                                row()
+                                    .gap(px(5.))
+                                    .text_size(px(11.))
+                                    .children(
+                                        [swatch.danger, swatch.yellow, swatch.green]
+                                            .into_iter()
+                                            .map(|dot| div().size(px(7.)).rounded_full().bg(dot)),
+                                    )
+                                    .child(div().ml_1().child("Krosna")),
+                            )
                             .child(
                                 row()
                                     .items_start()

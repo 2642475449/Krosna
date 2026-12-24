@@ -25,7 +25,7 @@ fn combined_commit_rejects_new_and_rewritten_files_before_staging() {
     let path = root.join("reviewed");
     fs::write(&path, "one").expect("fixture");
     let reviewed = inspect_sidebar(&root).expect("review");
-    let action = Action::StageAllAndCommit("combined".into(), reviewed.worktree);
+    let action = commit("combined", reviewed.worktree);
     fs::write(&path, "two").expect("same size edit");
     assert_eq!(execute(&root, &action, &reviewed.stamp), Err("stale".into()));
     fs::write(&path, "one").expect("restore");
@@ -34,10 +34,10 @@ fn combined_commit_rejects_new_and_rewritten_files_before_staging() {
     let current = inspect(&root).expect("snapshot");
     assert!(current.history.is_empty());
     assert!(current.changes.iter().all(|c| !c.staged));
-    apply(&root, Action::StageAllAndCommit("ok".into(), current.worktree));
+    apply(&root, commit("ok", current.worktree));
     fs::remove_file(&path).expect("delete");
     let current = inspect(&root).expect("deletion");
-    apply(&root, Action::StageAllAndCommit("delete".into(), current.worktree));
+    apply(&root, commit("delete", current.worktree));
     assert!(inspect(&root).expect("clean").changes.is_empty());
 }
 
@@ -49,7 +49,7 @@ fn index_only_commit_ignores_late_worktree_edits() {
     apply(&root, Action::StageAll);
     let current = inspect(&root).expect("snapshot");
     fs::write(&path, "late").expect("rewrite");
-    execute(&root, &Action::Commit("ok".into()), &current.stamp).expect("commit");
+    execute(&root, &commit("ok", None), &current.stamp).expect("commit");
     assert_eq!(run(&root, &["show", "HEAD:file"]).expect("blob"), "reviewed");
 }
 
@@ -77,7 +77,7 @@ fn staged_only_commit_diff_branch_and_history() {
     apply(&root, Action::Toggle(staged));
     assert!(inspect(&root).expect("reset").changes.contains(&change));
     apply(&root, Action::Toggle(change));
-    apply(&root, Action::Commit("feat(test): first".into()));
+    apply(&root, commit("feat(test): first", None));
     let current = inspect(&root).expect("head");
     assert_eq!(current.history.len(), 1);
     let history = file_history::history(&root.join(path), "", true, 100, 0).expect("history");
@@ -92,7 +92,7 @@ fn staged_only_commit_diff_branch_and_history() {
     );
     assert!(execute(&root, &Action::Create("topic".into()), &current.stamp).is_err());
     apply(&root, Action::Toggle(current.changes[0].clone()));
-    apply(&root, Action::Commit("test: other".into()));
+    apply(&root, commit("test: other", None));
     apply(&root, Action::Create("topic".into()));
     assert_eq!(inspect(&root).expect("branch").branch, "topic");
     apply(&root, Action::Switch("main".into()));
@@ -107,7 +107,7 @@ fn stale_index_does_not_commit_another_windows_changes() {
     fs::write(root.join("test"), "newer").expect("write");
     run(&root, &["add", "test"]).expect("add");
     assert_eq!(
-        execute(&root, &Action::Commit("stale".into()), &current.stamp).expect_err("stale"),
+        execute(&root, &commit("stale", None), &current.stamp).expect_err("stale"),
         "stale"
     );
     assert!(inspect(&root).expect("status").history.is_empty());
@@ -192,7 +192,7 @@ fn resolve_real_conflict_checks_worktree_and_stages_only_selected_file() {
         "hello.txt\n"
     );
     assert!(inspect(&root).expect("ready").finish_merge);
-    apply(&root, Action::Commit("merge topic".into()));
+    apply(&root, commit("merge topic", None));
     assert_eq!(
         Repository::open(&root).expect("repo").state(),
         RepositoryState::Clean
@@ -211,7 +211,7 @@ fn sidebar_distinguishes_untracked_index_and_worktree() {
     let s = inspect_sidebar(&root).expect("both");
     assert_eq!(s.stats[&(true, path.into())], (2, 0));
     assert_eq!(s.stats[&(false, path.into())], (1, 1));
-    apply(&root, Action::Commit("initial".into()));
+    apply(&root, commit("initial", None));
     let s = inspect_sidebar(&root).expect("history");
     assert_eq!(s.graph.len(), 1);
     assert_eq!(s.graph[0].author, "Workspace Test");
@@ -355,4 +355,114 @@ fn file_history_highlights_rust_lifetimes_without_broken_string_span() {
             .any(|(r, c)| *c == 1 && r.start <= num_at && r.end > num_at),
         "lifetime falsely swallowed trailing code as string: {spans:?}"
     );
+}
+
+
+fn commit(message: &str, stage_all: Option<[u8; 32]>) -> Action {
+    Action::Commit { message: message.into(), stage_all, mode: CommitMode::Normal }
+}
+
+#[test]
+fn sync_rebases_diverged_history_and_partial_push_preserves_commit() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let (_peer, peer) = repo();
+    let remote = tempfile::tempdir().expect("remote");
+    let bare = Repository::init_bare(remote.path()).map_err(error)?;
+    for dir in [&root, &peer] {
+        run(dir, &["remote", "add", "origin", remote.path().to_str().expect("path")])?;
+    }
+    run(&root, &["commit", "--allow-empty", "-m", "base"])?;
+    run(&root, &["push", "-u", "origin", "main:topic"])?;
+    run(&peer, &["fetch", "origin"])?;
+    run(&peer, &["reset", "--hard", "origin/topic"])?;
+    fs::write(peer.join("other"), "remote").map_err(error)?;
+    run(&peer, &["add", "other"])?;
+    run(&peer, &["commit", "-m", "remote"])?;
+    run(&peer, &["push", "origin", "main:topic"])?;
+
+    fs::write(root.join("local"), "local").map_err(error)?;
+    let before = inspect(&root)?;
+    let op = Action::Commit {
+        message: "local".into(),
+        stage_all: before.worktree,
+        mode: CommitMode::Push,
+    };
+    let (local, partial) = workflow(&root, &op, &before.stamp);
+    local?;
+    let (created_oid, _) = partial.expect("partial remote failure");
+    let local_oid = run(&root, &["rev-parse", "HEAD"])?.trim().to_owned();
+    assert_eq!(created_oid.map(|id| id.to_string()), Some(local_oid));
+    assert!(inspect(&root)?.changes.is_empty());
+    apply(&root, Action::Sync);
+    let after = inspect(&root)?;
+    assert_eq!((after.ahead, after.behind), (0, 0));
+    assert_eq!(fs::read_to_string(root.join("other")).map_err(error)?, "remote");
+    assert_eq!(bare.refname_to_id("refs/heads/topic").map_err(error)?.to_string(),
+        run(&root, &["rev-parse", "HEAD"])?.trim());
+    assert_eq!(run(&root, &["rev-list", "--count", "HEAD"])?.trim(), "3");
+    Ok(())
+}
+
+#[test]
+fn push_rejection_filter_skips_network_errors() {
+    assert!(is_push_rejected("! [rejected] main -> main (fetch first)"));
+    assert!(is_push_rejected("error: non-fast-forward updates were rejected"));
+    assert!(is_push_rejected("Updates were rejected because the remote contains work"));
+    assert!(!is_push_rejected("fatal: unable to access 'https://example.invalid/': Could not resolve host"));
+    assert!(!is_push_rejected("fatal: Authentication failed"));
+    assert!(!is_push_rejected("fatal: operation timed out"));
+}
+
+#[test]
+fn rebase_conflict_supports_abort_and_continue() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let (_peer, peer) = repo();
+    let remote = tempfile::tempdir().expect("remote");
+    let _bare = Repository::init_bare(remote.path()).map_err(error)?;
+    for dir in [&root, &peer] {
+        run(dir, &["remote", "add", "origin", remote.path().to_str().expect("path")])?;
+    }
+    fs::write(root.join("shared.txt"), "base\n").map_err(error)?;
+    run(&root, &["add", "shared.txt"])?;
+    run(&root, &["commit", "-m", "base"])?;
+    run(&root, &["push", "-u", "origin", "main"])?;
+
+    run(&peer, &["fetch", "origin"])?;
+    run(&peer, &["reset", "--hard", "origin/main"])?;
+    fs::write(peer.join("shared.txt"), "remote\n").map_err(error)?;
+    run(&peer, &["add", "shared.txt"])?;
+    run(&peer, &["commit", "-m", "remote"])?;
+    run(&peer, &["push", "origin", "main"])?;
+
+    fs::write(root.join("shared.txt"), "local\n").map_err(error)?;
+    run(&root, &["add", "shared.txt"])?;
+    run(&root, &["commit", "-m", "local"])?;
+
+    let before = inspect(&root)?;
+    assert!(execute(&root, &Action::Sync, &before.stamp).is_err());
+    let conflicted = inspect(&root)?;
+    assert!(conflicted.rebase_in_progress);
+    assert!(!conflicted.finish_rebase());
+    assert!(execute(&root, &Action::RebaseContinue, &conflicted.stamp).is_err());
+
+    // Abort restores clean pre-rebase state.
+    execute(&root, &Action::RebaseAbort, &conflicted.stamp)?;
+    let aborted = inspect(&root)?;
+    assert!(!aborted.rebase_in_progress);
+    assert!(!aborted.blocked);
+    assert_eq!(fs::read_to_string(root.join("shared.txt")).map_err(error)?, "local\n");
+
+    // Retry sync, resolve conflict, stage, and continue rebase.
+    assert!(execute(&root, &Action::Sync, &aborted.stamp).is_err());
+    fs::write(root.join("shared.txt"), "merged\n").map_err(error)?;
+    run(&root, &["add", "shared.txt"])?;
+    let ready = inspect(&root)?;
+    assert!(ready.rebase_in_progress);
+    assert!(ready.finish_rebase());
+    execute(&root, &Action::RebaseContinue, &ready.stamp)?;
+    let done = inspect(&root)?;
+    assert!(!done.rebase_in_progress);
+    assert!(!done.blocked);
+    assert_eq!(fs::read_to_string(root.join("shared.txt")).map_err(error)?, "merged\n");
+    Ok(())
 }

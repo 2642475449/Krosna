@@ -748,7 +748,17 @@ impl Workbench {
                     !configured || state.testing,
                     row()
                         .gap_1()
-                        .child(symbol("bell", 13.))
+                        .child(if state.testing {
+                            crate::ui::rotating_icon(
+                                gpui::svg()
+                                    .data(include_bytes!("../voice/loading.svg").as_slice())
+                                    .size(px(12.))
+                                    .text_color(t.tertiary),
+                            )
+                            .into_any_element()
+                        } else {
+                            symbol("bell", 13.).into_any_element()
+                        })
                         .child(label(&remote_l["sendTest"])),
                 )
                 .when(configured && !state.testing, |d| {

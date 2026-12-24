@@ -1,6 +1,7 @@
-use super::{error, log, run};
+use super::{error, git_command, log};
 use git2::{Oid, Repository};
 use std::{
+    io::{BufRead, BufReader, Read},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -110,7 +111,9 @@ pub(crate) fn history(
             .id()
             .to_string()
     };
-    let count = format!("-{}", limit + 1);
+    // --follow 配合 --skip 会在跳过重命名提交时丢失旧路径，先跟踪再分页。
+    let mut remaining = if follow { skip } else { 0 };
+    let count = format!("-{}", limit + remaining + 1);
     let skip_arg = format!("--skip={skip}");
     let mut args = vec![
         "log",
@@ -121,7 +124,7 @@ pub(crate) fn history(
         "--name-status",
         "-z",
     ];
-    if skip > 0 {
+    if skip > 0 && !follow {
         args.push(&skip_arg);
     }
     args.push(&count);
@@ -129,23 +132,52 @@ pub(crate) fn history(
         args.push("--follow");
     }
     args.extend([reference.as_str(), "--", &file]);
-    let raw = run(&out.root, &args)?;
-    let mut parts = raw.split_terminator('\0');
-    while let Some(hash) = parts.next() {
+    // 流式读取并按记录跳过前缀，避免 --follow 深分页触及 256 KiB 输出截断上限。
+    let mut child = git_command(&out.root, &args).spawn().map_err(error)?;
+    let err = child.stderr.take().ok_or("stderr")?;
+    let stderr = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = err.take(64 * 1024).read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let stdout = child.stdout.take().ok_or("stdout")?;
+    let mut reader = BufReader::new(stdout);
+    let mut token = Vec::new();
+    let next_token = |reader: &mut BufReader<_>, buf: &mut Vec<u8>| -> Result<Option<String>, String> {
+        buf.clear();
+        let n = reader.read_until(0, buf).map_err(error)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if buf.last() == Some(&0) {
+            buf.pop();
+        }
+        Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+    };
+    let mut truncated = false;
+    while let Some(hash) = next_token(&mut reader, &mut token)? {
         if out.rows.len() == limit {
             out.more = true;
+            truncated = true;
             break;
         }
         let id = Oid::from_str(hash.trim()).map_err(error)?;
-        let Some(kind) = parts.next().and_then(|v| v.trim().chars().next()) else {
+        let Some(kind) = next_token(&mut reader, &mut token)?.and_then(|v| v.trim().chars().next())
+        else {
             break;
         };
-        let Some(old) = parts.next() else { break };
-        let path = if matches!(kind, 'R' | 'C') {
-            parts.next().ok_or("rename")?
-        } else {
-            old
+        let Some(old) = next_token(&mut reader, &mut token)? else {
+            break;
         };
+        let path = if matches!(kind, 'R' | 'C') {
+            next_token(&mut reader, &mut token)?.ok_or("rename")?
+        } else {
+            old.clone()
+        };
+        if remaining > 0 {
+            remaining -= 1;
+            continue;
+        }
         let c = repo.find_commit(id).map_err(error)?;
         let time = c.time().seconds();
         let date = chrono::DateTime::from_timestamp(time, 0)
@@ -158,8 +190,8 @@ pub(crate) fn history(
         let a = c.author();
         out.rows.push(Revision {
             id,
-            path: path.into(),
-            old: old.into(),
+            path,
+            old,
             kind,
             title: c.summary().unwrap_or_default().into(),
             author: a.name().unwrap_or_default().into(),
@@ -167,6 +199,15 @@ pub(crate) fn history(
             time,
             date,
         });
+    }
+    drop(reader);
+    if truncated {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(error)?;
+    let err = stderr.join().map_err(|_| "stderr")?;
+    if !truncated && !status.success() {
+        return Err(err.trim().to_owned());
     }
     Ok(out)
 }

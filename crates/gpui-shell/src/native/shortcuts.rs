@@ -252,14 +252,14 @@ impl Workbench {
         let locked = self.bindings.recording.is_some();
         let mut body = ui::col().flex_none();
         if !voice_only {
-            let reset = ui::button(
+            let reset = ui::button_state(
                 t,
                 "reset-shortcuts",
                 Secondary,
                 Regular,
+                locked,
                 self.sc("resetAll"),
             )
-            .when(locked, |d| d.opacity(0.45).cursor_default())
             .when(!locked, |d| {
                 d.on_click(cx.listener(|this, _, _, cx| this.save_binding(None, cx)))
             });
@@ -302,15 +302,21 @@ impl Workbench {
                 .when(active, |d| d.border_color(t.accent).bg(t.active))
                 .on_click(cx.listener(move |this, _, _, cx| this.record(id, cx)));
             let action = |key: &'static str, value: &'static str, disabled: bool| {
-                ui::button(t, (key, id_index(id)), Secondary, Compact, self.sc(key))
-                    .px_2()
-                    .text_size(px(12.))
-                    .when(disabled, |d| d.opacity(0.42).cursor_default())
-                    .when(!disabled, |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            this.save_binding(Some((id, value)), cx)
-                        }))
-                    })
+                ui::button_state(
+                    t,
+                    (key, id_index(id)),
+                    Secondary,
+                    Compact,
+                    disabled,
+                    self.sc(key),
+                )
+                .px_2()
+                .text_size(px(12.))
+                .when(!disabled, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.save_binding(Some((id, value)), cx)
+                    }))
+                })
             };
             body = body.child(
                 ui::row_gap()

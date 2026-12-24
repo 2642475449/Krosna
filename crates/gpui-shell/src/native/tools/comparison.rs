@@ -258,9 +258,9 @@ impl Workbench {
                     state.hunk + 1,
                     count
                 )));
-                for (key, glyph, next) in [
-                    ("gitPreviousChange", "↑", (state.hunk + count - 1) % count),
-                    ("gitNextChange", "↓", (state.hunk + 1) % count),
+                for (key, icon, next) in [
+                    ("gitPreviousChange", "arrow-up", (state.hunk + count - 1) % count),
+                    ("gitNextChange", "arrow-down", (state.hunk + 1) % count),
                 ] {
                     let target = targets[next];
                     title = title.child(
@@ -269,7 +269,7 @@ impl Workbench {
                             .px_1()
                             .cursor_pointer()
                             .tooltip(crate::shell::tip(self.t(key), t))
-                            .child(glyph)
+                            .child(crate::shell::symbol(icon, 13.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tools.hunk = next;
                                 this.tools.diff_scroll.scroll_to_item(target);

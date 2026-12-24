@@ -201,17 +201,43 @@ impl Workbench {
                 let index = page.index;
                 let total = page.total;
                 top = top
-                    .child(button("previous", "‹".into()).when(index > 0, |d| {
-                        d.on_click(
-                            cx.listener(move |this, _, _, cx| this.pdf_page(id, index - 1, cx)),
+                    .child(
+                        crate::ui::icon_button(
+                            t,
+                            "previous",
+                            crate::ui::ControlSize::IconSm,
+                            div()
+                                .text_color(if index > 0 { t.text } else { t.tertiary })
+                                .child(crate::shell::symbol("left", 14.)),
                         )
-                    }))
+                        .when(index == 0, |d| d.cursor_default())
+                        .when(index > 0, |d| {
+                            d.on_click(
+                                cx.listener(move |this, _, _, cx| this.pdf_page(id, index - 1, cx)),
+                            )
+                        }),
+                    )
                     .child(format!("{} / {total}", index + 1))
-                    .child(button("next", "›".into()).when(index + 1 < total, |d| {
-                        d.on_click(
-                            cx.listener(move |this, _, _, cx| this.pdf_page(id, index + 1, cx)),
+                    .child(
+                        crate::ui::icon_button(
+                            t,
+                            "next",
+                            crate::ui::ControlSize::IconSm,
+                            div()
+                                .text_color(if index + 1 < total {
+                                    t.text
+                                } else {
+                                    t.tertiary
+                                })
+                                .child(crate::shell::symbol("right", 14.)),
                         )
-                    }));
+                        .when(index + 1 >= total, |d| d.cursor_default())
+                        .when(index + 1 < total, |d| {
+                            d.on_click(
+                                cx.listener(move |this, _, _, cx| this.pdf_page(id, index + 1, cx)),
+                            )
+                        }),
+                    );
                 let width = (width - 30.).clamp(140., 1440.);
                 scroll = scroll.child(
                     img(page.image.clone())

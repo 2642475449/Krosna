@@ -464,7 +464,12 @@ impl Workbench {
                     .flex_none()
                     .child(track_trigger(s.triggers.clone(), 3))
                     .child(
-                        ui::icon_button(t, "history-more", Size::Compact, "⋯")
+                        ui::icon_button(
+                            t,
+                            "history-more",
+                            Size::Compact,
+                            crate::shell::symbol("more", 14.),
+                        )
                             .tooltip(tip(l("moreOptions"), t))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 p.update(cx, |s, cx| {
@@ -570,9 +575,17 @@ impl Workbench {
         if s.history.as_ref().is_some_and(|h| h.more) {
             let p = page.clone();
             let text = if s.loading_more {
-                l("loadingHistory")
+                row_gap()
+                    .child(ui::rotating_icon(
+                        gpui::svg()
+                            .data(include_bytes!("voice/loading.svg").as_slice())
+                            .size(px(12.))
+                            .text_color(t.muted),
+                    ))
+                    .child(l("loadingHistory"))
+                    .into_any_element()
             } else {
-                l("loadMore")
+                l("loadMore").into_any_element()
             };
             list = list.child(
                 ui::button_state(t, "history-next", V::Ghost, Size::Compact, s.loading_more, text)
@@ -791,22 +804,28 @@ impl Workbench {
                             .to_string_lossy(),
                         &r.id.to_string()[..7]
                     );
+                    let disabled = i == 0 && r.kind == 'D';
                     actions = actions.child(
                         ui::button_state(
                             t,
                             ("history-action", i),
                             V::Secondary,
-                            Size::IconSm,
-                            i == 0 && r.kind == 'D',
+                            Size::Compact,
+                            disabled,
                             row_gap()
                                 .child(symbol(if i == 0 { "files" } else { "external" }, 13.))
                                 .child(l(key)),
                         )
                         .px(px(10.))
                         .text_size(px(ui::tokens::TEXT_LABEL))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.history_tab(Preview::Revision(name.clone(), c.clone(), i == 0), cx)
-                        })),
+                        .when(!disabled, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.history_tab(
+                                    Preview::Revision(name.clone(), c.clone(), i == 0),
+                                    cx,
+                                )
+                            }))
+                        }),
                     );
                 }
                 right = right.child(actions);
@@ -1093,7 +1112,8 @@ impl Workbench {
                     p.update(cx, |s, cx| {
                         s.menu = None;
                         cx.notify()
-                    })
+                    });
+                    cx.stop_propagation();
                 }),
             )
             .child(popup.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))

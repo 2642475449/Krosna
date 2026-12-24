@@ -18,6 +18,7 @@ pub(super) enum Popup {
     Commit,
     Branches { above_status: bool },
     CommitProfiles,
+    GitActions,
     Prefs(crate::quick_settings::Menu),
     Projects,
     AuxAdd,
@@ -51,6 +52,7 @@ pub(crate) enum MenuTrigger {
     New(usize, f32),
     Branches(bool),
     Profiles,
+    GitActions,
 }
 
 type MenuRegions = std::rc::Rc<std::cell::RefCell<Vec<(gpui::Bounds<gpui::Pixels>, MenuTrigger)>>>;
@@ -196,8 +198,12 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         "open-session" => r#"<path d="M20 5v9H4m5-5-5 5 5 5"/>"#,
         "open-folder" => r#"<path d="M3 18V5h7l3 3h7v3M3 19l3-8h16l-3 8z"/>"#,
         "edit-icon" => r#"<path d="M3 21h18M5 16l1-4L17 1l4 4L10 16l-5 1zM14 4l4 4"/>"#,
+        "left" => r#"<path d="m15 5-7 7 7 7"/>"#,
         "right" => r#"<path d="m9 5 7 7-7 7"/>"#,
         "check" => r#"<path d="m4 12 6 6L21 5"/>"#,
+        "more" => r#"<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>"#,
+        "arrow-up" => r#"<path d="M12 20V4m-7 7 7-7 7 7"/>"#,
+        "arrow-down" => r#"<path d="M12 4v16m-7-7 7 7 7-7"/>"#,
         "trash" => r#"<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>"#,
         "locate" => r#"<circle cx="12" cy="12" r="7.5"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/>"#,
         "compress" => r#"<path d="m21 3-7 7m0-6v6h6M3 21l7-7m0 6v-6H4"/>"#,
@@ -363,6 +369,7 @@ impl Workbench {
             Some(MenuTrigger::Projects) => (Popup::Projects, 108., TITLE + 6.),
             Some(MenuTrigger::AuxAdd(top)) => (Popup::AuxAdd, (x - 160.).max(8.), top),
             Some(MenuTrigger::AuxOverflow(top)) => (Popup::AuxOverflow, (x - 200.).max(8.), top),
+            Some(MenuTrigger::GitActions) => (Popup::GitActions, x - 202., y + 16.),
             Some(MenuTrigger::Profiles) => (Popup::CommitProfiles, x - 202., y + 14.),
             Some(MenuTrigger::Branches(above_status)) => {
                 let (x, y) = if above_status {
@@ -764,12 +771,31 @@ impl Workbench {
                 let t = self.theme;
                 return root.child(
                     ui::popup_surface(t)
+                        .id("update-notice")
                         .top(px(48.))
                         .left(px(((w - 420.) / 2.).max(8.)))
                         .w(px(420f32.min((w - 16.).max(1.))))
                         .p_3()
                         .text_size(px(14.))
-                        .child(div().child(msg.clone()))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            row()
+                                .gap_2()
+                                .justify_between()
+                                .child(div().flex_1().min_w_0().child(msg.clone()))
+                                .child(
+                                    ui::icon_button(
+                                        t,
+                                        "update-notice-close",
+                                        ui::ControlSize::IconSm,
+                                        div().text_color(t.muted).child(symbol("close", 13.)),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.chrome.update_notice = None;
+                                        cx.notify();
+                                    })),
+                                ),
+                        )
                         .child(
                             div()
                                 .mt_1()
@@ -815,6 +841,10 @@ impl Workbench {
         };
         let (height, anchor_bottom) = match kind {
             Popup::Voice => (MENU_CHROME_VERTICAL + MENU_ITEM_HEIGHT, None),
+            Popup::GitActions => (
+                (MENU_CHROME_VERTICAL + crate::tools::git_sidebar::GIT_ACTIONS.len() as f32 * MENU_ITEM_HEIGHT)
+                    .min((h - 12.).max(1.)), None,
+            ),
             Popup::CommitProfiles => (
                 (MENU_CHROME_VERTICAL
                     + self.project.preferences.git.profiles.len() as f32 * MENU_ITEM_HEIGHT)
@@ -913,6 +943,9 @@ impl Workbench {
                     }
                 }
             }
+            Popup::GitActions => {
+                menu = self.git_actions_menu(menu, cx);
+            }
             Popup::CommitProfiles => {
                 let settings = &self.project.preferences.git;
                 for (i, profile) in settings.profiles.iter().enumerate() {
@@ -954,7 +987,9 @@ impl Workbench {
                                 .when(selected, |d| d.bg(t.active))
                                 .child(symbol("git", 14.))
                                 .child(div().flex_1().truncate().child(name.clone()))
-                                .when(selected, |d| d.child("✓"))
+                                .when(selected, |d| {
+                                    d.child(div().text_color(t.accent).child(symbol("check", 13.)))
+                                })
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.chrome.menu = None;
                                     cx.notify();

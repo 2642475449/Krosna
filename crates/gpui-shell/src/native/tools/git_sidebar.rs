@@ -4,12 +4,12 @@ use crate::ui::JoinRows;
 use crate::{
     layout::Rect,
     shell::{symbol, tip},
-    style::{CODE, ICON},
+    style::CODE,
     ui::{self, button_state, tokens, ButtonVariant, ControlSize},
 };
 use git::{
     details::{self, LinkKind},
-    Action,
+    Action, CommitMode,
 };
 use gpui::{
     canvas, fill, point, rgb, size, Bounds, FontWeight, MouseButton, PathBuilder, Rgba,
@@ -143,6 +143,68 @@ pub(crate) fn graph_node(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Commit(CommitMode),
+    Push,
+    Pull,
+    Sync,
+    None,
+}
+
+pub(crate) const GIT_ACTIONS: [(Choice, &str); 7] = [
+    (Choice::Commit(CommitMode::Normal), "gitCommit"),
+    (Choice::Commit(CommitMode::Amend), "gitCommitAmend"),
+    (Choice::Commit(CommitMode::Push), "gitCommitAndPush"),
+    (Choice::Commit(CommitMode::Sync), "gitCommitAndSync"),
+    (Choice::Push, "push"),
+    (Choice::Pull, "gitPullShort"),
+    (Choice::Sync, "gitSyncChanges"),
+];
+
+impl Choice {
+    fn primary(repo: &git::Snapshot) -> Self {
+        if repo.finish_merge || !repo.changes.is_empty() {
+            return Self::Commit(CommitMode::Normal);
+        }
+        match (repo.target.is_some(), repo.ahead > 0, repo.behind > 0) {
+            (true, true, true) => Self::Sync,
+            (true, true, false) => Self::Push,
+            (true, false, true) => Self::Pull,
+            _ => Self::None,
+        }
+    }
+
+    fn action(self, repo: &git::Snapshot, busy: bool, draft: &str) -> Option<Action> {
+        let remote = repo.target.is_some() && !repo.blocked && !busy;
+        let clean = repo.changes.is_empty();
+        match self {
+            Self::Push if remote && repo.ahead > 0 => Some(Action::Push),
+            Self::Pull if remote && clean => Some(Action::Pull),
+            Self::Sync if remote && clean && (repo.ahead > 0 || repo.behind > 0) => Some(Action::Sync),
+            Self::Commit(mode) => {
+                match mode {
+                    CommitMode::Amend if repo.blocked || repo.head_oid.is_none() => return None,
+                    CommitMode::Push | CommitMode::Sync if !remote => return None,
+                    CommitMode::Sync if repo.changes.iter().any(|c| c.staged)
+                        && repo.changes.iter().any(|c| !c.staged) => return None,
+                    _ => {}
+                }
+                let mut action = SubmitSource::Sidebar.plan(repo, busy, draft).action?;
+                if let Action::Commit { mode: value, .. } = &mut action {
+                    *value = mode;
+                }
+                Some(action)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn runs_sidebar_directly(action: &Action, finish_merge: bool) -> bool {
+    matches!(action, Action::Commit { mode: CommitMode::Normal, .. }) && !finish_merge
+}
+
 impl Workbench {
     pub(crate) fn branch_manager(&mut self, cx: &mut Context<Self>) {
         self.tools.section = Section::Branches;
@@ -154,8 +216,46 @@ impl Workbench {
         &self.tools.fields[0]
     }
     pub(crate) fn sidebar_commit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.run_sidebar_choice(Choice::Commit(CommitMode::Normal), w, cx);
+    }
+
+    fn run_sidebar_choice(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.tools.git.as_ref() else { return };
         let draft = self.commit_input().read(cx).text();
-        self.submit_from(SubmitSource::Sidebar, draft, w, cx);
+        let Some(action) = choice.action(repo, self.tools.git_busy, &draft) else { return };
+        if runs_sidebar_directly(&action, repo.finish_merge) {
+            self.git_run(action, cx);
+            return;
+        }
+        let mut details = Vec::new();
+        if let Action::Commit { message, stage_all, .. } = &action {
+            if stage_all.is_some() {
+                details.push(self.t("gitStageAllCommitConfirmContent")
+                    .replace("{{count}}", &repo.changes.len().to_string()));
+            }
+            details.push(message.clone());
+        }
+        if matches!(choice, Choice::Sync | Choice::Commit(CommitMode::Sync)) {
+            details.push(self.t("gitSyncHint"));
+        }
+        self.git_confirm(action, details.join("\n"), w, cx);
+    }
+
+    pub(crate) fn git_actions_menu(&self, mut menu: gpui::Stateful<Div>, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let Some(repo) = self.tools.git.as_ref() else { return menu };
+        let draft = self.commit_input().read(cx).text();
+        for (choice, key) in GIT_ACTIONS {
+            let enabled = choice.action(repo, self.tools.git_busy, &draft).is_some();
+            menu = menu.child(ui::menu_item_with_disabled(self.theme, key, !enabled)
+                .flex_shrink_0()
+                .child(self.t(key))
+                .when(enabled, |item| item.on_click(cx.listener(move |this, _, w, cx| {
+                    this.chrome.menu = None;
+                    cx.notify();
+                    this.run_sidebar_choice(choice, w, cx);
+                }))));
+        }
+        menu
     }
 
     pub(crate) fn open_comparison(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -362,11 +462,7 @@ impl Workbench {
                         t,
                         "git-refresh",
                         ControlSize::IconSm,
-                        div()
-                            .font_family(ICON)
-                            .text_size(px(12.))
-                            .text_color(t.muted)
-                            .child("\u{e72c}"),
+                        div().text_color(t.muted).child(symbol("reload", 13.)),
                     )
                     .size(px(24.))
                     .tooltip(tip(self.t("refresh"), t))
@@ -379,7 +475,7 @@ impl Workbench {
                         t,
                         "git-more",
                         ControlSize::IconSm,
-                        div().text_color(t.muted).child("⋯"),
+                        div().text_color(t.muted).child(symbol("more", 14.)),
                     )
                     .size(px(24.))
                     .tooltip(tip(self.t("openChanges"), t))
@@ -510,12 +606,36 @@ impl Workbench {
         }
         let staged_count = repo.changes.iter().filter(|c| c.staged).count();
         let total_count = repo.changes.len();
-        let plan =
-            SubmitSource::Sidebar.plan(repo, state.git_busy, &self.commit_input().read(cx).text());
-        let enabled = plan.action.is_some();
+        let choice = Choice::primary(repo);
+        let draft = self.commit_input().read(cx).text();
+        let enabled = choice.action(repo, state.git_busy, &draft).is_some();
         let mixed_changes = staged_count > 0 && staged_count < total_count;
         let scope_label = commit_scope_label(staged_count, total_count, |key| self.t(key));
-        let commit_label = self.t(plan.label);
+        let commit_label = match choice {
+            Choice::Push => format!("{} {ahead}", self.t("push")),
+            Choice::Pull => format!("{} {behind}", self.t("gitPullShort")),
+            Choice::Sync => format!("{} ↑{ahead} ↓{behind}", self.t("gitSync")),
+            Choice::None => self.t("gitNoChanges"),
+            Choice::Commit(_) => self.t(SubmitSource::Sidebar.plan(repo, state.git_busy, &draft).label),
+        };
+        let commit_content = ui::row()
+            .min_w_0()
+            .gap(px(6.))
+            .text_size(px(tokens::TEXT_BODY))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().flex_none().child(choice_icon(choice)))
+            .child(div().min_w_0().truncate().child(commit_label));
+        let menu_disabled = state.git_busy || repo.blocked && !repo.finish_merge;
+        let more = commit_action_button(
+            t,
+            "git-actions",
+            ControlSize::Regular,
+            enabled,
+            menu_disabled,
+            symbol("down", 12.),
+        )
+            .rounded_l(px(0.)).px_0().w(px(32.)).flex_shrink_0()
+            .when(!menu_disabled, |d| self.menu_button(d, crate::shell::MenuTrigger::GitActions, cx));
         let composer_divider = Rgba {
             a: 0.55,
             ..t.sidebar_border
@@ -567,25 +687,69 @@ impl Workbench {
                     ),
             )
             .child(
-                button_state(
-                    t,
-                    "sidebar-submit",
-                    ButtonVariant::Primary,
-                    ControlSize::Regular,
-                    !enabled,
-                    ui::row()
-                        .gap(px(6.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("✓")
-                        .child(commit_label),
-                )
-                .w_full()
-                .tooltip(tip(self.t("gitCommitShortcut"), t))
-                .when(enabled, |d| {
-                    d.on_click(cx.listener(|this, _, w, cx| this.sidebar_commit(w, cx)))
-                }),
+                ui::row().w_full().gap(px(1.))
+                    .child(commit_action_button(
+                        t,
+                        "sidebar-submit",
+                        ControlSize::Regular,
+                        enabled,
+                        !enabled,
+                        commit_content,
+                    )
+                        .rounded_r(px(0.)).flex_1().min_w_0()
+                        .when(matches!(choice, Choice::Commit(_)), |d| d.tooltip(tip(self.t("gitCommitShortcut"), t)))
+                        .when(enabled, |d| d.on_click(cx.listener(move |this, _, w, cx| {
+                            this.run_sidebar_choice(choice, w, cx)
+                        }))))
+                    .child(more),
             );
         body = body.child(composer);
+        if repo.rebase_in_progress {
+            let can_continue = repo.finish_rebase() && !state.git_busy;
+            let can_abort = !state.git_busy;
+            body = body.child(
+                ui::row()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .gap(px(6.))
+                    .border_b_1()
+                    .border_color(t.sidebar_border)
+                    .child(
+                        ui::button_state(
+                            t,
+                            "rebase-continue",
+                            ButtonVariant::Primary,
+                            ControlSize::Compact,
+                            !can_continue,
+                            div().truncate().child(self.t("gitContinueRebase")),
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .when(can_continue, |d| {
+                            d.on_click(cx.listener(|this, _, w, cx| {
+                                this.git_confirm(Action::RebaseContinue, String::new(), w, cx)
+                            }))
+                        }),
+                    )
+                    .child(
+                        ui::button_state(
+                            t,
+                            "rebase-abort",
+                            ButtonVariant::Danger,
+                            ControlSize::Compact,
+                            !can_abort,
+                            div().truncate().child(self.t("gitAbortRebase")),
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .when(can_abort, |d| {
+                            d.on_click(cx.listener(|this, _, w, cx| {
+                                this.git_confirm(Action::RebaseAbort, String::new(), w, cx)
+                            }))
+                        }),
+                    ),
+            );
+        }
         let mut list = column()
             .flex_1()
             .id("git-files")
@@ -833,6 +997,61 @@ impl Workbench {
     }
 }
 
+fn not_ready_colors(t: crate::style::Theme) -> (Rgba, Rgba, Rgba) {
+    let bg = ui::mix_color(t.panel, t.hover, 0.68);
+    let border = Rgba {
+        a: 0.88,
+        ..t.sidebar_border
+    };
+    (bg, border, t.muted)
+}
+
+pub(super) fn commit_action_button(
+    t: crate::style::Theme,
+    id: &'static str,
+    size: ControlSize,
+    ready: bool,
+    disabled: bool,
+    label: impl IntoElement,
+) -> gpui::Stateful<Div> {
+    if ready {
+        return button_state(t, id, ButtonVariant::Primary, size, disabled, label);
+    }
+    let (bg, border, fg) = not_ready_colors(t);
+    let base = ui::row_gap()
+        .id(id)
+        .justify_center()
+        .h(px(size.height()))
+        .px_3()
+        .rounded(px(tokens::RADIUS_CONTROL))
+        .bg(bg)
+        .text_color(fg)
+        .border_1()
+        .border_color(border)
+        .child(label);
+    if disabled {
+        base.cursor_default()
+    } else {
+        base.cursor_pointer()
+            .hover(move |s| s.bg(t.hover).border_color(t.sidebar_border).text_color(t.text))
+    }
+}
+
+fn choice_icon(choice: Choice) -> impl IntoElement {
+    let artwork = match choice {
+        Choice::Commit(_) | Choice::None => r#"<path d="m4.5 12.5 5 5L19.5 6.5"/>"#,
+        Choice::Sync => r#"<path d="M20 4v6h-6M20 10a8 8 0 1 0-.5 6"/>"#,
+        Choice::Push => r#"<path d="M12 20V4m-7 7 7-7 7 7"/>"#,
+        Choice::Pull => r#"<path d="M12 4v16m-7-7 7 7 7-7"/>"#,
+    };
+    crate::shell::bitmap(
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">{artwork}</svg>"#
+        ),
+        14.,
+    )
+}
+
 fn commit_scope_label(
     staged_count: usize,
     total_count: usize,
@@ -851,7 +1070,84 @@ fn commit_scope_label(
 
 #[cfg(test)]
 mod tests {
-    use super::commit_scope_label;
+    use super::{commit_scope_label, git, not_ready_colors, runs_sidebar_directly, Action, Choice, CommitMode};
+
+    #[test]
+    fn sidebar_normal_commit_runs_without_confirmation() {
+        let normal = |stage_all| Action::Commit {
+            message: "msg".into(),
+            stage_all,
+            mode: CommitMode::Normal,
+        };
+        assert!(runs_sidebar_directly(&normal(None), false));
+        assert!(runs_sidebar_directly(&normal(Some([7; 32])), false));
+        assert!(!runs_sidebar_directly(&normal(None), true));
+        assert!(!runs_sidebar_directly(&normal(Some([7; 32])), true));
+        for mode in [CommitMode::Amend, CommitMode::Push, CommitMode::Sync] {
+            let action = Action::Commit {
+                message: "msg".into(),
+                stage_all: Some([7; 32]),
+                mode,
+            };
+            assert!(!runs_sidebar_directly(&action, false));
+        }
+        for action in [Action::Push, Action::Pull, Action::Sync] {
+            assert!(!runs_sidebar_directly(&action, false));
+        }
+    }
+
+    fn contrast_ratio(a: gpui::Rgba, b: gpui::Rgba) -> f32 {
+        let lum = |c: gpui::Rgba| {
+            let ch = |v: f32| {
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        };
+        let (la, lb) = (lum(a), lum(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn not_ready_commit_button_meets_contrast_across_themes() {
+        for i in 0..4 {
+            let t = crate::style::Theme::load(i);
+            let (bg, _, fg) = not_ready_colors(t);
+            let ratio = contrast_ratio(fg, bg);
+            assert!(ratio >= 4.5, "theme {i} contrast {ratio:.2} < 4.5");
+        }
+    }
+
+    #[test]
+    fn primary_action_follows_local_changes_then_upstream_counts() {
+        let mut repo = git::Snapshot::default();
+        repo.ahead = 2;
+        assert!(Choice::primary(&repo) == Choice::None);
+        repo.target = Some(("origin".into(), "refs/heads/main".into()));
+        for (ahead, behind, choice) in [
+            (2, 0, Choice::Push),
+            (0, 1, Choice::Pull),
+            (2, 1, Choice::Sync),
+            (0, 0, Choice::None),
+        ] {
+            repo.ahead = ahead;
+            repo.behind = behind;
+            assert!(Choice::primary(&repo) == choice);
+            assert_eq!(choice.action(&repo, false, "").is_some(), choice != Choice::None);
+            assert!(choice.action(&repo, true, "msg").is_none());
+        }
+        repo.ahead = 2;
+        repo.changes.push(git::Change { path: "a".into(), code: 'D', staged: false });
+        assert!(Choice::primary(&repo) == Choice::Commit(CommitMode::Normal));
+        assert!(Choice::primary(&repo).action(&repo, false, "").is_none());
+        assert!(Choice::Pull.action(&repo, false, "").is_none());
+        repo.changes.clear();
+        repo.finish_merge = true;
+        assert!(Choice::primary(&repo) == Choice::Commit(CommitMode::Normal));
+    }
 
     #[test]
     fn commit_scope_label_matches_change_state_across_locales() {

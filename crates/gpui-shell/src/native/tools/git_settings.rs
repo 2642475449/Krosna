@@ -328,13 +328,15 @@ impl Workbench {
                                     )
                                     .when(i == s.selected, |d| {
                                         d.child(
-                                            div()
+                                            crate::ui::row()
                                                 .flex_none()
+                                                .gap(px(4.))
                                                 .rounded_md()
                                                 .px_2()
                                                 .bg(t.active)
                                                 .text_color(t.text)
-                                                .child(format!("✓ {}", label(&l["default"]))),
+                                                .child(crate::shell::symbol("check", 11.))
+                                                .child(label(&l["default"])),
                                         )
                                     }),
                             )

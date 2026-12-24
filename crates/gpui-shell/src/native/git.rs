@@ -19,6 +19,14 @@ pub struct Change {
     pub staged: bool,
     pub code: char,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitMode {
+    Normal,
+    Amend,
+    Push,
+    Sync,
+}
+
 #[derive(Clone, Debug)]
 pub enum Action {
     Resolve(String, String, Vec<conflict::Choice>),
@@ -30,13 +38,19 @@ pub enum Action {
     Toggle(Change),
     StageAll,
     UnstageAll,
-    Commit(String),
-    StageAllAndCommit(String, Option<[u8; 32]>),
+    Commit {
+        message: String,
+        stage_all: Option<[u8; 32]>,
+        mode: CommitMode,
+    },
     Create(String),
     Switch(String),
     Fetch,
     Pull,
     Push,
+    Sync,
+    RebaseContinue,
+    RebaseAbort,
 }
 impl Action {
     pub fn writes(&self) -> bool {
@@ -60,8 +74,16 @@ impl Action {
             }
             Self::StageAll => "gitStageAll",
             Self::UnstageAll => "gitUnstage",
-            Self::Commit(_) => "gitCommit",
-            Self::StageAllAndCommit(..) => "gitStageAllAndCommit",
+            Self::Commit { mode, stage_all, .. } => match mode {
+                CommitMode::Amend => "gitCommitAmend",
+                CommitMode::Push => "gitCommitAndPush",
+                CommitMode::Sync => "gitCommitAndSync",
+                CommitMode::Normal if stage_all.is_some() => "gitStageAllAndCommit",
+                CommitMode::Normal => "gitCommit",
+            },
+            Self::Sync => "gitSyncChanges",
+            Self::RebaseContinue => "gitContinueRebase",
+            Self::RebaseAbort => "gitAbortRebase",
             Self::Create(_) => "createBranch",
             Self::Switch(_) => "switchBranch",
             Self::Fetch => "fetch",
@@ -74,6 +96,7 @@ impl Action {
 pub struct Snapshot {
     pub root: PathBuf,
     pub branch: String,
+    pub head_oid: Option<git2::Oid>,
     pub branches: Vec<String>,
     pub history: Vec<(String, String)>,
     pub changes: Vec<Change>,
@@ -86,9 +109,16 @@ pub struct Snapshot {
     pub behind: usize,
     pub blocked: bool,
     pub finish_merge: bool,
-    target: Option<(String, String)>,
+    pub rebase_in_progress: bool,
+    pub(super) target: Option<(String, String)>,
+    pub(super) upstream_ref: Option<String>,
     pub stamp: String,
     pub worktree: Option<[u8; 32]>,
+}
+impl Snapshot {
+    pub fn finish_rebase(&self) -> bool {
+        self.rebase_in_progress && !self.changes.iter().any(|c| c.code == 'U')
+    }
 }
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -174,7 +204,7 @@ pub(super) fn background_fetch(root: &Path) -> Result<String, String> {
     run(root, &["fetch", "--quiet", "--no-recurse-submodules"])
 }
 
-fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn git_command(dir: &Path, args: &[&str]) -> std::process::Command {
     let mut command = process::git_command();
     command
         .current_dir(dir)
@@ -193,6 +223,16 @@ fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
     ] {
         command.env_remove(key);
     }
+    command
+}
+
+fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
+    run_with_env(dir, args, &[])
+}
+
+fn run_with_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
+    let mut command = git_command(dir, args);
+    command.envs(envs.iter().copied());
     let mut child = command.spawn().map_err(error)?;
     // 限制预览体积，同时持续排空两个管道。
     let read = |mut pipe: Box<dyn Read + Send>| {
@@ -242,6 +282,7 @@ fn inspect_inner(path: &Path, details: bool) -> Result<Snapshot, String> {
     let mut s = Snapshot {
         root,
         branch,
+        head_oid: head.as_ref().and_then(|h| h.target()),
         blocked: repo.state() != RepositoryState::Clean,
         ..Default::default()
     };
@@ -328,14 +369,31 @@ fn inspect_inner(path: &Path, details: bool) -> Result<Snapshot, String> {
         if remote != "." && merge.starts_with("refs/heads/") && repo.find_remote(&remote).is_ok() {
             s.target = Some((remote, merge));
         }
+        if let Some(u) = &s.upstream {
+            let full = format!("refs/remotes/{u}");
+            if repo.find_reference(&full).is_ok() {
+                s.upstream_ref = Some(full);
+            }
+        }
     }
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut stamp = DefaultHasher::new();
-    if repo.state() == RepositoryState::Merge {
+    let state = repo.state();
+    if state == RepositoryState::Merge {
         std::fs::read(repo.path().join("MERGE_HEAD"))
             .map_err(error)?
             .hash(&mut stamp);
         s.finish_merge = !s.changes.iter().any(|change| change.code == 'U');
+    } else if matches!(
+        state,
+        RepositoryState::Rebase | RepositoryState::RebaseInteractive | RepositoryState::RebaseMerge
+    ) {
+        s.rebase_in_progress = true;
+        if let Ok(head_bytes) = std::fs::read(repo.path().join("rebase-merge/orig-head"))
+            .or_else(|_| std::fs::read(repo.path().join("rebase-apply/orig-head")))
+        {
+            head_bytes.hash(&mut stamp);
+        }
     }
     (&s.root, &s.branch, &s.target, head.and_then(|h| h.target())).hash(&mut stamp);
     for entry in index.iter() {
@@ -386,6 +444,72 @@ fn worktree_digest(root: &Path, changes: &[Change]) -> Result<[u8; 32], String> 
     }
     Ok(hash.finalize().into())
 }
+fn is_push_rejected(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("non-fast-forward")
+        || lower.contains("fetch first")
+        || lower.contains("rejected")
+        || lower.contains("remote contains work")
+}
+
+fn fetch_upstream_ref(
+    dir: &Path,
+    remote: &str,
+    reference: &str,
+    upstream_ref: Option<&str>,
+) -> Result<String, String> {
+    if let Some(local_ref) = upstream_ref {
+        let spec = format!("+{reference}:{local_ref}");
+        run(dir, &["fetch", "--", remote, &spec])
+    } else {
+        run(dir, &["fetch", "--", remote, reference])
+    }
+}
+
+// 本地提交成功后单独返回提交 OID 与远程错误，避免刷新失败或 rebase 后误报。
+pub fn workflow(
+    path: &Path,
+    action: &Action,
+    expected: &str,
+) -> (Result<String, String>, Option<(Option<git2::Oid>, String)>) {
+    let next = match action {
+        Action::Commit { mode: CommitMode::Push, .. } => Action::Push,
+        Action::Commit { mode: CommitMode::Sync, .. } => Action::Sync,
+        _ => return (execute(path, action, expected), None),
+    };
+    let before = match inspect(path) {
+        Ok(s) if s.stamp == expected && s.target.is_some() => s,
+        Ok(_) => return (Err("stale".into()), None),
+        Err(e) => return (Err(e), None),
+    };
+    let result = execute(path, action, expected);
+    if result.is_err() {
+        return (result, None);
+    }
+    let after = inspect(path);
+    let created = after.as_ref().ok().and_then(|s| s.head_oid);
+    let remote = after.and_then(|after| {
+        if after.branch != before.branch || after.target != before.target {
+            return Err("stale".into());
+        }
+        execute(path, &next, &after.stamp)
+    });
+    if let Err(ref push_err) = remote {
+        if matches!(next, Action::Push) && is_push_rejected(push_err) {
+            // 仅在远端拒绝推进时更新上游计数，避免离线或超时错误再次阻塞。
+            if let Some((remote, reference)) = before.target {
+                let _ = fetch_upstream_ref(
+                    &before.root,
+                    &remote,
+                    &reference,
+                    before.upstream_ref.as_deref(),
+                );
+            }
+        }
+    }
+    (result, remote.err().map(|e| (created, e)))
+}
+
 pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, String> {
     if matches!(action, Action::Init) {
         return run(path, &["init"]);
@@ -399,6 +523,7 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
     })?;
     let dir = repo.workdir().ok_or("bare")?;
     let mut target = None;
+    let mut upstream_ref = None;
     if action.writes() {
         let now = inspect(path)?;
         if now.stamp != expected {
@@ -410,10 +535,30 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
             }
             return conflict::apply(dir, file, source, choices);
         }
-        if now.blocked && !(now.finish_merge && matches!(action, Action::Commit(_))) {
+        let allow_rebase_action = now.rebase_in_progress
+            && matches!(action, Action::RebaseAbort)
+            || now.finish_rebase() && matches!(action, Action::RebaseContinue);
+        if now.blocked
+            && !allow_rebase_action
+            && !(now.finish_merge
+                && matches!(
+                    action,
+                    Action::Commit {
+                        mode: CommitMode::Normal,
+                        stage_all: None,
+                        ..
+                    }
+                ))
+        {
             return Err("conflicts".into());
         }
-        if matches!(action, Action::Create(_) | Action::Switch(_) | Action::Pull)
+        if matches!(action, Action::RebaseContinue) && !now.finish_rebase() {
+            return Err("conflicts".into());
+        }
+        if matches!(action, Action::RebaseAbort) && !now.rebase_in_progress {
+            return Err("stale".into());
+        }
+        if matches!(action, Action::Create(_) | Action::Switch(_) | Action::Pull | Action::Sync)
             && !now.changes.is_empty()
         {
             return Err("dirty".into());
@@ -423,11 +568,11 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
                 return Err("stale".into());
             }
         }
-        if let Action::StageAllAndCommit(msg, reviewed) = action {
+        if let Action::Commit { message: msg, stage_all: Some(reviewed), .. } = action {
             if msg.trim().is_empty() {
                 return Err("message".into());
             }
-            if reviewed.is_none() || now.worktree != *reviewed {
+            if now.worktree != Some(*reviewed) {
                 return Err("stale".into());
             }
             run(dir, &["add", "-A"])?;
@@ -438,13 +583,13 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
                 || staged.changes.len() != now.changes.len()
                 || staged.changes.iter().zip(&now.changes)
                     .any(|(a, b)| !a.staged || a.path != b.path)
-                || worktree_digest(dir, &now.changes).ok() != *reviewed
+                || worktree_digest(dir, &now.changes).ok() != Some(*reviewed)
             {
                 return Err("stale".into());
             }
-            return run(dir, &["commit", "-m", msg.trim()]);
         }
         target = now.target;
+        upstream_ref = now.upstream_ref;
     }
     match action {
         Action::Resolve(..) => Err("stale".into()),
@@ -458,19 +603,54 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
         }
         Action::StageAll => run(dir, &["add", "-A"]),
         Action::UnstageAll => run(dir, &["reset", "--quiet"]),
-        Action::Commit(msg) => {
+        Action::Commit { message: msg, mode, .. } => {
             if msg.trim().is_empty() {
                 return Err("message".into());
             }
-            run(dir, &["commit", "-m", msg.trim()])
+            if *mode == CommitMode::Amend {
+                run(dir, &["commit", "--amend", "-m", msg.trim()])
+            } else {
+                run(dir, &["commit", "-m", msg.trim()])
+            }
         }
-        Action::StageAllAndCommit(..) => Err("stale".into()),
         Action::Create(name) => {
             run(dir, &["check-ref-format", "--branch", name])?;
             run(dir, &["switch", "-c", name])
         }
         Action::Switch(name) => run(dir, &["switch", "--", name]),
         Action::Fetch => run(dir, &["fetch"]),
+        Action::Sync => {
+            let (remote, reference) = target.ok_or("noUpstream")?;
+            fetch_upstream_ref(dir, &remote, &reference, upstream_ref.as_deref())?;
+            let current = inspect(path)?;
+            if current.stamp != expected || current.blocked || !current.changes.is_empty() {
+                return Err("stale".into());
+            }
+            if current.behind > 0 {
+                let upstream = run(dir, &["rev-parse", "@{upstream}"])?;
+                if current.ahead > 0 {
+                    run(dir, &["rebase", upstream.trim()])?;
+                } else {
+                    run(dir, &["merge", "--ff-only", upstream.trim()])?;
+                }
+            }
+            if current.ahead == 0 {
+                return Ok(String::new());
+            }
+            let updated = inspect(path)?;
+            if updated.branch != current.branch || updated.target != current.target {
+                return Err("stale".into());
+            }
+            execute(path, &Action::Push, &updated.stamp)
+        }
+        Action::RebaseContinue => {
+            run_with_env(
+                dir,
+                &["-c", "core.editor=true", "rebase", "--continue"],
+                &[("GIT_EDITOR", "true")],
+            )
+        }
+        Action::RebaseAbort => run(dir, &["rebase", "--abort"]),
         Action::Pull | Action::Push => {
             let (remote, reference) = target.ok_or("noUpstream")?;
             if matches!(action, Action::Push) {

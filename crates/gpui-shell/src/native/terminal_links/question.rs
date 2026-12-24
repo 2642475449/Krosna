@@ -346,6 +346,7 @@ impl Workbench {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.chrome.links.question = None;
+                        cx.stop_propagation();
                         cx.notify();
                     }),
                 )

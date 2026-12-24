@@ -219,7 +219,9 @@ impl Workbench {
                     button(
                         t,
                         "about-back",
-                        row().child("←").child(section_title(&self.labels, "about")),
+                        row()
+                            .child(crate::shell::symbol("back", 14.))
+                            .child(section_title(&self.labels, "about")),
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {

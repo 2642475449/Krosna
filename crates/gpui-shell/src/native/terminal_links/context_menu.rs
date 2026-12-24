@@ -304,7 +304,10 @@ impl Workbench {
         for button in [MouseButton::Left, MouseButton::Right] {
             backdrop = backdrop.on_mouse_down(
                 button,
-                cx.listener(|this, _, _, cx| this.close_terminal_context(cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.close_terminal_context(cx);
+                    cx.stop_propagation();
+                }),
             );
         }
         let root = root.child(backdrop).child(panel);

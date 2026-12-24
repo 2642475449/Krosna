@@ -797,21 +797,38 @@ impl Workbench {
                 }
             },
         ));
-        let accept = button(
+        let accept = crate::ui::button_state(
             t,
             "ext-save",
-            self.ext(if state.busy {
-                "checking"
-            } else if matches!(ed.operation, Operation::Migrate(_)) {
-                "migrateToGlobal"
-            } else if ed.operation == Operation::Delete {
-                "confirmDelete"
+            if ed.operation == Operation::Delete {
+                crate::ui::ButtonVariant::DangerSolid
             } else {
-                "save"
-            }),
-            true,
+                crate::ui::ButtonVariant::Primary
+            },
+            crate::ui::ControlSize::Regular,
+            state.busy,
+            crate::ui::row_gap()
+                .when(state.busy, |d| {
+                    d.child(crate::ui::rotating_icon(
+                        gpui::svg()
+                            .data(include_bytes!("../voice/loading.svg").as_slice())
+                            .size(px(12.))
+                            .text_color(t.tertiary),
+                    ))
+                })
+                .child(self.ext(if state.busy {
+                    "checking"
+                } else if matches!(ed.operation, Operation::Migrate(_)) {
+                    "migrateToGlobal"
+                } else if ed.operation == Operation::Delete {
+                    "confirmDelete"
+                } else {
+                    "save"
+                })),
         )
-        .on_click(cx.listener(|this, _, _, cx| this.save_ext(cx)));
+        .when(!state.busy, |d| {
+            d.on_click(cx.listener(|this, _, _, cx| this.save_ext(cx)))
+        });
         let shell = modal_shell(t, (width - 32.).clamp(220., 580.))
             .relative()
             .flex()
