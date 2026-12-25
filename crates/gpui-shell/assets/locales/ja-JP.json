@@ -291,8 +291,6 @@
     "autoScroll": "出力を自動スクロール",
     "wordWrap": "折り返しを切り替え",
     "collapse": "パネルを折りたたむ",
-    "maximize": "パネルを最大化",
-    "restore": "高さを元に戻す",
     "close": "パネルを閉じる",
     "closeTab": "タスクを閉じる",
     "closeTabName": "タスクを閉じる：{{name}}",

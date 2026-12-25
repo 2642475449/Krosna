@@ -289,8 +289,6 @@
     "autoScroll": "随输出自动滚屏",
     "wordWrap": "自动换行",
     "collapse": "收起面板",
-    "maximize": "最大化面板",
-    "restore": "还原高度",
     "close": "关闭面板",
     "closeTab": "关闭任务",
     "closeTabName": "关闭任务：{{name}}",

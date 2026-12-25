@@ -289,8 +289,6 @@
     "autoScroll": "Follow Output",
     "wordWrap": "Toggle Word Wrap",
     "collapse": "Collapse Panel",
-    "maximize": "Maximize Panel",
-    "restore": "Restore Height",
     "close": "Close Panel",
     "closeTab": "Close Tab",
     "closeTabName": "Close task: {{name}}",

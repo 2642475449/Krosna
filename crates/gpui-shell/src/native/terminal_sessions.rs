@@ -1132,7 +1132,7 @@ impl Workbench {
         let docks = &self.chrome.docks;
         let visible =
             self.window_active && self.tools.page.is_none_or(|p| p == crate::Command::Search);
-        let workspace = visible && !self.tools.inline_diff && !(docks.open[1] && docks.maximized);
+        let workspace = visible && !self.tools.inline_diff;
         let panes = model
             .panes
             .iter()

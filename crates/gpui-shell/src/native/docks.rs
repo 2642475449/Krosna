@@ -157,7 +157,6 @@ pub(super) struct Docks {
     pub serial: usize,
     pub resizing: bool,
     pub height: Option<f32>,
-    pub maximized: bool,
     pub open: [bool; 2],
     pub session: [Option<usize>; 2],
     pub focus: Option<usize>,
@@ -424,13 +423,9 @@ impl Docks {
             0.
         };
         let bottom = if self.open[1] {
-            if self.maximized {
-                (h - STATUS - TITLE).max(0.)
-            } else {
-                self.height
-                    .unwrap_or(260.)
-                    .clamp(120., (h - 220.).clamp(120., 650.))
-            }
+            self.height
+                .unwrap_or(260.)
+                .clamp(120., (h - 220.).clamp(120., 650.))
         } else {
             0.
         };
@@ -1360,7 +1355,6 @@ impl Workbench {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        this.chrome.docks.maximized = false;
                         this.chrome.docks.resizing = true;
                         cx.stop_propagation();
                     }),

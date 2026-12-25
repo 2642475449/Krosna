@@ -1688,14 +1688,6 @@ impl Workbench {
                 ("search", "search"),
                 ("autoScroll", "follow-log"),
                 ("wordWrap", "wrap-log"),
-                (
-                    if docks.maximized {
-                        "restore"
-                    } else {
-                        "maximize"
-                    },
-                    if docks.maximized { "restore" } else { "max" },
-                ),
                 ("collapse", "min"),
             ] {
                 let selected = match key {
@@ -1805,7 +1797,7 @@ impl Workbench {
                                     }
                                 }
                                 "collapse" => this.chrome.docks.toggle(1),
-                                _ => this.chrome.docks.maximized = !this.chrome.docks.maximized,
+                                _ => return,
                             }
                             cx.notify()
                         })),
