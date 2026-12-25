@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="public/logo.png" width="56" alt="Krosna Logo" align="absmiddle">
+  <img src="crates/gpui-shell/assets/logo.png" width="56" alt="Krosna Logo" align="absmiddle">
   Krosna
 </h1>
 
@@ -30,12 +30,12 @@
 Krosna は次の CLI エージェントをネイティブにサポートします。
 
 <p align="center">
-  <code><img src="public/agents/claude.svg" width="16" alt="" align="absmiddle"> Claude Code</code>
-  <code><img src="public/agents/codex.svg" width="16" alt="" align="absmiddle"> Codex</code>
-  <code><img src="public/agents/antigravity.svg" width="16" alt="" align="absmiddle"> Antigravity CLI</code>
-  <code><img src="public/agents/opencode.svg" width="16" alt="" align="absmiddle"> OpenCode</code>
-  <code><img src="public/agents/qoder.svg" width="16" alt="" align="absmiddle"> Qoder CLI</code>
-  <code><img src="public/agents/pi.svg" width="16" alt="" align="absmiddle"> Pi</code>
+  <code><img src="crates/gpui-shell/assets/agents/claude.svg" width="16" alt="" align="absmiddle"> Claude Code</code>
+  <code><img src="crates/gpui-shell/assets/agents/codex.svg" width="16" alt="" align="absmiddle"> Codex</code>
+  <code><img src="crates/gpui-shell/assets/agents/antigravity.svg" width="16" alt="" align="absmiddle"> Antigravity CLI</code>
+  <code><img src="crates/gpui-shell/assets/agents/opencode.svg" width="16" alt="" align="absmiddle"> OpenCode</code>
+  <code><img src="crates/gpui-shell/assets/agents/qoder.svg" width="16" alt="" align="absmiddle"> Qoder CLI</code>
+  <code><img src="crates/gpui-shell/assets/agents/pi.svg" width="16" alt="" align="absmiddle"> Pi</code>
 </p>
 
 ---

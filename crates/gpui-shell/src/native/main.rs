@@ -1,34 +1,36 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/agent_paths.rs"]
+#[path = "../../shared/agent_paths.rs"]
 mod agent_paths;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/commands/agents.rs"]
+#[path = "../../shared/commands/agents.rs"]
 pub(crate) mod agents;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/antigravity_usage.rs"]
+#[path = "../../shared/antigravity_usage.rs"]
 mod antigravity_usage;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/codex_rate_limits.rs"]
+#[path = "../../shared/codex_rate_limits.rs"]
 mod codex_rate_limits;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/grok_usage.rs"]
+#[path = "../../shared/grok_usage.rs"]
 mod grok_usage;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/qoder_config.rs"]
+#[path = "../../shared/qoder_config.rs"]
 mod qoder_config;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/qoder_usage.rs"]
+#[path = "../../shared/qoder_usage.rs"]
 mod qoder_usage;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/usage_cache.rs"]
+#[path = "../../shared/usage_cache.rs"]
 mod usage_cache;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/usage_process.rs"]
+#[path = "../../shared/usage_process.rs"]
 mod usage_process;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/usage_quota.rs"]
+#[path = "../../shared/usage_quota.rs"]
 mod usage_quota;
-#[path = "../../../../src-tauri/src/commands/agent_runner.rs"]
+#[path = "../../shared/commands/agent_runner.rs"]
 pub(crate) mod agent_runner;
 mod commands {
     pub(crate) use crate::agent_runner;
@@ -36,15 +38,15 @@ mod commands {
 }
 mod agent_hooks;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/commands/skill_editor.rs"]
+#[path = "../../shared/commands/skill_editor.rs"]
 mod skill_editor;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/commands/skills.rs"]
+#[path = "../../shared/commands/skills.rs"]
 mod skills;
 mod agent_options;
 mod agent_panel;
 mod status_usage;
-#[path = "../../../../src-tauri/src/opencode_usage_core.rs"]
+#[path = "../../shared/opencode_usage_core.rs"]
 mod opencode_usage;
 mod agent_updates;
 mod claude_meter;
@@ -60,7 +62,7 @@ mod git;
 mod git_log;
 mod file_history;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/hook_ingest_core.rs"]
+#[path = "../../shared/hook_ingest_core.rs"]
 mod hook_ingest_core;
 mod hook_ingest;
 mod home;
@@ -78,10 +80,10 @@ mod runtime_output {
     #[allow(dead_code)]
     pub enum TerminalKind { Terminal, Runner, Agent }
 }
-#[path = "../../../../src-tauri/src/powershell_integration.rs"]
+#[path = "../../shared/powershell_integration.rs"]
 mod powershell_integration;
 #[allow(dead_code)]
-#[path = "../../../../src-tauri/src/path_utils.rs"]
+#[path = "../../shared/path_utils.rs"]
 mod path_utils;
 mod persistence;
 mod projects;
@@ -92,6 +94,7 @@ mod quick_commands;
 mod quick_find;
 mod quick_settings;
 mod search;
+mod search_index;
 mod shell;
 mod shared_settings;
 mod shortcuts;
@@ -103,13 +106,13 @@ mod terminal;
 mod terminal_sessions;
 mod session_titles;
 mod terminal_links;
-#[path = "../../../../src-tauri/src/commands/explorer_context_menu.rs"]
+#[path = "../../shared/commands/explorer_context_menu.rs"]
 mod explorer_context_menu;
 #[cfg(test)]
 mod explorer_menu_tests;
 mod tools;
 mod tray;
-#[path = "../../../../src-tauri/src/commands/agent_upgrade_core.rs"]
+#[path = "../../shared/commands/agent_upgrade_core.rs"]
 mod upgrade_core;
 use database::{Database, Project};
 #[derive(Clone, Copy, PartialEq)]

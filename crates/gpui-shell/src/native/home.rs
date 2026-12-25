@@ -43,7 +43,7 @@ struct Format {
     cjk: [u64; 2],
 }
 static FORMAT: std::sync::LazyLock<Format> = std::sync::LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../../src/pages/home/usageFormat.json"))
+    serde_json::from_str(include_str!("../../assets/usageFormat.json"))
         .expect("home usage format")
 });
 

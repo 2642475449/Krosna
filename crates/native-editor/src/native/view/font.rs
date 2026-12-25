@@ -5,7 +5,7 @@ use windows::{
 };
 
 const GEIST: &[u8] =
-    include_bytes!("../../../../../src/assets/fonts/geist-mono-latin-400-normal.woff2");
+    include_bytes!("../../../assets/geist-mono-latin-400-normal.woff2");
 
 struct Registration {
     dw: IDWriteFactory5,

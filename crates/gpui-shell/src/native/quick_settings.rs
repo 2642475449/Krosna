@@ -323,17 +323,16 @@ impl Workbench {
     }
 }
 
+const UPDATE_ENDPOINTS: &[&str] = &[
+    "https://github.com/2642475449/Krosna/releases/latest/download/latest.json",
+    "https://termflow.jianglan.online/latest.json",
+];
+
 // 仅查询仓库配置的正式版版本号，预览版不下载或安装更新包。
 fn latest_release(direct: bool) -> Option<Version> {
     use std::os::windows::process::CommandExt;
-    let config: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../src-tauri/tauri.conf.json")).ok()?;
     let curl = std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("System32/curl.exe");
-    for endpoint in config["plugins"]["updater"]["endpoints"]
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_str())
-    {
+    for &endpoint in UPDATE_ENDPOINTS {
         let mut cmd = std::process::Command::new(&curl);
         cmd.creation_flags(0x08000000).args([
             "-q",

@@ -6,10 +6,9 @@ AllowSkipFiles off
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
-; 单独的安装目录、开始菜单和卸载项。试用包不注册正式版的文件夹右键菜单。
-!define PRODUCT "Krosna GPUI Preview"
-!define BINARY "Krosna-GPUI.exe"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.krosna.gpui.preview"
+!define PRODUCT "Krosna"
+!define BINARY "Krosna.exe"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.krosna.desktop"
 Name "${PRODUCT}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
@@ -20,8 +19,8 @@ VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Krosna"
-!define MUI_ICON "..\..\src-tauri\icons\icon.ico"
-!define MUI_UNICON "..\..\src-tauri\icons\icon.ico"
+!define MUI_ICON "assets\icons\icon.ico"
+!define MUI_UNICON "assets\icons\icon.ico"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -48,7 +47,6 @@ Section "-Install" MainSection
   ClearErrors
   SetOutPath "$INSTDIR"
   IfErrors write_failed
-  ; 目录页检查交互安装。静默安装及开始解压前也按实际卷剩余空间复查。
   AddSize 1024
   Call CheckSpace
   GetTempFileName $StagedExe "$INSTDIR"
@@ -58,14 +56,14 @@ Section "-Install" MainSection
   System::Call 'kernel32::MoveFileExW(w "$StagedExe", w "$INSTDIR\${BINARY}", i 1) i.r0'
   StrCmp $0 0 write_failed
   StrCpy $StagedExe ""
-  File /oname=LICENSE-GPUI.txt "..\..\LICENSE"
-  WriteUninstaller "$INSTDIR\Uninstall-Krosna-GPUI.exe"
+  File /oname=LICENSE.txt "..\..\LICENSE"
+  WriteUninstaller "$INSTDIR\Uninstall-Krosna.exe"
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${BINARY}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${BINARY}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall-Krosna-GPUI.exe"'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall-Krosna.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   Goto done
@@ -101,8 +99,8 @@ Section "Uninstall"
   IfErrors 0 +2
     Abort
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
-  Delete "$INSTDIR\LICENSE-GPUI.txt"
-  Delete "$INSTDIR\Uninstall-Krosna-GPUI.exe"
+  Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\Uninstall-Krosna.exe"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   RMDir "$INSTDIR"
 SectionEnd

@@ -1,8 +1,0 @@
-.app-home-page {
-  position: relative;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--cs-bg-body);
-}
-

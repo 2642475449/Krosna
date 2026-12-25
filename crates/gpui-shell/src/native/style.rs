@@ -7,11 +7,11 @@ pub const CODE: &str = "Consolas";
 #[allow(dead_code)]
 pub const ICON: &str = "Segoe MDL2 Assets";
 pub const THEMES: [&str; 4] = ["dark-starry", "dark-mocha", "light-glass", "light-warm"];
-const CSS: &str = include_str!("../../../../src/styles/themes.css");
+const CSS: &str = include_str!("../../assets/themes.css");
 pub const LOCALES: [&str; 3] = [
-    include_str!("../../../../src/locales/ja-JP.json"),
-    include_str!("../../../../src/locales/zh-CN.json"),
-    include_str!("../../../../src/locales/en-US.json"),
+    include_str!("../../assets/locales/ja-JP.json"),
+    include_str!("../../assets/locales/zh-CN.json"),
+    include_str!("../../assets/locales/en-US.json"),
 ];
 
 #[derive(Clone, Copy)]

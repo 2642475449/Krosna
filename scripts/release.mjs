@@ -6,7 +6,7 @@ const PROJECT_ROOT = resolve(import.meta.dirname, "..");
 const version = process.argv[2]?.replace(/^v/, "");
 
 if (!version || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
-  console.error("Usage: pnpm release <version>  (example: pnpm release 1.8.20)");
+  console.error("Usage: pnpm release <version>  (example: pnpm release 1.8.41)");
   process.exit(1);
 }
 
@@ -43,9 +43,8 @@ if (existingTag.status === 0) {
 }
 
 const packagePath = resolve(PROJECT_ROOT, "package.json");
-const tauriConfigPath = resolve(PROJECT_ROOT, "src-tauri/tauri.conf.json");
-const cargoTomlPath = resolve(PROJECT_ROOT, "src-tauri/Cargo.toml");
-const cargoLockPath = resolve(PROJECT_ROOT, "src-tauri/Cargo.lock");
+const cargoTomlPath = resolve(PROJECT_ROOT, "crates/gpui-shell/Cargo.toml");
+const cargoLockPath = resolve(PROJECT_ROOT, "crates/gpui-shell/Cargo.lock");
 
 async function replaceVersion(path, pattern, label) {
   const contents = await readFile(path, "utf8");
@@ -56,21 +55,19 @@ async function replaceVersion(path, pattern, label) {
   await writeFile(path, contents.replace(pattern, `$1${version}$2`), "utf8");
 }
 
-await replaceVersion(packagePath, /(\"version\"\s*:\s*\")[^\"]+(\")/, "package.json");
-await replaceVersion(tauriConfigPath, /(\"version\"\s*:\s*\")[^\"]+(\")/, "tauri.conf.json");
-
+await replaceVersion(packagePath, /("version"\s*:\s*")[^"]+(")/, "package.json");
 await replaceVersion(
   cargoTomlPath,
   /(\[package\][\s\S]*?\nversion\s*=\s*")[^"]+("\s*)/,
-  "Cargo.toml",
+  "crates/gpui-shell/Cargo.toml",
 );
 await replaceVersion(
   cargoLockPath,
-  /(\[\[package\]\]\r?\nname = "krosna"\r?\nversion = ")[^"]+("\r?\n)/,
-  "Cargo.lock",
+  /(\[\[package\]\]\r?\nname = "krosna-gpui"\r?\nversion = ")[^"]+("\r?\n)/,
+  "crates/gpui-shell/Cargo.lock",
 );
 
-git(["add", "package.json", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock"]);
+git(["add", "package.json", "crates/gpui-shell/Cargo.toml", "crates/gpui-shell/Cargo.lock"]);
 git(["commit", "-m", `release: prepare ${tag}`]);
 git(["tag", "-a", tag, "-m", `Krosna ${tag}`]);
 git(["push", "--atomic", "origin", "HEAD", tag]);

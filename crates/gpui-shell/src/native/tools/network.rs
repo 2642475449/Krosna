@@ -10,12 +10,12 @@ use gpui::{div, prelude::*, px, Context, Div, Entity, FontWeight};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-static GEMINI_SVG: &str = include_str!("../../../../../src/assets/network-provider-icons/gemini.svg");
+static GEMINI_SVG: &str = include_str!("../../../assets/network-provider-icons/gemini.svg");
 static QWEN_PNG: LazyLock<String> = LazyLock::new(|| {
     format!(
         "data:image/png;base64,{}",
         STANDARD.encode(include_bytes!(
-            "../../../../../src/assets/network-provider-icons/qwen.png"
+            "../../../assets/network-provider-icons/qwen.png"
         ))
     )
 });

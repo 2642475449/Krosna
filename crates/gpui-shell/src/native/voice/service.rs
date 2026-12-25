@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{json, Value};
 use std::{future::Future, io::Read, time::Duration};
-include!("../../../../../src-tauri/src/commands/voice_polish_core.rs");
+include!("../../../shared/commands/voice_polish_core.rs");
 
 pub(super) fn client(proxy: &crate::network_proxy::ResolvedProxy) -> ResultCode<Client> {
     let mut b = Client::builder()

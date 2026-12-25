@@ -3,7 +3,7 @@ pub(super) mod details;
 pub(super) mod log;
 pub(super) mod file_history;
 pub(super) mod history_file;
-#[path = "../../../../src-tauri/src/commands/git/process.rs"]
+#[path = "../../shared/commands/git/process.rs"]
 mod process;
 #[cfg(test)]
 mod tests;
@@ -126,7 +126,7 @@ fn error(e: impl std::fmt::Display) -> String {
 pub(super) mod preferences;
 #[allow(dead_code)]
 pub(crate) mod ai {
-    include!("../../../../src-tauri/src/commands/git/ai_core.rs");
+    include!("../../shared/commands/git/ai_core.rs");
 
     fn open_repo(path: &str) -> Result<git2::Repository, String> {
         git2::Repository::discover(path).map_err(super::error)
@@ -713,23 +713,23 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
     }
 }
 
-#[path = "../../../../src-tauri/src/commands/git/preview.rs"]
+#[path = "../../shared/commands/git/preview.rs"]
 mod preview;
-#[path = "../../../../src-tauri/src/commands/git/line_blame.rs"]
+#[path = "../../shared/commands/git/line_blame.rs"]
 pub(super) mod line_blame;
 mod utils {
     pub(super) use super::process::git_command;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use git2::{Repository, RepositoryState};
     use std::path::{Component, Path, PathBuf};
-    include!("../../../../src-tauri/src/commands/git/utils_shared.rs");
+    include!("../../shared/commands/git/utils_shared.rs");
 }
 pub(super) mod content {
     use super::utils::{decode_text_content, git_image_data_url, resolve_worktree_file_path};
     use serde::Serialize;
     use std::path::Path;
-    include!("../../../../src-tauri/src/commands/git/types_shared.rs");
-    include!("../../../../src-tauri/src/commands/git/diff_shared.rs");
+    include!("../../shared/commands/git/types_shared.rs");
+    include!("../../shared/commands/git/diff_shared.rs");
 }
 pub(super) fn snapshot(root: &Path, c: &Change) -> Result<content::GitDiffContentResult, String> {
     let repo = git2::Repository::open(root).map_err(error)?;
@@ -739,5 +739,5 @@ pub(super) fn snapshot(root: &Path, c: &Change) -> Result<content::GitDiffConten
 pub(super) mod ranges {
     use super::super::editor::dirty_file;
     use super::{preview, utils};
-    include!("../../../../src-tauri/src/commands/git/range_shared.rs");
+    include!("../../shared/commands/git/range_shared.rs");
 }

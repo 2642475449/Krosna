@@ -52,9 +52,25 @@ impl Workbench {
             return;
         }
         self.tools.searching = true;
+        let cache_root = if !opts.filenames && !opts.regex && excludes.trim().is_empty() {
+            let key = crate::search_index::project_key(&root);
+            self.database
+                .load_project_search_index_enabled(&key)
+                .ok()
+                .filter(|enabled| *enabled)
+                .and_then(|_| self.current_search_index_storage().ok())
+                .and_then(|settings| crate::search_index::resolve_cache_root(&settings).ok())
+        } else {
+            None
+        };
         let token = cancel.clone();
         let task = cx.background_spawn(async move {
-            search::scan_filtered(&root, &query, &include, &excludes, opts, hidden, &token)
+            let candidates = cache_root.and_then(|cache| {
+                crate::search_index::query_candidates(&cache, &root, &query, 500)
+            });
+            search::scan_filtered_with_candidates(
+                &root, &query, &include, &excludes, opts, hidden, candidates, &token,
+            )
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

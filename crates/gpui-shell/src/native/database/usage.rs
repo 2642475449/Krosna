@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::store as workspace_store;
-#[path = "../../../../../src-tauri/src/database/schema.rs"]
+#[path = "../../../shared/database/schema.rs"]
 mod schema;
 
 pub(crate) struct Database {
@@ -21,7 +21,7 @@ pub(crate) struct Database {
 #[allow(dead_code)]
 mod ledger {
     use super::*;
-    include!("../../../../../src-tauri/src/database/usage_store.rs");
+    include!("../../../shared/database/usage_store.rs");
 }
 use ledger::AgentUsageStoredSession;
 
@@ -29,7 +29,7 @@ use ledger::AgentUsageStoredSession;
 #[path = "providers.rs"]
 mod claude_config;
 use claude_config::{AgentUsageOverview, AggregatedTranscriptStats};
-include!("../../../../../src-tauri/src/commands/usage_sync.rs");
+include!("../../../shared/commands/usage_sync.rs");
 
 impl Database {
     fn snapshot(path: &Path) -> Result<Self, String> {

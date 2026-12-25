@@ -53,6 +53,7 @@ pub(super) struct Tools {
     profile_editor: Option<settings::ProfileEditor>,
     ext: settings::extensions::State,
     pub(crate) notif_state: settings::NotificationSettingsState,
+    pub(crate) search_index: settings::SearchIndexState,
     fetch_timer: Option<gpui::Task<()>>,
     pub(super) pref_scroll: gpui::ScrollHandle,
     pub(super) pref_viewport: gpui::Size<gpui::Pixels>,
@@ -68,6 +69,7 @@ pub(super) struct Tools {
     pub(crate) git: Option<git::Snapshot>,
     generating_commit: bool,
     pub(super) git_busy: bool,
+    pub(super) git_active: Option<git::Action>,
     pub(super) diff_loading: bool,
     pub(super) diff_loading_slow: bool,
     pub(super) diff_serial: usize,
@@ -186,6 +188,7 @@ impl Tools {
             profile_editor: None,
             ext: Default::default(),
             notif_state: Default::default(),
+            search_index: settings::SearchIndexState::new(theme, cx),
             fetch_timer: None,
             pref_scroll: Default::default(),
             pref_viewport: Default::default(),
@@ -208,6 +211,7 @@ impl Tools {
             git: None,
             generating_commit: false,
             git_busy: false,
+            git_active: None,
             diff_loading: false,
             diff_loading_slow: false,
             diff_serial: 0,
@@ -231,6 +235,7 @@ impl Tools {
     }
     pub fn reset(&mut self, theme: Theme, cx: &mut Context<Workbench>) {
         self.cancel.store(true, Ordering::Relaxed);
+        self.search_index.cancel_job();
         *self = Self::new(theme, cx);
     }
     pub(super) fn field(&self) -> Option<&Entity<Input>> {
@@ -287,6 +292,8 @@ impl Workbench {
                 self.scan_extensions(cx);
             } else if self.tools.page.is_some() && self.tools.prefs == "notifications" {
                 self.load_remote_notification_status(cx);
+            } else if self.tools.page.is_some() && self.tools.prefs == "searchIndex" {
+                self.load_search_index(cx);
             }
         }
         if cmd == Command::Search && self.tools.page == Some(Command::Search) {
@@ -315,6 +322,7 @@ impl Workbench {
             &self.tools.search_filter,
             &self.tools.network.proxy_url,
             &self.tools.network.no_proxy,
+            &self.tools.search_index.quota,
         ] {
             input.update(cx, |field, cx| {
                 field.theme = self.theme;
@@ -324,7 +332,7 @@ impl Workbench {
         if self.tools.page == Some(Command::Settings)
             && self.current_settings_key(cx) == "searchIndex"
         {
-            self.start_index_scan(false, cx);
+            self.load_search_index(cx);
         }
         if self.tools.page == Some(Command::Git) && !self.tools.git_busy {
             self.git_run(git::Action::Refresh, cx);
@@ -382,6 +390,7 @@ impl Workbench {
             &self.tools.fields[4],
             &self.tools.admin.query,
             &self.tools.admin.exclude,
+            &self.tools.search_index.quota,
         ]
         .into_iter()
         .chain(&self.voice.fields)

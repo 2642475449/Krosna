@@ -2,7 +2,7 @@ use crate::{shell::bitmap, style::Theme};
 use gpui::{div, prelude::*, rgb, Div};
 use std::{collections::HashMap, path::Path, sync::LazyLock};
 
-const SOURCE: &str = include_str!("../../../../src/lib/fileIcon.tsx");
+const SOURCE: &str = include_str!("../../assets/fileIcon.tsx");
 struct Artwork {
     exact: HashMap<String, (String, u32)>,
     extensions: HashMap<String, (String, u32)>,

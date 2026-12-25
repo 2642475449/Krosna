@@ -162,7 +162,7 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                     let path = tmp.path().join(format!("{}.png", "a".repeat(64)));
                     std::fs::write(
                         &path,
-                        include_bytes!("../../../../src-tauri/icons/64x64.png"),
+                        include_bytes!("../../assets/icons/64x64.png"),
                     )
                     .expect("fixture");
                     let pos = term.update(cx, |t, cx| {
@@ -923,6 +923,7 @@ fn check_commit_shortcuts(w: &mut Window, cx: &mut App, view: &Entity<Workbench>
         repo.target = Some(("origin".into(), "refs/heads/main".into()));
         repo.ahead = 2;
         this.tools.git_busy = false;
+        this.tools.git_active = None;
         cx.notify();
     });
     // 干净工作区的主按钮为推送，但提交快捷键绝不能触发远程操作。
@@ -937,6 +938,7 @@ fn check_commit_shortcuts(w: &mut Window, cx: &mut App, view: &Entity<Workbench>
             code: 'M',
         });
         this.tools.git_busy = false;
+        this.tools.git_active = None;
         cx.notify();
     });
     keys(w, cx, &["ctrl-enter"]);
@@ -945,6 +947,7 @@ fn check_commit_shortcuts(w: &mut Window, cx: &mut App, view: &Entity<Workbench>
     view.update(cx, |this, cx| {
         this.epoch = this.epoch.wrapping_add(1);
         this.tools.git_busy = false;
+        this.tools.git_active = None;
         this.tools.page = Some(crate::style::Command::Git);
         cx.notify();
     });
@@ -1275,7 +1278,7 @@ async fn check_terminal_link(
         .tempfile_in(&root)?;
     std::fs::write(
         picture.path(),
-        include_bytes!("../../../../src-tauri/icons/64x64.png"),
+        include_bytes!("../../assets/icons/64x64.png"),
     )?;
     let position = term.update(cx, |t, cx| {
         cx.notify();

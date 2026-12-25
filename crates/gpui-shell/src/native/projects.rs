@@ -88,6 +88,8 @@ fn name(path: &Path) -> String {
 }
 fn detect(root: &Path) -> Option<String> {
     for file in [
+        "crates/gpui-shell/assets/icons/64x64.png",
+        "crates/gpui-shell/assets/logo.png",
         "src-tauri/icons/64x64.png",
         "src-tauri/icons/128x128.png",
         "public/logo.png",

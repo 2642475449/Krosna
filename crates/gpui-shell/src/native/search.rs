@@ -98,6 +98,19 @@ pub fn scan_filtered(
     hidden: bool,
     cancel: &AtomicBool,
 ) -> Result<Results, String> {
+    scan_filtered_with_candidates(root, query, include, excludes, opts, hidden, None, cancel)
+}
+
+pub fn scan_filtered_with_candidates(
+    root: &Path,
+    query: &str,
+    include: &str,
+    excludes: &str,
+    opts: Options,
+    hidden: bool,
+    candidates: Option<Vec<PathBuf>>,
+    cancel: &AtomicBool,
+) -> Result<Results, String> {
     let mut results = Results::default();
     if query.trim().is_empty() {
         return Ok(results);
@@ -117,42 +130,60 @@ pub fn scan_filtered(
         .size_limit(2 * 1024 * 1024)
         .build()
         .map_err(|e| e.to_string())?;
-    let walker = project_walker(root, hidden, excludes)?;
-    for item in walker {
+    let files: Vec<PathBuf> = match candidates {
+        Some(paths) => paths,
+        None => {
+            let walker = project_walker(root, hidden, excludes)?;
+            let mut list = Vec::new();
+            for item in walker {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(results);
+                }
+                let Ok(entry) = item else {
+                    results.skipped += 1;
+                    continue;
+                };
+                if entry.file_type().is_some_and(|t| t.is_file()) {
+                    list.push(entry.into_path());
+                }
+            }
+            list
+        }
+    };
+    for path in files {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let Ok(entry) = item else {
-            results.skipped += 1;
-            continue;
-        };
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let path = entry.path();
         let relative = path
             .strip_prefix(root)
-            .unwrap_or(path)
+            .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
+        if !hidden
+            && relative
+                .split('/')
+                .any(|part| part.starts_with('.') && part != ".")
+        {
+            continue;
+        }
         if !include.trim().is_empty() && !glob_matches(include, &relative) {
             continue;
         }
         if opts.filenames {
             if re.is_match(&relative) {
                 results.hits.push(Hit {
-                    path: path.to_owned(),
+                    path,
                     line: 0,
                     excerpt: String::new(),
                 });
             }
         } else {
-            if !entry.metadata().is_ok_and(|m| m.len() <= MAX_BYTES) {
+            if !path.metadata().is_ok_and(|m| m.len() <= MAX_BYTES) {
                 results.skipped += 1;
                 continue;
             }
             let mut text = String::new();
-            if std::fs::File::open(path)
+            if std::fs::File::open(&path)
                 .and_then(|f| f.take(MAX_BYTES + 1).read_to_string(&mut text))
                 .is_err()
                 || text.contains('\0')
@@ -166,7 +197,7 @@ pub fn scan_filtered(
                     let start = line.ceil_char_boundary(found.start().saturating_sub(60));
                     let excerpt = line[start..].trim_start().chars().take(180).collect();
                     results.hits.push(Hit {
-                        path: path.to_owned(),
+                        path: path.clone(),
                         line: index + 1,
                         excerpt,
                     });

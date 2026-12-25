@@ -6,7 +6,7 @@ pub(super) mod core {
         fs,
         path::{Path, PathBuf},
     };
-    include!("../../../../src-tauri/src/commands/file_tree/core.rs");
+    include!("../../shared/commands/file_tree/core.rs");
     pub(super) fn import(
         root: &Path,
         source: &Path,

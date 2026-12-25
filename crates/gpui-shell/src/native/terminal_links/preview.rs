@@ -305,7 +305,7 @@ mod tests {
             let path = folder.join(format!("{}.png", "a".repeat(64)));
             std::fs::write(
                 &path,
-                include_bytes!("../../../../../src-tauri/icons/64x64.png"),
+                include_bytes!("../../../assets/icons/64x64.png"),
             )?;
             let matches = resolve(
                 &project,
@@ -346,7 +346,7 @@ mod tests {
         let image = d.path().join("图片.png");
         std::fs::write(
             &image,
-            include_bytes!("../../../../../src-tauri/icons/64x64.png"),
+            include_bytes!("../../../assets/icons/64x64.png"),
         )?;
         assert!(matches!(special(&image), Some(Preview::Image(_))));
         assert!(image_name("https://example.org/a.JPG?v=2"));

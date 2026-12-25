@@ -14,7 +14,7 @@ impl Palette {
     pub fn new(index: usize) -> Self {
         let t = Theme::load(index);
         let json: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../../src/lib/terminalAnsi.json"))
+            serde_json::from_str(include_str!("../../../assets/terminalAnsi.json"))
                 .expect("terminal palette");
         let names = [
             "black",

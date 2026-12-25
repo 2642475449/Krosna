@@ -280,7 +280,7 @@ pub(crate) async fn smoke(
             item.entries
                 .push(ClipboardEntry::Image(gpui::Image::from_bytes(
                     gpui::ImageFormat::Png,
-                    include_bytes!("../../../../../src-tauri/icons/64x64.png").to_vec(),
+                    include_bytes!("../../../assets/icons/64x64.png").to_vec(),
                 )));
             t.paste_item(Some(item), w, cx);
             t.send("after image".into(), cx);

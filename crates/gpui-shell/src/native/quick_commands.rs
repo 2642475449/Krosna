@@ -21,8 +21,8 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 const LEGACY_PROJECT_DIRECTORY: &str = ".termflow";
-include!("../../../../src-tauri/src/migrate_project_file.rs");
-include!("../../../../src-tauri/src/commands/quick_command_file.rs");
+include!("../../shared/migrate_project_file.rs");
+include!("../../shared/commands/quick_command_file.rs");
 
 fn agent(c: &CommandDefinition) -> Option<Agent> {
     crate::agent_panel::catalog()

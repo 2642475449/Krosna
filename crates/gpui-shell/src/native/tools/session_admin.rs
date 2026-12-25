@@ -421,6 +421,7 @@ impl Workbench {
             d.child(text("noResults"))
         })
     }
+    #[allow(dead_code)]
     pub(crate) fn start_index_scan(&mut self, apply: bool, cx: &mut Context<Self>) {
         let field = self.tools.admin.exclude.clone();
         let excludes = if apply {
@@ -469,6 +470,7 @@ impl Workbench {
         }));
         cx.notify();
     }
+    #[allow(dead_code)]
     pub(super) fn index_settings(&self, cx: &Context<Self>) -> Div {
         column()
             .gap_2()

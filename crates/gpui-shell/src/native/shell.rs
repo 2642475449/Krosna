@@ -97,7 +97,7 @@ pub(super) struct Chrome {
 pub(super) static LOGO: LazyLock<String> = LazyLock::new(|| {
     format!(
         "data:image/png;base64,{}",
-        STANDARD.encode(include_bytes!("../../../../src-tauri/icons/64x64.png"))
+        STANDARD.encode(include_bytes!("../../assets/icons/64x64.png"))
     )
 });
 
@@ -162,7 +162,9 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         "grid" => r#"<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>"#,
         "hook" => r#"<path d="M5 4v11a6 6 0 0 0 12 0V9l-4 4m4-4 4 4"/>"#,
         "server" => r#"<path d="M4 3h16v18H4zM4 9h16M4 15h16M7 6h1m-1 6h1m-1 6h1"/>"#,
-        "shield" => r#"<path d="m12 2 9 4v7l-9 9-9-9V6zM8 12l3 3 5-6"/>"#,
+        "shield" => {
+            r#"<path d="M12 2.5 4.5 5.6v5.2c0 5 3.2 8.7 7.5 10.7 4.3-2 7.5-5.7 7.5-10.7V5.6L12 2.5Z"/><path d="m8.8 12.1 2.2 2.2 4.4-4.6"/>"#
+        }
         "archive" => r#"<path d="M3 5h18v4H3zM5 9v11h14V9M10 13h4"/>"#,
         "sessions" => {
             r#"<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/>"#
@@ -257,7 +259,7 @@ pub(super) fn agent_icon(agent: Agent) -> impl IntoElement {
 pub(super) fn sized_agent_icon(agent: Agent, side: f32) -> impl IntoElement {
     macro_rules! svg {
         ($name:literal) => {
-            include_str!(concat!("../../../../public/agents/", $name, ".svg"))
+            include_str!(concat!("../../assets/agents/", $name, ".svg"))
         };
     }
     let source = match agent {

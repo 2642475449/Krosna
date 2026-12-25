@@ -25,7 +25,7 @@ fn provider_icon(id: &str) -> &'static str {
     macro_rules! svg {
         ($name:literal) => {
             include_str!(concat!(
-                "../../../../../src/assets/remote-notification-icons/",
+                "../../../assets/remote-notification-icons/",
                 $name,
                 ".svg"
             ))

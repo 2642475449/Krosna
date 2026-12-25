@@ -206,6 +206,7 @@ impl Workbench {
         let guard = Arc::downgrade(&d.children);
         let epoch = self.epoch;
         self.tools.git_busy = true;
+        self.tools.git_active = None;
         let task = cx.background_spawn(async move {
             let repo = git2::Repository::open(root).map_err(|e| e.to_string())?;
             git::ranges::apply(
@@ -224,6 +225,7 @@ impl Workbench {
                     return;
                 }
                 this.tools.git_busy = false;
+                this.tools.git_active = None;
                 if result.is_ok() {
                     this.refresh_chrome(cx);
                 }

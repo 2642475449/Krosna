@@ -6,9 +6,15 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const shell = join(root, "crates", "gpui-shell");
-const { version } = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
+const cargoToml = readFileSync(join(shell, "Cargo.toml"), "utf8");
+const versionMatch = cargoToml.match(/\[package\][\s\S]*?\nversion\s*=\s*"([^"]+)"/);
+if (!versionMatch) {
+  throw new Error("Unable to read package version from crates/gpui-shell/Cargo.toml.");
+}
+const version = versionMatch[1];
+
 if (process.platform !== "win32" || process.arch !== "x64") {
-  throw new Error("Krosna GPUI packaging requires Windows x64.");
+  throw new Error("Krosna packaging currently requires Windows x64.");
 }
 
 function run(command, args) {
@@ -17,29 +23,55 @@ function run(command, args) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-// 使用独立工作台的入口，避免误打包普通 Tauri 主程序。
+// 统一使用纯原生工作台构建正式安装包。
 const target = join(shell, "target");
-run("cargo", ["+1.100.1", "build", "--release", "--locked",
-  "--manifest-path", join(shell, "Cargo.toml"), "--target-dir", target,
-  "--bin", "krosna-gpui-workspace"]);
+run("cargo", [
+  "+1.100.1",
+  "build",
+  "--release",
+  "--locked",
+  "--manifest-path",
+  join(shell, "Cargo.toml"),
+  "--target-dir",
+  target,
+  "--bin",
+  "krosna-native",
+]);
 
-const out = join(root, "output", "release-v" + version + "-gpui-win-x64");
+const out = join(root, "output", `release-v${version}-win-x64`);
 mkdirSync(out, { recursive: true });
-const binary = "Krosna-GPUI.exe";
-const setup = "Krosna-GPUI-" + version + "-x64-Setup.exe";
-copyFileSync(join(target, "release", "krosna-gpui-workspace.exe"), join(out, binary));
-copyFileSync(join(root, "LICENSE"), join(out, "LICENSE-GPUI.txt"));
+const binary = "Krosna.exe";
+const setup = `Krosna-${version}-x64-Setup.exe`;
+const exePath = join(out, binary);
+copyFileSync(join(target, "release", "krosna-native.exe"), exePath);
+copyFileSync(join(root, "LICENSE"), join(out, "LICENSE.txt"));
 
-// 优先复用本机 Tauri 缓存的 NSIS，安装器不沿用正式版的升级和卸载钩子。
-const cached = join(process.env.LOCALAPPDATA, "tauri", "NSIS", "makensis.exe");
-const compiler = existsSync(cached) ? cached : "makensis.exe";
-run(compiler, ["/V2", "/INPUTCHARSET", "UTF8", "/DVERSION=" + version,
-  "/DAPP_EXE=" + join(out, binary), "/DOUTPUT=" + join(out, setup),
-  join(shell, "installer.nsi")]);
+// 校验 PE 子系统为 WINDOWS_GUI (2)，避免启动时弹出黑色控制台窗口。
+const pe = readFileSync(exePath);
+const peOffset = pe.readInt32LE(0x3c);
+const subsystem = pe.readUInt16LE(peOffset + 4 + 20 + 68);
+if (subsystem !== 2) {
+  throw new Error(`Expected PE subsystem WINDOWS_GUI (2), got ${subsystem}.`);
+}
 
-const sums = [binary, setup].map(file => {
+// 优先使用本机缓存的 NSIS，其次使用 PATH 中的 makensis.exe。
+const cached = process.env.LOCALAPPDATA
+  ? join(process.env.LOCALAPPDATA, "tauri", "NSIS", "makensis.exe")
+  : "";
+const compiler = cached && existsSync(cached) ? cached : "makensis.exe";
+run(compiler, [
+  "/V2",
+  "/INPUTCHARSET",
+  "UTF8",
+  `/DVERSION=${version}`,
+  `/DAPP_EXE=${exePath}`,
+  `/DOUTPUT=${join(out, setup)}`,
+  join(shell, "installer.nsi"),
+]);
+
+const sums = [binary, setup].map((file) => {
   const digest = createHash("sha256").update(readFileSync(join(out, file))).digest("hex");
-  return digest + "  " + file;
+  return `${digest}  ${file}`;
 });
 writeFileSync(join(out, "SHA256SUMS.txt"), sums.join("\n") + "\n");
 console.log(out);

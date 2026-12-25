@@ -14,8 +14,9 @@ use std::{
 pub(crate) mod clipboard;
 pub(crate) mod general;
 pub(crate) mod archives;
+pub(crate) mod search_index;
 pub(super) mod projects;
-#[path = "../../../../src-tauri/src/database/workspace_store.rs"]
+#[path = "../../shared/database/workspace_store.rs"]
 mod store;
 #[cfg(test)]
 mod tests;
@@ -488,5 +489,5 @@ impl Database {
 
 pub(super) mod usage;
 
-#[path = "../../../../src-tauri/src/database/antigravity.rs"]
+#[path = "../../shared/database/antigravity.rs"]
 pub(crate) mod antigravity;

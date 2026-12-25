@@ -10,7 +10,7 @@ pub struct Profile {
 }
 pub static DEFAULTS: LazyLock<Vec<Profile>> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../../../src/lib/gitCommitDefaults.json"
+        "../../../assets/gitCommitDefaults.json"
     ))
     .expect("git profiles")
 });

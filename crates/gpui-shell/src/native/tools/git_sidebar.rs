@@ -205,6 +205,22 @@ fn runs_sidebar_directly(action: &Action, finish_merge: bool) -> bool {
     matches!(action, Action::Commit { mode: CommitMode::Normal, .. }) && !finish_merge
 }
 
+fn action_drives_submit(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Commit { .. } | Action::Push | Action::Pull | Action::Sync
+    )
+}
+
+fn loading_icon(size: f32, color: Rgba) -> impl IntoElement {
+    ui::rotating_icon(
+        gpui::svg()
+            .data(include_bytes!("../voice/loading.svg").as_slice())
+            .size(px(size))
+            .text_color(color),
+    )
+}
+
 impl Workbench {
     pub(crate) fn branch_manager(&mut self, cx: &mut Context<Self>) {
         self.tools.section = Section::Branches;
@@ -462,7 +478,16 @@ impl Workbench {
                         t,
                         "git-refresh",
                         ControlSize::IconSm,
-                        div().text_color(t.muted).child(symbol("reload", 13.)),
+                        if state.git_busy
+                            && matches!(state.git_active.as_ref(), Some(Action::Refresh))
+                        {
+                            loading_icon(13., t.muted).into_any_element()
+                        } else {
+                            div()
+                                .text_color(t.muted)
+                                .child(symbol("reload", 13.))
+                                .into_any_element()
+                        },
                     )
                     .size(px(24.))
                     .tooltip(tip(self.t("refresh"), t))
@@ -609,21 +634,39 @@ impl Workbench {
         let choice = Choice::primary(repo);
         let draft = self.commit_input().read(cx).text();
         let enabled = choice.action(repo, state.git_busy, &draft).is_some();
+        let active_submit = state
+            .git_busy
+            .then_some(state.git_active.as_ref())
+            .flatten()
+            .filter(|a| action_drives_submit(a));
+        let loading = active_submit.is_some();
         let mixed_changes = staged_count > 0 && staged_count < total_count;
         let scope_label = commit_scope_label(staged_count, total_count, |key| self.t(key));
-        let commit_label = match choice {
-            Choice::Push => format!("{} {ahead}", self.t("push")),
-            Choice::Pull => format!("{} {behind}", self.t("gitPullShort")),
-            Choice::Sync => format!("{} ↑{ahead} ↓{behind}", self.t("gitSync")),
-            Choice::None => self.t("gitNoChanges"),
-            Choice::Commit(_) => self.t(SubmitSource::Sidebar.plan(repo, state.git_busy, &draft).label),
+        let commit_label = match (active_submit, choice) {
+            (Some(Action::Push), Choice::Push) => format!("{} {ahead}", self.t("push")),
+            (Some(Action::Pull), Choice::Pull) => format!("{} {behind}", self.t("gitPullShort")),
+            (Some(Action::Sync), Choice::Sync) => {
+                format!("{} ↑{ahead} ↓{behind}", self.t("gitSync"))
+            }
+            (Some(active), _) => self.t(active.label()),
+            (None, Choice::Push) => format!("{} {ahead}", self.t("push")),
+            (None, Choice::Pull) => format!("{} {behind}", self.t("gitPullShort")),
+            (None, Choice::Sync) => format!("{} ↑{ahead} ↓{behind}", self.t("gitSync")),
+            (None, Choice::None) => self.t("gitNoChanges"),
+            (None, Choice::Commit(_)) => {
+                self.t(SubmitSource::Sidebar.plan(repo, state.git_busy, &draft).label)
+            }
         };
         let commit_content = ui::row()
             .min_w_0()
             .gap(px(6.))
             .text_size(px(tokens::TEXT_BODY))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(div().flex_none().child(choice_icon(choice)))
+            .child(div().flex_none().child(if loading {
+                loading_icon(14., t.on_primary).into_any_element()
+            } else {
+                choice_icon(choice).into_any_element()
+            }))
             .child(div().min_w_0().truncate().child(commit_label));
         let menu_disabled = state.git_busy || repo.blocked && !repo.finish_merge;
         let more = commit_action_button(
@@ -632,6 +675,7 @@ impl Workbench {
             ControlSize::Regular,
             enabled,
             menu_disabled,
+            loading,
             symbol("down", 12.),
         )
             .rounded_l(px(0.)).px_0().w(px(32.)).flex_shrink_0()
@@ -694,6 +738,7 @@ impl Workbench {
                         ControlSize::Regular,
                         enabled,
                         !enabled,
+                        loading,
                         commit_content,
                     )
                         .rounded_r(px(0.)).flex_1().min_w_0()
@@ -1012,8 +1057,23 @@ pub(super) fn commit_action_button(
     size: ControlSize,
     ready: bool,
     disabled: bool,
+    loading: bool,
     label: impl IntoElement,
 ) -> gpui::Stateful<Div> {
+    if loading {
+        return ui::row_gap()
+            .id(id)
+            .justify_center()
+            .h(px(size.height()))
+            .px_3()
+            .rounded(px(tokens::RADIUS_CONTROL))
+            .bg(t.accent)
+            .text_color(t.on_primary)
+            .border_1()
+            .border_color(t.accent)
+            .cursor_default()
+            .child(label);
+    }
     if ready {
         return button_state(t, id, ButtonVariant::Primary, size, disabled, label);
     }
@@ -1070,7 +1130,40 @@ fn commit_scope_label(
 
 #[cfg(test)]
 mod tests {
-    use super::{commit_scope_label, git, not_ready_colors, runs_sidebar_directly, Action, Choice, CommitMode};
+    use super::{
+        action_drives_submit, commit_scope_label, git, not_ready_colors, runs_sidebar_directly,
+        Action, Choice, CommitMode,
+    };
+
+    #[test]
+    fn only_commit_and_remote_actions_drive_submit_spinner() {
+        for action in [
+            Action::Push,
+            Action::Pull,
+            Action::Sync,
+            Action::Commit {
+                message: "m".into(),
+                stage_all: None,
+                mode: CommitMode::Normal,
+            },
+            Action::Commit {
+                message: "m".into(),
+                stage_all: Some([7; 32]),
+                mode: CommitMode::Push,
+            },
+        ] {
+            assert!(action_drives_submit(&action), "{action:?}");
+        }
+        for action in [
+            Action::Refresh,
+            Action::Fetch,
+            Action::StageAll,
+            Action::UnstageAll,
+            Action::Init,
+        ] {
+            assert!(!action_drives_submit(&action), "{action:?}");
+        }
+    }
 
     #[test]
     fn sidebar_normal_commit_runs_without_confirmation() {

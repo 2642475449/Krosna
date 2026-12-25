@@ -659,7 +659,7 @@ async fn check_preview(
             let path = v
                 .project
                 .root
-                .join("src/assets/voice-provider-icons")
+                .join("crates/gpui-shell/assets/voice-provider-icons")
                 .join(file);
             v.tree_preview(path, true, cx);
         });
@@ -813,7 +813,7 @@ mod tests {
     #[test]
     fn real_ico_uses_native_decoder_with_original_size() {
         let root =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/assets/voice-provider-icons");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/voice-provider-icons");
         let root = dunce::canonicalize(root).expect("assets");
         let path = root.join("dashscope.ico");
         let Preview::Image(pic) = super::super::load(&root, &path, 0, false).expect("file") else {
@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn svg_split_and_reload_keep_view() {
         let mut pic = Picture::decode(
-            &include_bytes!("../../../../../src/assets/voice-provider-icons/openai.svg")[..],
+            &include_bytes!("../../../assets/voice-provider-icons/openai.svg")[..],
             true,
             MAX_BYTES,
         )

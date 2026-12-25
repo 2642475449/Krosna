@@ -14,6 +14,8 @@ pub(crate) mod extensions;
 mod git_settings;
 #[path = "notifications.rs"]
 mod notifications;
+#[path = "search_index.rs"]
+mod search_index;
 #[path = "session_admin.rs"]
 mod session_admin;
 #[path = "voice_settings.rs"]
@@ -27,6 +29,7 @@ use crate::{
 pub(super) use about::{AboutDetail, AboutGpu};
 pub(super) use git_settings::ProfileEditor;
 pub(super) use notifications::NotificationSettingsState;
+pub(super) use search_index::SearchIndexState;
 use serde_json::Value;
 pub(super) use session_admin::SessionAdmin;
 
@@ -475,9 +478,14 @@ impl Workbench {
                 label(&self.labels["qc"]["actionAgent"]),
             ],
             "searchIndex" => vec![
-                self.t("hidden"),
-                self.admin_text("ignore"),
-                self.admin_text("scan"),
+                self.si_text("instantSearchTitle"),
+                self.si_text("repositories"),
+                self.si_text("storage"),
+                self.si_text("storageLocation"),
+                self.si_text("storageLimit"),
+                self.si_text("clearCache"),
+                self.si_text("rebuild"),
+                self.si_text("deleteIndex"),
             ],
             _ => vec![],
         };
@@ -505,7 +513,7 @@ impl Workbench {
         self.agent_panel.details = None;
         self.tools.about = None;
         if key == "searchIndex" {
-            self.start_index_scan(false, cx);
+            self.load_search_index(cx);
         } else if key == "quickCommands" {
             self.reload_commands();
         } else if key == "agents" {
@@ -627,6 +635,7 @@ impl Workbench {
                             "general" => self.general_settings(cx),
                             "mcpServers" => self.mcp_page(cx),
                             "notifications" => self.notifications_settings(cx),
+                            "searchIndex" => self.search_index_page(cx),
                             _ => self.section_settings(section, cx),
                         })
                     })
@@ -1096,25 +1105,6 @@ impl Workbench {
             "pixelPet" => page.child(self.pet_controls(cx)),
             "voiceRecognition" => self.voice_settings(page, cx),
             "quickCommands" => self.command_settings(page, cx),
-            "searchIndex" => page
-                .child(self.project.root.display().to_string())
-                .child(self.t("scanHelp"))
-                .child(self.index_settings(cx))
-                .child(item(
-                    t,
-                    self.t("hidden"),
-                    String::new(),
-                    toggle(t, "scan-hidden", p.hidden).on_click(cx.listener(|this, _, _, cx| {
-                        this.project.preferences.hidden = !this.project.preferences.hidden;
-                        this.start_index_scan(true, cx);
-                        this.navigate(this.project.dir.clone(), cx);
-                        this.changed(cx);
-                    })),
-                ))
-                .child(
-                    button(t, "open-search", self.t("search"), false)
-                        .on_click(cx.listener(|this, _, _, cx| this.action(Command::Search, cx))),
-                ),
             "dataPrivacy" | "commands" | "claudeMd" => {
                 self.files_page(section, page, cx)
             }

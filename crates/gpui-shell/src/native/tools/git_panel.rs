@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::ControlSize;
+use crate::ui::{self, ControlSize};
 use git::{Action, CommitMode};
 
 #[derive(Clone, Copy)]
@@ -232,6 +232,7 @@ impl Workbench {
             }
         }
         self.tools.git_busy = true;
+        self.tools.git_active = Some(action.clone());
         self.tools.hunk = 0;
         self.tools.diff_scroll = gpui::ScrollHandle::new();
         self.tools.serial += 1;
@@ -264,6 +265,7 @@ impl Workbench {
                     return;
                 }
                 this.tools.git_busy = false;
+                this.tools.git_active = None;
                 let refresh_failed = matches!(snapshot, Some(Err(_)));
                 if let Some(snapshot) = snapshot {
                     if !matches!(action, Action::Refresh) || !this.tools.inline_diff {
@@ -438,6 +440,8 @@ impl Workbench {
                 &input.read(cx).text(),
             );
             let enabled = plan.action.is_some();
+            let loading = state.git_busy
+                && matches!(state.git_active.as_ref(), Some(Action::Commit { .. }));
             left = left
                 .child(div().text_color(t.muted).child(self.t(if change {
                     "message"
@@ -452,7 +456,20 @@ impl Workbench {
                         ControlSize::Compact,
                         enabled,
                         !enabled,
-                        self.t(plan.label),
+                        loading,
+                        if loading {
+                            ui::row_gap()
+                                .child(ui::rotating_icon(
+                                    gpui::svg()
+                                        .data(include_bytes!("../voice/loading.svg").as_slice())
+                                        .size(px(13.))
+                                        .text_color(t.on_primary),
+                                ))
+                                .child(self.t(plan.label))
+                                .into_any_element()
+                        } else {
+                            self.t(plan.label).into_any_element()
+                        },
                     )
                     .when(enabled, |d| {
                         d.on_click(cx.listener(|this, _, w, cx| this.git_submit(w, cx)))

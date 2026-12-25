@@ -785,7 +785,7 @@ fn document_images_are_confined_to_project() -> std::io::Result<()> {
     let root = temp.path().join("project");
     std::fs::create_dir(&root)?;
     let root = dunce::canonicalize(root)?;
-    let png = include_bytes!("../../../../../public/logo.png");
+    let png = include_bytes!("../../../assets/logo.png");
     std::fs::write(root.join("local.png"), png)?;
     std::fs::write(temp.path().join("outside.png"), png)?;
     let doc=markdown("![logo](local.png) ![hidden](../outside.png)\n\n<p><script>alert(1)</script><img src='https://example.org/x' alt='A &amp; B'></p>\n\n```html\n<img src='local.png'>\n```",&root,&root);

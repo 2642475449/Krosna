@@ -588,7 +588,7 @@ mod tests {
     use super::*;
     #[test]
     fn bindings_follow_original_defaults_and_labels() {
-        let src = include_str!("../../../../src/constants/shortcuts.ts");
+        let src = include_str!("../../assets/shortcuts.ts");
         for (id, key) in KEYS {
             assert!(
                 src.replace(" + ", "+")

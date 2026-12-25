@@ -445,10 +445,10 @@ req.on('timeout', () => { req.destroy(); done(); });
 req.end(payload);
 "#;
 
-const OPENCODE_PLUGIN_SOURCE: &str = include_str!("../../../../src-tauri/src/runtime_hooks/opencode_plugin.mjs");
+const OPENCODE_PLUGIN_SOURCE: &str = include_str!("../../shared/runtime_hooks/opencode_plugin.mjs");
 const LEGACY_OPENCODE_PLUGIN: &str = "ae16e6e3a48e3bfe2ae06361de77c66119c810ebc80940564995cf22d6c0309e";
 
-const PI_EXTENSION_SOURCE: &str = include_str!("../../../../src-tauri/src/runtime_hooks/pi_extension.mjs");
+const PI_EXTENSION_SOURCE: &str = include_str!("../../shared/runtime_hooks/pi_extension.mjs");
 const LEGACY_PI_EXTENSION: &str = "7f17d481bf7304e3c296b885ced46861d9bf127920dda9e1d6ce718c2490daf4";
 
 #[cfg(test)]

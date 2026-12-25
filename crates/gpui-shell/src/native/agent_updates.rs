@@ -14,7 +14,7 @@ use std::{
 };
 
 mod versions {
-    include!("../../../../src-tauri/src/commands/agent_versions_core.rs");
+    include!("../../shared/commands/agent_versions_core.rs");
 
     pub(super) fn latest(
         id: &str,

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 mod image_title;
 
-#[path = "../../../../src-tauri/src/commands/codex_titles_core.rs"]
+#[path = "../../shared/commands/codex_titles_core.rs"]
 mod codex;
 mod shared {
     use std::{
@@ -15,8 +15,8 @@ mod shared {
         process::{Command, Output, Stdio},
         time::{Duration, Instant},
     };
-    include!("../../../../src-tauri/src/commands/session_title_text.rs");
-    include!("../../../../src-tauri/src/commands/session_title_cli.rs");
+    include!("../../shared/commands/session_title_text.rs");
+    include!("../../shared/commands/session_title_cli.rs");
 
     pub(super) fn generate(prompt: &str, root: &std::path::Path) -> Option<String> {
         let exe = crate::agents::find_executable("claude")?;

@@ -18,7 +18,7 @@ fn install() -> Option<tempfile::TempDir> {
     let script = dir.path().join("krosna-statusline.cjs");
     std::fs::write(
         &script,
-        include_str!("../../../../src-tauri/src/commands/claude_statusline.cjs"),
+        include_str!("../../shared/commands/claude_statusline.cjs"),
     )
     .ok()?;
     let path = script.to_str()?.replace('\\', "/");

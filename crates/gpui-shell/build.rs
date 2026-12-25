@@ -9,12 +9,12 @@ fn main() -> std::io::Result<()> {
     compile_about_flow()?;
 
     // GPUI 已包含 DPI 和 Common Controls 清单，只为独立程序补齐图标与版本信息。
-    const ICON: &str = "../../src-tauri/icons/icon.ico";
+    const ICON: &str = "assets/icons/icon.ico";
     println!("cargo:rerun-if-changed={ICON}");
     tauri_winres::WindowsResource::new()
-        .set("FileDescription", "Krosna GPUI Preview")
-        .set("ProductName", "Krosna GPUI Preview")
-        .set("OriginalFilename", "Krosna-GPUI.exe")
+        .set("FileDescription", "Krosna")
+        .set("ProductName", "Krosna")
+        .set("OriginalFilename", "Krosna.exe")
         .set_icon(ICON)
         .compile()
 }

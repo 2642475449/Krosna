@@ -4,19 +4,12 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Current latest release tag to sync to the China update server"
-        required: true
-        type: string
 
 permissions:
   contents: write
 
 jobs:
   release-windows:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
 
     steps:
@@ -27,158 +20,53 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
-      - name: Enable Corepack
-        run: corepack enable
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install frontend dependencies
-        shell: pwsh
-        run: corepack pnpm install --frozen-lockfile --store-dir "$env:RUNNER_TEMP\pnpm-store"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
 
       - name: Verify release version
         shell: pwsh
         run: |
           $tagVersion = "${{ github.ref_name }}" -replace '^v', ''
           $packageVersion = (Get-Content package.json | ConvertFrom-Json).version
-          $tauriVersion = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
-          $cargoVersionMatch = Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $cargoVersionMatch = Select-String -Path crates/gpui-shell/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
           if ($null -eq $cargoVersionMatch) {
-            throw "Unable to read the package version from src-tauri/Cargo.toml."
+            throw "Unable to read the package version from crates/gpui-shell/Cargo.toml."
           }
           $cargoVersion = $cargoVersionMatch.Matches[0].Groups[1].Value
-          if ($tagVersion -ne $packageVersion -or $tagVersion -ne $tauriVersion -or $tagVersion -ne $cargoVersion) {
-            throw "Tag ${{ github.ref_name }} does not match package.json ($packageVersion), tauri.conf.json ($tauriVersion), and Cargo.toml ($cargoVersion)."
+          if ($tagVersion -ne $packageVersion -or $tagVersion -ne $cargoVersion) {
+            throw "Tag ${{ github.ref_name }} does not match package.json ($packageVersion) and crates/gpui-shell/Cargo.toml ($cargoVersion)."
           }
 
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        with:
-          tagName: v__VERSION__
-          # The tag already pins the build. Use the default branch for GitHub's release metadata permission check.
-          releaseCommitish: ${{ github.event.repository.default_branch }}
-          releaseName: Krosna v__VERSION__
-          generateReleaseNotes: true
-          releaseDraft: true
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis --no-progress -y
 
-      - name: Generate updater manifest
+      - name: Build native binary and installer
         shell: pwsh
         run: |
-          $releaseNotesPath = "release-notes/${{ github.ref_name }}.md"
-          if (-not (Test-Path $releaseNotesPath)) {
-            throw "Missing curated release notes: $releaseNotesPath"
-          }
-          corepack pnpm update:manifest `
-            --notes-file $releaseNotesPath
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
+          node scripts/package-gpui.mjs
 
-      - name: Replace release updater manifest
+      - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" output/updates/latest.json --clobber
-
-      - name: Publish release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "${{ github.ref_name }}" --notes-file "release-notes/${{ github.ref_name }}.md" --draft=false --latest
-
-  # Both Krosna and older Termflow clients use the deployed mirror and its installer alias.
-  legacy-update-bridge:
-    name: Sync and verify China update mirror
-    needs: release-windows
-    if: ${{ always() && ((startsWith(github.ref, 'refs/tags/v') && needs.release-windows.result == 'success') || github.event_name == 'workflow_dispatch') }}
-    runs-on: windows-latest
-    concurrency:
-      group: krosna-update-mirror
-      cancel-in-progress: false
-      queue: max
-    steps:
-      - name: Download signed GitHub release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-          RELEASE_REPOSITORY: ${{ github.repository }}
         run: |
-          $tag = $env:RELEASE_TAG
-          if ($tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw "Invalid release tag" }
-          $latestTag = gh release view --repo $env:RELEASE_REPOSITORY --json tagName --jq .tagName
-          if ($LASTEXITCODE -ne 0 -or $latestTag -cne $tag) { throw "Only the latest public release ($latestTag) can be mirrored" }
-          $version = $tag -replace '^v', ''
-          $assets = Join-Path $env:RUNNER_TEMP "krosna-legacy-assets"
-          New-Item -ItemType Directory -Force -Path $assets | Out-Null
-          gh release download $tag --repo $env:RELEASE_REPOSITORY --pattern latest.json --dir $assets
-          if ($LASTEXITCODE -ne 0) { throw "Unable to download release manifest" }
-          $manifest = Get-Content -Raw (Join-Path $assets latest.json) | ConvertFrom-Json
-          $platform = $manifest.platforms.'windows-x86_64'
-          if ($manifest.version -ne $version -or [string]::IsNullOrWhiteSpace($platform.signature)) {
-            throw "Manifest version or Windows signature is invalid"
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          $out = "output/release-v${version}-win-x64"
+          $notes = "release-notes/${{ github.ref_name }}.md"
+          $argsList = @(
+            "release", "create", "${{ github.ref_name }}",
+            "$out/Krosna.exe",
+            "$out/Krosna-${version}-x64-Setup.exe",
+            "$out/SHA256SUMS.txt",
+            "--title", "Krosna v${version}",
+            "--latest"
+          )
+          if (Test-Path $notes) {
+            $argsList += @("--notes-file", $notes)
+          } else {
+            $argsList += "--generate-notes"
           }
-          $artifactName = [uri]::UnescapeDataString(([uri]$platform.url).Segments[-1])
-          if ($artifactName -cnotin @("Krosna_${version}_x64-setup.exe", "Termflow_${version}_x64-setup.exe")) { throw "Unexpected installer name" }
-          gh release download $tag --repo $env:RELEASE_REPOSITORY --pattern $artifactName --pattern "${artifactName}.sig" --dir $assets
-          if ($LASTEXITCODE -ne 0) { throw "Unable to download signed installer" }
-          $signature = (Get-Content -Raw (Join-Path $assets "${artifactName}.sig")).Trim()
-          if ($signature -cne $platform.signature.Trim()) { throw "Installer signature does not match manifest" }
-          $alias = "Termflow_${version}_x64-setup.exe"
-          if ($artifactName -ne $alias) {
-            Copy-Item -LiteralPath (Join-Path $assets $artifactName) -Destination (Join-Path $assets $alias)
-            Copy-Item -LiteralPath (Join-Path $assets "${artifactName}.sig") -Destination (Join-Path $assets "${alias}.sig")
-          }
-          $platform.url = "https://termflow.jianglan.online/releases/$alias"
-          $manifest | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $assets server-latest.json) -Encoding utf8
-          "LEGACY_ASSETS=$assets" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "LEGACY_INSTALLER=$alias" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-      - name: Configure update mirror SSH access
-        shell: pwsh
-        env:
-          UPDATE_DEPLOY_SSH_KEY: ${{ secrets.UPDATE_DEPLOY_SSH_KEY }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:UPDATE_DEPLOY_SSH_KEY)) { throw "UPDATE_DEPLOY_SSH_KEY is not configured" }
-          $keyPath = Join-Path $env:RUNNER_TEMP "krosna-update-deploy"
-          [System.IO.File]::WriteAllText($keyPath, $env:UPDATE_DEPLOY_SSH_KEY.Trim() + "`n", [System.Text.UTF8Encoding]::new($false))
-          icacls $keyPath /inheritance:r /grant:r "${env:USERNAME}:R" | Out-Null
-
-      - name: Deploy signed installer and mirror manifest
-        shell: pwsh
-        run: |
-          $keyPath = Join-Path $env:RUNNER_TEMP "krosna-update-deploy"
-          $knownHosts = Join-Path $env:RUNNER_TEMP "krosna-update-known-hosts"
-          $destination = "ubuntu@119.29.73.208"
-          $staging = "/home/ubuntu/termflow-update-staging"
-          $sshOptions = @("-i", $keyPath, "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=$knownHosts")
-          ssh @sshOptions $destination "mkdir -p $staging && rm -f $staging/Termflow_*_x64-setup.exe $staging/Termflow_*_x64-setup.exe.sig $staging/latest.json $staging/server-latest.json"
-          if ($LASTEXITCODE -ne 0) { throw "Unable to prepare legacy staging directory" }
-          scp @sshOptions "$env:LEGACY_ASSETS/$env:LEGACY_INSTALLER" "$env:LEGACY_ASSETS/$env:LEGACY_INSTALLER.sig" "$env:LEGACY_ASSETS/server-latest.json" "${destination}:${staging}/"
-          if ($LASTEXITCODE -ne 0) { throw "Unable to upload legacy update" }
-          ssh @sshOptions $destination "mv $staging/server-latest.json $staging/latest.json && sudo /usr/local/sbin/deploy-termflow-update"
-          if ($LASTEXITCODE -ne 0) { throw "Unable to deploy legacy update" }
-
-      - name: Verify public mirror manifest and installer
-        shell: pwsh
-        run: |
-          $mirrorUrl = "https://termflow.jianglan.online/latest.json"
-          $expected = Get-Content -Raw (Join-Path $env:LEGACY_ASSETS server-latest.json) | ConvertFrom-Json
-          $published = Invoke-RestMethod -Uri $mirrorUrl -MaximumRedirection 0 -TimeoutSec 30
-          $platform = $published.platforms.'windows-x86_64'
-          $expectedPlatform = $expected.platforms.'windows-x86_64'
-          if ($published.version -cne $expected.version -or $published.notes -cne $expected.notes -or
-              $platform.url -cne $expectedPlatform.url -or $platform.signature -cne $expectedPlatform.signature) {
-            throw "Public mirror manifest does not match the signed GitHub release"
-          }
-          $download = Join-Path $env:RUNNER_TEMP "verified-mirror-installer.exe"
-          Invoke-WebRequest -Uri $platform.url -OutFile $download -MaximumRedirection 0 -TimeoutSec 300
-          $sourceHash = (Get-FileHash -LiteralPath (Join-Path $env:LEGACY_ASSETS $env:LEGACY_INSTALLER)).Hash
-          if ((Get-FileHash -LiteralPath $download).Hash -ne $sourceHash) { throw "Mirror installer differs from GitHub release" }
-
-      - name: Remove temporary SSH key
-        if: always()
-        shell: pwsh
-        run: Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "krosna-update-deploy") -Force -ErrorAction SilentlyContinue
+          gh @argsList

@@ -12,18 +12,18 @@ static MIMO_ICON: LazyLock<String> = LazyLock::new(|| {
     format!(
         "data:image/png;base64,{}",
         STANDARD.encode(include_bytes!(
-            "../../../../../src/assets/voice-provider-icons/mimo.png"
+            "../../../assets/voice-provider-icons/mimo.png"
         ))
     )
 });
 
-const OPENAI_ICON: &str = include_str!("../../../../../src/assets/voice-provider-icons/openai.svg");
+const OPENAI_ICON: &str = include_str!("../../../assets/voice-provider-icons/openai.svg");
 
 static DASHSCOPE_ICON: LazyLock<String> = LazyLock::new(|| {
     format!(
         "data:image/x-icon;base64,{}",
         STANDARD.encode(include_bytes!(
-            "../../../../../src/assets/voice-provider-icons/dashscope.ico"
+            "../../../assets/voice-provider-icons/dashscope.ico"
         ))
     )
 });
@@ -32,7 +32,7 @@ static DEEPSEEK_ICON: LazyLock<String> = LazyLock::new(|| {
     format!(
         "data:image/x-icon;base64,{}",
         STANDARD.encode(include_bytes!(
-            "../../../../../src/assets/voice-provider-icons/deepseek.ico"
+            "../../../assets/voice-provider-icons/deepseek.ico"
         ))
     )
 });
