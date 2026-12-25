@@ -49,6 +49,7 @@ impl Notice {
 pub(crate) struct Toasts {
     items: Vec<Notice>,
     paste_progress: Option<String>,
+    update_progress: Option<String>,
     next: usize,
     timer: Option<Task<()>>,
     theme: Option<Theme>,
@@ -134,12 +135,18 @@ impl Workbench {
             .active_terminal()
             .filter(|term| term.read(cx).preparing_image())
             .and_then(|_| self.labels["links"]["clipboardImagePreparing"].as_str());
+        let update_progress = self
+            .chrome
+            .checking_update
+            .then(|| self.quick_label("checkingForUpdate"));
         let stack = self.toasts.read(cx);
         if stack.paste_progress.as_deref() != progress
+            || stack.update_progress != update_progress
             || stack.theme.is_some_and(|t| t.panel != self.theme.panel)
         {
             self.toasts.update(cx, |stack, cx| {
                 stack.paste_progress = progress.map(str::to_owned);
+                stack.update_progress = update_progress;
                 stack.theme = Some(self.theme);
                 cx.notify();
             });
@@ -263,7 +270,10 @@ impl Render for Toasts {
                     ),
             );
         }
-        if let Some(text) = &self.paste_progress {
+        for text in [&self.paste_progress, &self.update_progress]
+            .into_iter()
+            .flatten()
+        {
             layer = layer.child(
                 popup_surface(t)
                     .relative()

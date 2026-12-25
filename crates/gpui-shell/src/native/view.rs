@@ -1511,11 +1511,6 @@ impl Render for Workbench {
         });
         let conflict = self.failure.as_deref() == Some("WORKSPACE_CONFLICT");
         let status = failure
-            .or_else(|| {
-                self.chrome
-                    .checking_update
-                    .then(|| self.quick_label("checkingForUpdate"))
-            })
             .or_else(|| self.hover.clone())
             .unwrap_or_default();
         let ed = tab.path.as_ref().and_then(|p| self.editors.open.get(p));
