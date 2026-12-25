@@ -736,7 +736,8 @@
       "loading": "Antigravity 用量…",
       "pending": "等待首次额度快照",
       "unavailable": "启动 Antigravity 会话并发送消息后显示额度",
-      "unavailableShort": "用量不可用"
+      "unavailableShort": "用量不可用",
+      "claudeAndGpt": "Claude 和 GPT"
     },
     "grokUsage": {
       "title": "Grok Build 用量",
@@ -759,7 +760,7 @@
       "sessionCompact": "5 小时",
       "weeklyCompact": "周",
       "hoursCompact": "{{hours}} 小时",
-      "remaining": "{{value}}% 剩余",
+      "remaining": "剩余 {{value}}%",
       "resetCredits": "{{count}} 次速率限制重置可用",
       "resetCredits_one": "1 次速率限制重置可用",
       "resetCreditExpiresAt": "第 {{index}} 次 · {{time}} 到期",
@@ -4140,5 +4141,28 @@
     "resizeCommitHeader": "调整提交说明高度",
     "resizeHeaderHint": "上下拖动调整高度，双击恢复自适应",
     "tooManyLines": "文件超过 {{limit}} 行，暂不支持全量内联差异预览"
+  },
+  "fileCopyConfirm": {
+    "titleSingleFile": "复制 1 个文件到「{{dest}}」",
+    "titleSingleFolder": "复制 1 个文件夹到「{{dest}}」",
+    "titleMultiple": "复制 {{count}} 个项目到「{{dest}}」",
+    "subtitleSingleFile": "原文件将保留在原位置，不会移动或删除",
+    "subtitleSingleFolder": "原文件夹将保留在原位置，不会移动或删除",
+    "subtitleMultiple": "包含 {{summary}} · 原项目保留",
+    "countFiles": "{{count}} 个文件",
+    "countFolders": "{{count}} 个文件夹",
+    "folderItems": "{{count}} 项",
+    "moreItems": "另有 {{count}} 个项目未展开",
+    "totalSize": "总计 {{size}}",
+    "destination": "目标位置",
+    "conflictTitleSingle": "目标目录已存在同名文件",
+    "conflictTitleMultiple": "目标目录已存在 {{count}} 个同名项目",
+    "conflictDescription": "请选择处理方式（默认保留两者，避免覆盖现有文件）：",
+    "policyKeepBoth": "保留两者",
+    "policyOverwrite": "覆盖",
+    "policySkip": "跳过",
+    "actionSingle": "复制到此处",
+    "actionMultiple": "复制 {{count}} 项",
+    "actionContinue": "继续复制"
   }
 }

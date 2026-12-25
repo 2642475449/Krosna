@@ -736,7 +736,8 @@
       "loading": "Antigravity usage…",
       "pending": "Waiting for the first quota snapshot",
       "unavailable": "Start an Antigravity session and send a message to view quota",
-      "unavailableShort": "Usage unavailable"
+      "unavailableShort": "Usage unavailable",
+      "claudeAndGpt": "Claude and GPT"
     },
     "grokUsage": {
       "title": "Grok Build usage",
@@ -4140,5 +4141,28 @@
     "resizeCommitHeader": "Resize commit details height",
     "resizeHeaderHint": "Drag vertically to resize, double-click to auto-fit",
     "tooManyLines": "File exceeds {{limit}} lines; full inline diff preview is unavailable"
+  },
+  "fileCopyConfirm": {
+    "titleSingleFile": "Copy 1 file to \"{{dest}}\"",
+    "titleSingleFolder": "Copy 1 folder to \"{{dest}}\"",
+    "titleMultiple": "Copy {{count}} items to \"{{dest}}\"",
+    "subtitleSingleFile": "The original file will remain in place",
+    "subtitleSingleFolder": "The original folder will remain in place",
+    "subtitleMultiple": "Includes {{summary}} · originals remain in place",
+    "countFiles": "{{count}} files",
+    "countFolders": "{{count}} folders",
+    "folderItems": "{{count}} items",
+    "moreItems": "{{count}} more items not shown",
+    "totalSize": "Total {{size}}",
+    "destination": "Destination",
+    "conflictTitleSingle": "A file with the same name already exists",
+    "conflictTitleMultiple": "{{count}} items with the same name already exist",
+    "conflictDescription": "Choose how to handle conflicts (defaults to keeping both):",
+    "policyKeepBoth": "Keep both",
+    "policyOverwrite": "Replace",
+    "policySkip": "Skip",
+    "actionSingle": "Copy here",
+    "actionMultiple": "Copy {{count}} items",
+    "actionContinue": "Continue copy"
   }
 }

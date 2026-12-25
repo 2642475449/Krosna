@@ -740,6 +740,7 @@ impl Workbench {
                     },
                 ],
                 default_action: 1,
+                copy: None,
             },
             cx,
         );

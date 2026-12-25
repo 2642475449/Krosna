@@ -234,6 +234,7 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         "max" => r#"<rect x="4" y="4" width="16" height="16"/>"#,
         "restore" => r#"<path d="M7 4h13v13M4 7h13v13H4z"/>"#,
         "file" => r#"<path d="M6 2h8l5 5v15H6ZM14 2v6h5"/>"#,
+        "folder" => r#"<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>"#,
         "diff" => {
             r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M12 10v6M9 13h6M9 18h6"/>"#
         }

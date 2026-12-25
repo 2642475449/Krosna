@@ -736,7 +736,8 @@
       "loading": "Antigravity 使用量…",
       "pending": "最初の割り当てスナップショットを待機中",
       "unavailable": "Antigravity セッションを開始してメッセージを送信すると割り当てを表示します",
-      "unavailableShort": "使用量を取得できません"
+      "unavailableShort": "使用量を取得できません",
+      "claudeAndGpt": "Claude と GPT"
     },
     "grokUsage": {
       "title": "Grok Build 使用量",
@@ -4140,5 +4141,28 @@
     "resizeCommitHeader": "コミット詳細の高さを調整",
     "resizeHeaderHint": "上下にドラッグして高さを調整、ダブルクリックで自動調整",
     "tooManyLines": "ファイルが {{limit}} 行を超えているため、インライン差分プレビューを表示できません"
+  },
+  "fileCopyConfirm": {
+    "titleSingleFile": "「{{dest}}」に 1 個のファイルをコピー",
+    "titleSingleFolder": "「{{dest}}」に 1 個のフォルダをコピー",
+    "titleMultiple": "「{{dest}}」に {{count}} 個の項目をコピー",
+    "subtitleSingleFile": "元のファイルはそのまま残ります（移動・削除されません）",
+    "subtitleSingleFolder": "元のフォルダはそのまま残ります（移動・削除されません）",
+    "subtitleMultiple": "{{summary}} · 元の項目はそのまま残ります",
+    "countFiles": "ファイル {{count}} 個",
+    "countFolders": "フォルダ {{count}} 個",
+    "folderItems": "{{count}} 項目",
+    "moreItems": "ほか {{count}} 項目は折りたたまれています",
+    "totalSize": "合計 {{size}}",
+    "destination": "コピー先",
+    "conflictTitleSingle": "同名のファイルが既に存在します",
+    "conflictTitleMultiple": "同名の項目が {{count}} 件既に存在します",
+    "conflictDescription": "処理方法を選択してください（既定では両方保持）：",
+    "policyKeepBoth": "両方保持",
+    "policyOverwrite": "上書き",
+    "policySkip": "スキップ",
+    "actionSingle": "ここにコピー",
+    "actionMultiple": "{{count}} 件をコピー",
+    "actionContinue": "コピーを続行"
   }
 }

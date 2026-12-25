@@ -34,8 +34,11 @@ pub(crate) struct Snapshot {
 }
 struct Window {
     name: String,
+    scope: Option<String>,
+    period_key: Option<String>,
     minutes: u32,
     remaining: u8,
+    reset_at: Option<i64>,
     reset: Option<String>,
 }
 fn percent(v: f64) -> u8 {
@@ -44,9 +47,65 @@ fn percent(v: f64) -> u8 {
 fn date(ms: i64) -> Option<String> {
     chrono::DateTime::from_timestamp_millis(ms).map(|d| {
         d.with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M")
+            .format("%Y-%m-%d %H:%M:%S")
             .to_string()
     })
+}
+fn parse_reset_ms(raw: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|d| d.timestamp_millis())
+}
+fn format_window_title(
+    w: &Window,
+    agent: &serde_json::Value,
+    quota: &serde_json::Value,
+    common: &serde_json::Value,
+) -> String {
+    let label = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    if let (Some(scope), Some(period_key)) = (&w.scope, &w.period_key) {
+        let localized_scope = match scope.as_str() {
+            "Claude and GPT" => {
+                let s = label(&agent["claudeAndGpt"]);
+                if s.is_empty() { scope.clone() } else { s }
+            }
+            _ => scope.clone(),
+        };
+        let localized_period = match period_key.as_str() {
+            "session" => label(&common["session"]),
+            "weekly" => label(&common["weekly"]),
+            "monthly" => label(&quota["monthly"]),
+            _ => String::new(),
+        };
+        let right = if localized_period.is_empty() {
+            period_key.as_str()
+        } else {
+            localized_period.as_str()
+        };
+        return format!("{localized_scope} · {right}");
+    }
+    let period = match w.minutes {
+        0 => String::new(),
+        10080 => label(&quota["weekly"]),
+        43200 => label(&quota["monthly"]),
+        n if n % 1440 == 0 => label(&quota["days"]).replace("{{value}}", &(n / 1440).to_string()),
+        n if n % 60 == 0 => label(&quota["hours"]).replace("{{value}}", &(n / 60).to_string()),
+        n => label(&quota["minutes"]).replace("{{value}}", &n.to_string()),
+    };
+    if period.is_empty() {
+        w.name.clone()
+    } else {
+        format!("{} {period}", w.name).trim().to_string()
+    }
+}
+fn format_reset_time(
+    reset_at: Option<i64>,
+    raw: Option<&str>,
+    common: &serde_json::Value,
+) -> Option<String> {
+    let label = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    let formatted = reset_at.and_then(date).or_else(|| raw.map(str::to_owned));
+    formatted.map(|t| label(&common["resetsAt"]).replace("{{time}}", &t))
 }
 impl Snapshot {
     pub fn rings(&self) -> Vec<(String, u8)> {
@@ -88,11 +147,21 @@ impl Snapshot {
                     String::new()
                 }
             });
+            let reset_at = w
+                .resets_at
+                .or_else(|| w.reset_description.as_deref().and_then(parse_reset_ms));
             self.windows.push(Window {
                 name: format!("{prefix}{name}"),
+                scope: None,
+                period_key: None,
                 minutes: w.window_minutes,
                 remaining: percent(100. - w.used_percent),
-                reset: w.resets_at.and_then(date).or(w.reset_description),
+                reset_at,
+                reset: if reset_at.is_some() {
+                    None
+                } else {
+                    w.reset_description
+                },
             });
         }
     }
@@ -144,11 +213,19 @@ pub(crate) fn read(agent: Agent, force: bool) -> Snapshot {
         Agent::Antigravity => {
             let q = load!(crate::antigravity_usage::query_usage(now, Some(force)));
             for w in q.windows {
+                let reset_at = w.reset_description.as_deref().and_then(parse_reset_ms);
                 data.windows.push(Window {
                     name: format!("{} · {}", w.scope, w.window),
+                    scope: Some(w.scope),
+                    period_key: Some(w.window),
                     minutes: 0,
                     remaining: percent(w.remaining_percent),
-                    reset: w.reset_description,
+                    reset_at,
+                    reset: if reset_at.is_some() {
+                        None
+                    } else {
+                        w.reset_description
+                    },
                 });
             }
         }
@@ -162,9 +239,12 @@ pub(crate) fn read(agent: Agent, force: bool) -> Snapshot {
             {
                 data.windows.push(Window {
                     name: agent.name().into(),
+                    scope: None,
+                    period_key: None,
                     minutes: 0,
                     remaining: percent(100. - v),
-                    reset: q.expires_at.and_then(date),
+                    reset_at: q.expires_at,
+                    reset: None,
                 });
             }
             if let Some(v) = q.user_quota.and_then(|b| b.remaining) {
@@ -442,23 +522,8 @@ impl Workbench {
         }
         for w in &d.windows {
             let v = w.remaining;
-            let period = match w.minutes {
-                0 => String::new(),
-                10080 => label(&quota["weekly"]),
-                43200 => label(&quota["monthly"]),
-                n if n % 1440 == 0 => {
-                    label(&quota["days"]).replace("{{value}}", &(n / 1440).to_string())
-                }
-                n if n % 60 == 0 => {
-                    label(&quota["hours"]).replace("{{value}}", &(n / 60).to_string())
-                }
-                n => label(&quota["minutes"]).replace("{{value}}", &n.to_string()),
-            };
-            let title = if period.is_empty() {
-                w.name.clone()
-            } else {
-                format!("{} {period}", w.name).trim().to_string()
-            };
+            let title = format_window_title(w, agent, quota, common);
+            let reset_text = format_reset_time(w.reset_at, w.reset.as_deref(), common);
             body = body.child(
                 crate::ui::col()
                     .gap_2()
@@ -492,13 +557,8 @@ impl Workbench {
                                 }),
                         ),
                     )
-                    .when_some(w.reset.as_ref(), |el, r| {
-                        el.child(
-                            div()
-                                .text_color(t.muted)
-                                .text_size(px(11.))
-                                .child(label(&common["resetsAt"]).replace("{{time}}", r)),
-                        )
+                    .when_some(reset_text, |el, r| {
+                        el.child(div().text_color(t.muted).text_size(px(11.)).child(r))
                     }),
             );
         }
@@ -615,4 +675,73 @@ fn distinguishes_zero_and_missing_quota() {
     assert!(Snapshot::default().rings().is_empty());
     assert_eq!(ORDER.iter().filter(|&&a| key(a).is_some()).count(), 6);
     assert!(key(Agent::PowerShell).is_none());
+}
+
+#[test]
+fn localizes_antigravity_labels_and_reset_timestamps() {
+    let agent = serde_json::json!({ "claudeAndGpt": "Claude 和 GPT" });
+    let quota = serde_json::json!({ "monthly": "每月" });
+    let common = serde_json::json!({
+        "session": "会话",
+        "weekly": "每周",
+        "resetsSoon": "即将重置",
+        "resetsInMinutes": "{{minutes}} 分钟后重置",
+        "resetsInHours": "{{hours}} 小时后重置",
+        "resetsInHoursMinutes": "{{hours}} 小时 {{minutes}} 分钟后重置",
+        "resetsAt": "{{time}} 重置",
+    });
+
+    let gemini = Window {
+        name: "Gemini · session".into(),
+        scope: Some("Gemini".into()),
+        period_key: Some("session".into()),
+        minutes: 0,
+        remaining: 88,
+        reset_at: parse_reset_ms("2026-12-25T07:37:15Z"),
+        reset: None,
+    };
+    assert_eq!(format_window_title(&gemini, &agent, &quota, &common), "Gemini · 会话");
+
+    let claude = Window {
+        name: "Claude and GPT · weekly".into(),
+        scope: Some("Claude and GPT".into()),
+        period_key: Some("weekly".into()),
+        minutes: 0,
+        remaining: 100,
+        reset_at: None,
+        reset: None,
+    };
+    assert_eq!(
+        format_window_title(&claude, &agent, &quota, &common),
+        "Claude 和 GPT · 每周"
+    );
+
+    let future = Window {
+        name: "New · custom".into(),
+        scope: Some("New".into()),
+        period_key: Some("custom".into()),
+        minutes: 0,
+        remaining: 50,
+        reset_at: None,
+        reset: None,
+    };
+    assert_eq!(
+        format_window_title(&future, &agent, &quota, &common),
+        "New · custom"
+    );
+
+    let at = parse_reset_ms("2026-12-25T07:37:15Z").unwrap();
+    let expected = chrono::DateTime::from_timestamp_millis(at)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    assert_eq!(
+        format_reset_time(Some(at), None, &common),
+        Some(format!("{expected} 重置"))
+    );
+    assert_eq!(
+        format_reset_time(None, Some("tomorrow"), &common).as_deref(),
+        Some("tomorrow 重置")
+    );
 }

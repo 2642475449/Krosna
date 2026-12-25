@@ -551,7 +551,7 @@ impl Workbench {
         self.changed(cx);
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key == "escape" && cx.stop_active_drag(w) {
+        if e.keystroke.key == "escape" && (cx.stop_active_drag(w) || self.cancel_tree_drag(cx)) {
             cx.stop_propagation();
             w.prevent_default();
             return;

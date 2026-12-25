@@ -728,8 +728,15 @@ impl Workbench {
                                 .pr(px(6.))
                                 .join_rows("file-row", i, background, t.hover)
                                 .when_some(color_bg, |d, color| d.bg(color))
+                                .border_1()
+                                .border_color(if this.chrome.files.target.as_ref() == Some(&path) {
+                                    crate::ui::mix_color(t.panel, t.accent, 0.72)
+                                } else {
+                                    gpui::rgba(0x00000000).into()
+                                })
                                 .when(this.chrome.files.target.as_ref() == Some(&path), |d| {
-                                    d.border_1().border_color(t.accent)
+                                    d.bg(crate::ui::mix_color(t.panel, t.accent, 0.14))
+                                        .rounded_md()
                                 })
                                 .gap(px(5.))
                                 .h(px(24.))
@@ -794,6 +801,7 @@ impl Workbench {
         .mb(px(8.))
         .flex_1()
         .min_h_0();
+        let root_drop = self.chrome.files.target.as_ref() == Some(&self.project.root);
         rect(r)
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, w, cx| {
                 this.external_drop(paths, this.project.root.clone(), w, cx)
@@ -801,10 +809,18 @@ impl Workbench {
             .flex()
             .flex_col()
             .p(px(12.))
-            .bg(t.panel)
+            .bg(if root_drop {
+                crate::ui::mix_color(t.panel, t.accent, 0.045)
+            } else {
+                t.panel
+            })
             .rounded_lg()
             .border_1()
-            .border_color(t.card_border)
+            .border_color(if root_drop {
+                crate::ui::mix_color(t.card_border, t.accent, 0.65)
+            } else {
+                t.card_border
+            })
             .child(nav)
             .when_some(
                 self.listing
@@ -1649,6 +1665,90 @@ impl Render for Workbench {
                     .border_1()
                     .border_color(t.accent),
             )
+        }
+        if let Some(preview) = &self.chrome.files.drag_preview {
+            let label = name(&preview.path);
+            let target_dir = self.chrome.files.target.as_ref();
+            let dest_label = if preview.target_terminal {
+                Some(("terminal", self.labels["terminal"].as_str().unwrap_or("Terminal").to_owned()))
+            } else {
+                target_dir.map(|dir| {
+                    let dir_name = if dir == &self.project.root {
+                        name(&self.project.root)
+                    } else {
+                        name(dir)
+                    };
+                    ("files", dir_name)
+                })
+            };
+            let has_dest = dest_label.is_some();
+            let copy_mode = preview.copy && !preview.target_terminal;
+            let px_x = (preview.x + 14.).min((width - 260.).max(0.));
+            let px_y = (preview.y + 12.).min((height - 64.).max(0.));
+            let copy_text = self.labels["copy"].as_str().unwrap_or("Copy");
+            let header = row()
+                .gap(px(6.))
+                .child(crate::file_icons::icon(
+                    &preview.path,
+                    preview.is_dir,
+                    false,
+                    t,
+                ))
+                .child(
+                    div()
+                        .max_w(px(180.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.text)
+                        .child(label),
+                )
+                .when(preview.count > 1, |d| {
+                    d.child(crate::ui::count_badge(t, preview.count))
+                })
+                .when(copy_mode, |d| {
+                    d.child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded_sm()
+                            .bg(crate::ui::mix_color(t.panel, t.accent, 0.14))
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.accent)
+                            .child(format!("+ {copy_text}")),
+                    )
+                });
+            let chip = crate::ui::popup_surface(t)
+                .absolute()
+                .left(px(px_x))
+                .top(px(px_y))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded_lg()
+                .border_color(if has_dest {
+                    crate::ui::mix_color(t.border, t.accent, 0.5)
+                } else {
+                    t.border
+                })
+                .child(header)
+                .when_some(dest_label, |d, (icon_name, dest)| {
+                    d.child(
+                        row()
+                            .gap(px(4.))
+                            .pt(px(3.))
+                            .border_t_1()
+                            .border_color(crate::ui::mix_color(t.panel, t.border, 0.6))
+                            .text_size(px(11.))
+                            .text_color(t.accent)
+                            .child(symbol(icon_name, 11.))
+                            .child(div().max_w(px(210.)).truncate().child(format!("→ {dest}"))),
+                    )
+                });
+            root = root.child(chip);
         }
         let mut root = root
             .child(bar)

@@ -406,6 +406,7 @@ impl Workbench {
                 cancel,
                 actions,
                 default_action,
+                copy: None,
             },
             cx,
         );
@@ -785,6 +786,7 @@ fn diff_child_hides_for_confirm_and_modal_overlays() {
         cancel: "cancel".into(),
         actions: vec![],
         default_action: 0,
+        copy: None,
     });
     assert!(!diff_child_visible(&chrome, false, false, false));
     chrome.confirm = None;

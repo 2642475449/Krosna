@@ -777,6 +777,7 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
         cancel: "cancel".into(),
         actions: vec![],
         default_action: 0,
+        copy: None,
     });
     assert!(editor_obscures_overlay(&chrome, false));
     chrome.confirm = None;

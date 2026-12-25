@@ -20,6 +20,52 @@ pub(super) mod core {
                 .map(PathBuf::from),
         )
     }
+    pub(super) fn import_with_policy(
+        root: &Path,
+        source: &Path,
+        dir: &Path,
+        policy: crate::confirm::CopyConflictPolicy,
+    ) -> Result<Option<PathBuf>, String> {
+        if matches!(policy, crate::confirm::CopyConflictPolicy::KeepBoth) {
+            return import(root, source, dir);
+        }
+        let target = resolve_create_parent_path(root, &display_path(dir))?;
+        if fs::symlink_metadata(source).is_err() {
+            return Ok(None);
+        }
+        reject_copy_link(source)?;
+        let normalized_source = normalize_input_path(&display_path(source));
+        if normalized_source.is_dir() && target.starts_with(&normalized_source) {
+            return Err("不能复制文件夹到其自身或子目录".to_string());
+        }
+        let file_name = normalized_source
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if file_name.is_empty() {
+            return Ok(None);
+        }
+        let dest = target.join(&file_name);
+        if let Ok(existing) = fs::symlink_metadata(&dest) {
+            if matches!(policy, crate::confirm::CopyConflictPolicy::Skip) {
+                return Ok(None);
+            }
+            if normalized_source == dest {
+                return Ok(Some(dest));
+            }
+            if existing.is_dir() && !existing.file_type().is_symlink() {
+                fs::remove_dir_all(&dest).map_err(|e| format!("覆盖目录失败: {}", e))?;
+            } else {
+                fs::remove_file(&dest).map_err(|e| format!("覆盖文件失败: {}", e))?;
+            }
+        }
+        if normalized_source.is_dir() {
+            copy_directory_recursive(&normalized_source, &dest)?;
+        } else {
+            fs::copy(&normalized_source, &dest).map_err(|e| format!("复制文件失败: {}", e))?;
+        }
+        Ok(Some(dest))
+    }
 }
 
 use super::Workbench;
@@ -326,12 +372,24 @@ fn shared_file_operations() -> Result<(), String> {
 }
 
 use std::collections::BTreeSet;
+#[derive(Clone, Debug)]
+pub(super) struct DragPreview {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub count: usize,
+    pub x: f32,
+    pub y: f32,
+    pub copy: bool,
+    pub target_terminal: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Selection {
     pub selected: BTreeSet<PathBuf>,
     anchor: Option<PathBuf>,
     pub error: Option<String>,
     pub target: Option<PathBuf>,
+    pub drag_preview: Option<DragPreview>,
     gesture: Option<Gesture>,
     pub marquee: Option<(f32, f32, f32, f32)>,
     pub suppress: bool,
@@ -341,6 +399,35 @@ pub(super) struct Selection {
     pub(super) waiting: std::collections::HashMap<usize, (gpui::Task<()>, bool)>,
     pub watch: Option<notify::RecommendedWatcher>,
     watched: BTreeSet<PathBuf>,
+}
+
+fn resolve_drop_target(
+    rows: &[(PathBuf, bool)],
+    root: &Path,
+    dragged: &[PathBuf],
+    row_index: Option<usize>,
+    copy: bool,
+) -> Option<PathBuf> {
+    if dragged.is_empty() {
+        return None;
+    }
+    let dir = match row_index.and_then(|i| rows.get(i)) {
+        Some((path, true)) => path.as_path(),
+        Some((path, false)) => path.parent().unwrap_or(root),
+        None => root,
+    };
+    let has_valid = dragged
+        .iter()
+        .any(|p| !dir.starts_with(p) && (copy || p.parent() != Some(dir)));
+    has_valid.then(|| dir.to_owned())
+}
+
+fn filter_drop_sources(dragged: &[PathBuf], dir: &Path, copy: bool) -> Vec<PathBuf> {
+    dragged
+        .iter()
+        .filter(|p| !dir.starts_with(p) && (copy || p.parent() != Some(dir)))
+        .cloned()
+        .collect()
 }
 mod preview;
 pub(super) use preview::TreePreview;
@@ -389,6 +476,18 @@ impl Selection {
     }
 }
 impl Workbench {
+    pub(super) fn cancel_tree_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let f = &mut self.chrome.files;
+        let had = f.gesture.take().is_some()
+            | f.target.take().is_some()
+            | f.drag_preview.take().is_some()
+            | f.marquee.take().is_some();
+        if had {
+            f.suppress = false;
+            cx.notify();
+        }
+        had
+    }
     pub(super) fn tree_down(
         &mut self,
         i: Option<usize>,
@@ -402,6 +501,7 @@ impl Workbench {
         f.suppress = false;
         f.gesture = None;
         f.target = None;
+        f.drag_preview = None;
         f.marquee = None;
         let m = e.modifiers;
         let origin = if let Some(i) = i.filter(|_| !m.alt) {
@@ -433,6 +533,7 @@ impl Workbench {
             f.gesture = None;
             f.marquee = None;
             f.target = None;
+            f.drag_preview = None;
             cx.notify();
             return;
         }
@@ -449,7 +550,49 @@ impl Workbench {
         let bottom = top + f32::from(b.size.height);
         let offset = f32::from(h.offset().y);
         let row = |v: f32| ((v - top - offset) / 24.).floor().max(0.) as usize;
-        if g.origin.is_none() {
+        if let Some(origin) = g.origin.clone() {
+            let copy = e.modifiers.control;
+            let dragged = f.targets(&origin);
+            let is_dir = self.rows.iter().find(|r| r.0 == origin).is_some_and(|r| r.1);
+            let target = if b.contains(&e.position) {
+                let raw = ((y - top - offset) / 24.).floor();
+                let row_index = (raw >= 0.)
+                    .then_some(raw as usize)
+                    .filter(|&i| i < self.rows.len());
+                resolve_drop_target(&self.rows, &self.project.root, &dragged, row_index, copy)
+            } else {
+                None
+            };
+            let target_terminal = if target.is_none() {
+                let m = &self.project.model;
+                let docks = &self.chrome.docks;
+                let registry = self.terminals.get(&self.project.root);
+                m.panes
+                    .iter()
+                    .filter_map(|p| p.tab().session)
+                    .chain(docks.open[1].then_some(docks.session[1]).flatten())
+                    .chain(docks.open[0].then_some(docks.active_aux_session()).flatten())
+                    .any(|id| {
+                        registry
+                            .and_then(|r| r.get(&id))
+                            .is_some_and(|term| term.read(cx).contains(e.position))
+                    })
+            } else {
+                false
+            };
+            let f = &mut self.chrome.files;
+            f.target = target;
+            f.drag_preview = Some(DragPreview {
+                path: origin,
+                is_dir,
+                count: dragged.len(),
+                x,
+                y,
+                copy,
+                target_terminal,
+            });
+        } else {
+            f.drag_preview = None;
             let y = y.clamp(top, bottom);
             let x = x.clamp(b.origin.x.into(), (b.origin.x + b.size.width).into());
             f.marquee = Some((sx.min(x), sy.min(y), (sx - x).abs(), (sy - y).abs()));
@@ -461,20 +604,6 @@ impl Workbench {
                     .skip(row(sy.min(y)))
                     .map(|r| r.0.clone()),
             );
-        } else {
-            f.target = if b.contains(&e.position) {
-                let dir = match self.rows.get(row(y)) {
-                    Some((path, true)) => path.as_path(),
-                    Some((path, false)) => path.parent().unwrap_or(&self.project.root),
-                    None => &self.project.root,
-                };
-                (!f.selected.iter().any(|p| {
-                    dir.starts_with(p) || (!e.modifiers.control && p.parent() == Some(dir))
-                }))
-                .then(|| dir.to_owned())
-            } else {
-                None
-            };
         }
         cx.notify()
     }
@@ -487,6 +616,7 @@ impl Workbench {
         let f = &mut self.chrome.files;
         let Some(g) = f.gesture.take() else { return };
         f.marquee = None;
+        f.drag_preview = None;
         if g.moved && f.target.is_none() {
             if let Some(path) = g.origin.as_ref() {
                 let paths = f.targets(path);
@@ -510,19 +640,29 @@ impl Workbench {
                 }
             }
         }
-        if let (Some(path), Some(dir)) = (g.origin, f.target.take()) {
-            if g.moved
-                && self
-                    .chrome
-                    .tree_scroll
-                    .0
-                    .borrow()
-                    .base_handle
-                    .bounds()
-                    .contains(&e.position)
-            {
-                let paths = f.targets(&path);
-                self.batch_entries(paths, Some(dir), !e.modifiers.control, cx)
+        if let (Some(path), Some(_)) = (g.origin, f.target.take()) {
+            let (inside, row_index) = {
+                let state = self.chrome.tree_scroll.0.borrow();
+                let b = state.base_handle.bounds();
+                let top = f32::from(b.origin.y);
+                let offset = f32::from(state.base_handle.offset().y);
+                let raw = ((f32::from(e.position.y) - top - offset) / 24.).floor();
+                let idx = (raw >= 0.)
+                    .then_some(raw as usize)
+                    .filter(|&i| i < self.rows.len());
+                (b.contains(&e.position), idx)
+            };
+            if g.moved && inside {
+                let copy = e.modifiers.control;
+                let dragged = self.chrome.files.targets(&path);
+                if let Some(dir) =
+                    resolve_drop_target(&self.rows, &self.project.root, &dragged, row_index, copy)
+                {
+                    let paths = filter_drop_sources(&dragged, &dir, copy);
+                    if !paths.is_empty() {
+                        self.batch_entries(paths, Some(dir), !copy, cx)
+                    }
+                }
             }
         }
         cx.notify()
@@ -698,7 +838,60 @@ impl Workbench {
     }
 }
 
+fn format_file_size(bytes: u64) -> String {
+    const KB: f64 = 1024.;
+    const MB: f64 = 1024. * 1024.;
+    const GB: f64 = 1024. * 1024. * 1024.;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        if b >= 100. * KB {
+            format!("{:.0} KB", b / KB)
+        } else {
+            format!("{:.1} KB", b / KB)
+        }
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn copy_dest_labels(root: &Path, dir: &Path) -> (String, String) {
+    let root_name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| root.display().to_string());
+    let dest_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| root_name.clone());
+    let rel = dir
+        .strip_prefix(root)
+        .ok()
+        .map(|p| {
+            let s = p.to_string_lossy().replace('\\', "/");
+            if s.is_empty() {
+                format!("{root_name} /")
+            } else {
+                format!("{s} /")
+            }
+        })
+        .unwrap_or_else(|| format!("{dest_name} /"));
+    (dest_name, rel)
+}
+
 impl Workbench {
+    fn copy_confirm_label(&self, key: &str) -> String {
+        self.labels["fileCopyConfirm"][key]
+            .as_str()
+            .unwrap_or(key)
+            .to_owned()
+    }
+
     pub(super) fn external_drop(
         &mut self,
         paths: &gpui::ExternalPaths,
@@ -711,35 +904,135 @@ impl Workbench {
             return;
         }
         let sources: Vec<_> = paths.0.iter().cloned().collect();
-        let detail = format!(
-            "{}\n→ {}",
-            sources
-                .iter()
+        let mut file_count = 0usize;
+        let mut folder_count = 0usize;
+        let mut conflict_count = 0usize;
+        let mut total_bytes = 0u64;
+        let mut has_file_size = false;
+        let mut items = Vec::new();
+        for source in &sources {
+            let meta = std::fs::symlink_metadata(source).ok();
+            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            let name = source
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| source.display().to_string());
+            let parent = source
+                .parent()
                 .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            dir.display()
-        );
-        let copy_label = self.t("copy");
+                .unwrap_or_default();
+            let conflict = source
+                .file_name()
+                .is_some_and(|n| std::fs::symlink_metadata(dir.join(n)).is_ok());
+            if conflict {
+                conflict_count += 1;
+            }
+            let size_label = if is_dir {
+                folder_count += 1;
+                let count = std::fs::read_dir(source)
+                    .ok()
+                    .map(|it| it.count())
+                    .unwrap_or(0);
+                self.copy_confirm_label("folderItems")
+                    .replace("{{count}}", &count.to_string())
+            } else {
+                file_count += 1;
+                let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                total_bytes = total_bytes.saturating_add(len);
+                has_file_size = true;
+                format_file_size(len)
+            };
+            if items.len() < 3 {
+                items.push(crate::confirm::CopyConfirmItem {
+                    name,
+                    parent,
+                    size_label,
+                    is_dir,
+                    conflict,
+                });
+            }
+        }
+        let total_count = sources.len();
+        let (dest_name, dest_display) = copy_dest_labels(&self.project.root, &dir);
+        let title = if total_count == 1 {
+            let key = if folder_count == 1 {
+                "titleSingleFolder"
+            } else {
+                "titleSingleFile"
+            };
+            self.copy_confirm_label(key).replace("{{dest}}", &dest_name)
+        } else {
+            self.copy_confirm_label("titleMultiple")
+                .replace("{{count}}", &total_count.to_string())
+                .replace("{{dest}}", &dest_name)
+        };
+        let subtitle = if total_count == 1 {
+            let key = if folder_count == 1 {
+                "subtitleSingleFolder"
+            } else {
+                "subtitleSingleFile"
+            };
+            self.copy_confirm_label(key)
+        } else {
+            let mut parts = Vec::new();
+            if file_count > 0 {
+                parts.push(
+                    self.copy_confirm_label("countFiles")
+                        .replace("{{count}}", &file_count.to_string()),
+                );
+            }
+            if folder_count > 0 {
+                parts.push(
+                    self.copy_confirm_label("countFolders")
+                        .replace("{{count}}", &folder_count.to_string()),
+                );
+            }
+            self.copy_confirm_label("subtitleMultiple")
+                .replace("{{summary}}", &parts.join("、"))
+        };
+        let confirm_label = if conflict_count > 0 {
+            self.copy_confirm_label("actionContinue")
+        } else if total_count == 1 {
+            self.copy_confirm_label("actionSingle")
+        } else {
+            self.copy_confirm_label("actionMultiple")
+                .replace("{{count}}", &total_count.to_string())
+        };
         let cancel = self.t("cancel");
+        let policy = std::rc::Rc::new(std::cell::Cell::new(
+            crate::confirm::CopyConflictPolicy::KeepBoth,
+        ));
+        let policy_run = policy.clone();
+        let copy_spec = crate::confirm::CopyConfirm {
+            title: title.clone(),
+            subtitle,
+            items,
+            total_count,
+            conflict_count,
+            total_size_label: has_file_size.then(|| format_file_size(total_bytes)),
+            dest_display,
+            dest_full: dir.display().to_string(),
+            policy,
+        };
         let epoch = self.epoch;
         let root = self.project.root.clone();
-        self.show_confirm(
-            copy_label.clone(),
-            Some(detail),
+        self.show_copy_confirm(
+            copy_spec,
             cancel,
-            copy_label,
-            crate::confirm::ConfirmTone::Primary,
+            confirm_label,
             move |this, _, cx| {
                 if this.epoch != epoch {
                     return;
                 }
+                let chosen = policy_run.get();
                 this.run_entries(
                     move || {
                         sources
                             .into_iter()
                             .map(|source| {
-                                let result = core::import(&root, &source, &dir);
+                                let result =
+                                    core::import_with_policy(&root, &source, &dir, chosen);
                                 (source, result, false)
                             })
                             .collect()
@@ -751,6 +1044,130 @@ impl Workbench {
         );
     }
 }
+#[test]
+fn copy_confirm_helpers_and_policies() {
+    assert_eq!(format_file_size(0), "0 B");
+    assert_eq!(format_file_size(512), "512 B");
+    assert_eq!(format_file_size(1536), "1.5 KB");
+    assert_eq!(format_file_size(250 * 1024), "250 KB");
+    assert_eq!(format_file_size(2 * 1024 * 1024), "2.0 MB");
+
+    let root = PathBuf::from(if cfg!(windows) { r"E:\work\Termflow" } else { "/work/Termflow" });
+    let (name, rel) = copy_dest_labels(&root, &root);
+    assert_eq!(name, "Termflow");
+    assert_eq!(rel, "Termflow /");
+    let sub = root.join("crates").join("assets");
+    let (name, rel) = copy_dest_labels(&root, &sub);
+    assert_eq!(name, "assets");
+    assert_eq!(rel, "crates/assets /");
+
+    let base = std::env::temp_dir().join(format!(
+        "krosna-copy-policy-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let src_dir = base.join("src");
+    let proj_dir = base.join("proj");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    let source = src_dir.join("note.txt");
+    let dest = proj_dir.join("note.txt");
+    std::fs::write(&source, "new").unwrap();
+    std::fs::write(&dest, "old").unwrap();
+
+    // Skip keeps existing file untouched and returns Ok(None).
+    let skipped =
+        core::import_with_policy(&proj_dir, &source, &proj_dir, crate::confirm::CopyConflictPolicy::Skip)
+            .unwrap();
+    assert!(skipped.is_none());
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old");
+
+    // KeepBoth creates a unique sibling copy and preserves existing file.
+    let kept = core::import_with_policy(
+        &proj_dir,
+        &source,
+        &proj_dir,
+        crate::confirm::CopyConflictPolicy::KeepBoth,
+    )
+    .unwrap()
+    .expect("keep both copy path");
+    assert_ne!(kept, dest);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
+
+    // Overwrite replaces existing file contents.
+    let replaced = core::import_with_policy(
+        &proj_dir,
+        &source,
+        &proj_dir,
+        crate::confirm::CopyConflictPolicy::Overwrite,
+    )
+    .unwrap()
+    .expect("overwrite path");
+    assert_eq!(replaced, dest);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn drop_target_resolution_and_source_filtering() {
+    let root = PathBuf::from("project");
+    let docs = root.join("docs");
+    let scripts = root.join("scripts");
+    let readme = root.join("README.md");
+    let guide = docs.join("guide.md");
+    let rows = vec![
+        (docs.clone(), true),
+        (guide.clone(), false),
+        (scripts.clone(), true),
+        (readme.clone(), false),
+    ];
+
+    // Dragging a root file onto a folder highlights and targets that folder.
+    assert_eq!(
+        resolve_drop_target(&rows, &root, std::slice::from_ref(&readme), Some(0), false),
+        Some(docs.clone())
+    );
+    // Dragging a root file onto a file inside docs targets docs.
+    assert_eq!(
+        resolve_drop_target(&rows, &root, std::slice::from_ref(&readme), Some(1), false),
+        Some(docs.clone())
+    );
+    // Dragging a root file onto empty space (root) in move mode is a no-op.
+    assert_eq!(
+        resolve_drop_target(&rows, &root, std::slice::from_ref(&readme), None, false),
+        None
+    );
+    // In copy mode (Ctrl), dragging a root file onto root is allowed.
+    assert_eq!(
+        resolve_drop_target(&rows, &root, std::slice::from_ref(&readme), None, true),
+        Some(root.clone())
+    );
+    // Dragging a nested file onto empty space targets root.
+    assert_eq!(
+        resolve_drop_target(&rows, &root, std::slice::from_ref(&guide), None, false),
+        Some(root.clone())
+    );
+    // Dragging a folder into itself is blocked.
+    assert_eq!(
+        resolve_drop_target(&rows, &root, std::slice::from_ref(&docs), Some(0), false),
+        None
+    );
+    // Multi-selection with one item already in docs still allows moving the other item into docs.
+    let multi = vec![guide.clone(), readme.clone()];
+    assert_eq!(
+        resolve_drop_target(&rows, &root, &multi, Some(0), false),
+        Some(docs.clone())
+    );
+    assert_eq!(
+        filter_drop_sources(&multi, &docs, false),
+        vec![readme.clone()]
+    );
+    assert_eq!(filter_drop_sources(&multi, &docs, true), multi);
+}
+
 #[test]
 fn selection_ranges_and_descendants() {
     let rows = vec![
