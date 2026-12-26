@@ -294,6 +294,21 @@ impl Workbench {
                     p.pending -= 1;
                     if p.pending == 0 {
                         p.checked = Some(chrono::Local::now().format("%H:%M:%S").to_string());
+                        if this.onboarding.open
+                            && !this.onboarding.auto_default_applied
+                            && this.agent_panel.default_agent().is_none()
+                        {
+                            if let Some(first) = (0..ORDER.len()).find(|&idx| {
+                                this.agent_panel.rows[idx]
+                                    .as_ref()
+                                    .is_some_and(|r| r.installed)
+                            }) {
+                                this.onboarding.auto_default_applied = true;
+                                let mut next = this.agent_panel.defaults.clone();
+                                next.agent = Some(ORDER[first]);
+                                this.store_defaults(next, cx);
+                            }
+                        }
                         this.finish_agent_refresh(cx);
                     }
                     cx.notify();

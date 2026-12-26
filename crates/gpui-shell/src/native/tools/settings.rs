@@ -34,10 +34,10 @@ use serde_json::Value;
 pub(super) use session_admin::SessionAdmin;
 
 #[derive(Default)]
-pub(super) struct ExplorerMenu {
-    enabled: bool,
-    busy: bool,
-    failed: bool,
+pub(crate) struct ExplorerMenu {
+    pub(crate) enabled: bool,
+    pub(crate) busy: bool,
+    pub(crate) failed: bool,
 }
 
 pub(crate) const SECTIONS: &[(&str, &str, &str)] = &[
@@ -188,10 +188,33 @@ impl Workbench {
     ) -> Div {
         let t = self.theme;
         let open = self.tools.pref_menu == Some(key);
+        let shell_choices = if key == "shell-default" {
+            self.shell_choices()
+        } else {
+            Vec::new()
+        };
         let choice_label = |index: usize, text: String, max_width: f32| {
-            let label = div().max_w(px(max_width)).truncate().child(text);
+            let unavailable = key == "shell-default"
+                && shell_choices.get(index).is_some_and(|(_, _, installed)| !installed);
+            let label = div()
+                .max_w(px(max_width))
+                .truncate()
+                .when(unavailable, |el| el.text_color(t.muted))
+                .child(text);
+            if key == "shell-default" {
+                if let Some(kind) = shell_choices.get(index).and_then(|(id, _, _)| {
+                    if id == "wsl" {
+                        Some(crate::shells::ShellKind::Wsl(String::new()))
+                    } else {
+                        crate::shells::parse_id(id)
+                    }
+                }) {
+                    return crate::ui::row_gap()
+                        .child(crate::shell::shell_icon(&kind))
+                        .child(label);
+                }
+            }
             let icon = match key {
-                "shell-default" => Some(if index == 1 { Agent::Cmd } else { Agent::PowerShell }),
                 "git-agent" if index == 0 => self.default_cli(),
                 "git-agent" => crate::agent_panel::ORDER.get(index - 1).copied(),
                 _ => None,
@@ -219,10 +242,27 @@ impl Workbench {
         }
         let mut list = select_dropdown(t, gpui::SharedString::from(format!("settings-options-{key}")), self.preference_height(240.));
         for (v, text) in options {
+            let disabled = key == "shell-default"
+                && shell_choices.get(v).is_some_and(|(_, _, installed)| !installed);
             list = list.child(
-                crate::ui::list_row(t, (key, v), v == value, 30.).rounded_none().flex_shrink_0()
+                crate::ui::list_row(t, (key, v), v == value, 30.)
+                    .rounded_none()
+                    .flex_shrink_0()
+                    .when(disabled, |el| el.cursor_default())
                     .child(choice_label(v, text, 310.))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if key == "shell-default" {
+                            let choices = this.shell_choices();
+                            if let Some((id, _, installed)) = choices.get(v) {
+                                if !*installed {
+                                    return;
+                                }
+                                this.project.preferences.display.set_shell_id(id.clone());
+                                this.tools.pref_menu = None;
+                                this.changed(cx);
+                            }
+                            return;
+                        }
                         let p = &mut this.project.preferences;
                         match key {
                             k if k.starts_with("voice-") => {
@@ -244,7 +284,7 @@ impl Workbench {
                                 p.scrollback = v;
                                 this.terminal_appearance(cx);
                             }
-                            "shell-default" => p.display.cmd = v == 1,
+                            "shell-default" => {}
                             "term-family" | "term-leading" | "term-cursor" => {
                                 match key {
                                     "term-family" => p.display.font = v,
@@ -738,7 +778,7 @@ impl Workbench {
         true
     }
 
-    pub(super) fn sync_explorer_menu(&mut self, change: Option<bool>, cx: &mut Context<Self>) {
+    pub(crate) fn sync_explorer_menu(&mut self, change: Option<bool>, cx: &mut Context<Self>) {
         use crate::explorer_context_menu as menu;
         let state = &mut self.tools.explorer_menu;
         if state.busy {

@@ -2,7 +2,7 @@ use super::{
     hook_ingest::{self, CliActivity, HookEvent, SessionRuntimeStatus},
     hook_ingest_core,
     model::{self, Agent, Session},
-    shell::{sized_agent_icon, symbol},
+    shell::{sized_session_icon, symbol},
     style::CODE,
     terminal::{Event, HookEnv, Status, Terminal},
     ui::{self, ButtonVariant, ControlSize},
@@ -212,6 +212,12 @@ impl Workbench {
             && !session_uuid.is_empty()
             && self.project.preferences.restore_tabs;
         let started_at = SystemTime::now();
+        let shell_id = self
+            .project
+            .model
+            .session(id)
+            .filter(|s| s.agent == agent)
+            .and_then(|s| s.shell_id.clone());
         match Terminal::start(
             root.clone(),
             cwd.clone(),
@@ -228,6 +234,7 @@ impl Workbench {
                 .unwrap_or_default(),
             session_args,
             hook_env,
+            shell_id,
             &self.project.preferences,
             cx,
         ) {
@@ -886,7 +893,7 @@ impl Workbench {
                 .map_or(pane, |p| p.id)
         };
         if owner != pane {
-            return body.child(s.agent.name());
+            return body.child(s.display_name());
         }
         let status = term.map(|term| &term.read(cx).status);
         let live = status.is_some_and(Status::running);
@@ -943,7 +950,7 @@ impl Workbench {
                             .flex_1()
                             .min_w_0()
                             .gap(px(10.))
-                            .child(sized_agent_icon(s.agent, 18.))
+                            .child(sized_session_icon(s, 18.))
                             .child(
                                 div()
                                     .truncate()
@@ -957,7 +964,7 @@ impl Workbench {
                                     .flex_none()
                                     .text_size(px(ui::tokens::TEXT_LABEL))
                                     .text_color(t.tertiary)
-                                    .child(s.agent.name()),
+                                    .child(s.display_name()),
                             )
                             .child(
                                 ui::row()
@@ -1066,7 +1073,7 @@ impl Workbench {
                                     .bg(t.app)
                                     .border_1()
                                     .border_color(t.card_border)
-                                    .child(sized_agent_icon(s.agent, 24.)),
+                                    .child(sized_session_icon(s, 24.)),
                             )
                             .child(
                                 ui::col()
@@ -1601,6 +1608,7 @@ mod tests {
             options: Default::default(),
             session_uuid: "11111111-2222-4333-8444-555555555555".to_owned(),
             agent_session_id: None,
+            shell_id: None,
             launched_once: false,
             id: 1,
             agent,

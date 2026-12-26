@@ -362,6 +362,7 @@ impl Workbench {
     }
     fn can_route(&self, w: &Window) -> bool {
         !w.has_active_prompt()
+            && !self.onboarding.open
             && !self.settings_modal_open()
             && self.chrome.close_dialog.is_none()
             && self.chrome.confirm.is_none()

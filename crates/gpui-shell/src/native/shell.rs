@@ -254,6 +254,37 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         side,
     )
 }
+pub(super) fn shell_icon(kind: &crate::shells::ShellKind) -> impl IntoElement {
+    sized_shell_icon(kind, 16.)
+}
+pub(super) fn sized_shell_icon(kind: &crate::shells::ShellKind, side: f32) -> impl IntoElement {
+    macro_rules! svg {
+        ($name:literal) => {
+            include_str!(concat!("../../assets/agents/", $name, ".svg"))
+        };
+    }
+    let source = match kind {
+        crate::shells::ShellKind::PowerShell => svg!("powershell"),
+        crate::shells::ShellKind::Pwsh => svg!("pwsh"),
+        crate::shells::ShellKind::Cmd => svg!("cmd"),
+        crate::shells::ShellKind::GitBash => svg!("git-bash"),
+        crate::shells::ShellKind::Wsl(_) => svg!("wsl"),
+        crate::shells::ShellKind::Nushell => svg!("nushell"),
+    };
+    let svg = source[source.find("<svg").unwrap_or(0)..].to_owned();
+    bitmap(svg, side)
+}
+pub(super) fn session_icon(session: &crate::model::Session) -> gpui::AnyElement {
+    sized_session_icon(session, 16.)
+}
+pub(super) fn sized_session_icon(session: &crate::model::Session, side: f32) -> gpui::AnyElement {
+    if matches!(session.agent, Agent::PowerShell | Agent::Cmd) {
+        if let Some(kind) = session.shell_id.as_deref().and_then(crate::shells::parse_id) {
+            return sized_shell_icon(&kind, side).into_any_element();
+        }
+    }
+    sized_agent_icon(session.agent, side).into_any_element()
+}
 pub(super) fn agent_icon(agent: Agent) -> impl IntoElement {
     sized_agent_icon(agent, 16.)
 }
@@ -422,6 +453,27 @@ impl Workbench {
         self.chrome.file_copy_submenu = false;
         self.hover = None;
         cx.notify();
+    }
+    pub(super) fn start_shell(&mut self, shell_id: String, cx: &mut Context<Self>) {
+        self.tools.page = None;
+        self.chrome.docks.focus = None;
+        self.chrome.menu = None;
+        let kind = crate::shells::parse_id(&shell_id).unwrap_or(crate::shells::ShellKind::PowerShell);
+        let agent = if kind.is_cmd() {
+            Agent::Cmd
+        } else {
+            Agent::PowerShell
+        };
+        let cwd = self.project.dir.clone();
+        let id = self.project.model.create_session(agent, cwd);
+        if let Some(s) = self.project.model.sessions.iter_mut().find(|s| s.id == id) {
+            s.shell_id = Some(shell_id);
+            if !matches!(kind, crate::shells::ShellKind::PowerShell | crate::shells::ShellKind::Cmd) {
+                s.title = kind.fallback_label();
+            }
+        }
+        self.launch_new(id, cx);
+        self.changed(cx);
     }
     pub(super) fn start_agent(&mut self, agent: Agent, cx: &mut Context<Self>) {
         self.tools.page = None;
@@ -932,10 +984,25 @@ impl Workbench {
                     .child(agent_icon(a))
                     .child(a.name())
                     .on_click(cx.listener(move |this, _, _, cx| this.start_agent(a, cx)));
-                menu = menu.child(heading("terminalMenu"))
-                    .child(entry(Agent::PowerShell))
-                    .child(entry(Agent::Cmd))
-                    .child(heading("agentMenu"));
+                menu = menu.child(heading("terminalMenu"));
+                for (idx, profile) in crate::shells::detected()
+                    .iter()
+                    .filter(|p| p.installed)
+                    .enumerate()
+                {
+                    let shell_id = profile.id.clone();
+                    let label = profile.label.clone();
+                    menu = menu.child(
+                        ui::menu_item(t, ("new-shell", idx))
+                            .flex_shrink_0()
+                            .child(shell_icon(&profile.kind))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start_shell(shell_id.clone(), cx)
+                            })),
+                    );
+                }
+                menu = menu.child(heading("agentMenu"));
                 match self.chrome.new_agents.as_deref() {
                     Some(agents) if !agents.is_empty() => menu = menu.children(agents.iter().copied().map(entry)),
                     agents => {

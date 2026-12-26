@@ -589,7 +589,12 @@ impl Workbench {
             .and_then(|id| self.project.model.session(id));
         let (status_key, reason_key, status_tone) = match active_session {
             None => ("noActiveTerminal", "noActiveTerminalDesc", None),
-            Some(s) if s.agent == Agent::PowerShell => {
+            Some(s)
+                if s.agent == Agent::PowerShell
+                    && s.shell_id
+                        .as_deref()
+                        .is_none_or(|id| id == "powershell") =>
+            {
                 match self
                     .terminal(s.id)
                     .map(|term| term.read(cx))

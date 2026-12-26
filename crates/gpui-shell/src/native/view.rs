@@ -2,7 +2,7 @@ use crate::ui::JoinRows;
 use super::{
     layout::*,
     model::{Pane, Preview, Session, Tab},
-    shell::{agent_icon, symbol, Popup},
+    shell::{agent_icon, session_icon, shell_icon, symbol, Popup},
     style::*,
     ui::{self, rect, row},
     Panel, Workbench,
@@ -20,6 +20,7 @@ struct TabDrag {
     tab: usize,
     title: String,
     agent: Option<super::model::Agent>,
+    shell_id: Option<String>,
     theme: Theme,
 }
 
@@ -38,7 +39,14 @@ impl Render for TabDrag {
             .border_color(t.accent)
             .shadow_sm()
             .gap(px(6.))
-            .when_some(self.agent, |d, agent| d.child(agent_icon(agent)))
+            .when_some(self.agent, |d, agent| {
+                if matches!(agent, super::model::Agent::PowerShell | super::model::Agent::Cmd) {
+                    if let Some(kind) = self.shell_id.as_deref().and_then(crate::shells::parse_id) {
+                        return d.child(shell_icon(&kind));
+                    }
+                }
+                d.child(agent_icon(agent))
+            })
             .child(div().flex_1().truncate().child(self.title.clone()))
             .child(symbol("close", 12.))
     }
@@ -459,7 +467,7 @@ impl Workbench {
                                 |i| (selected_index == Some(i)).then_some(t.hover),
                                 t.hover,
                             )
-                            .child(agent_icon(session.agent))
+                            .child(session_icon(session))
                             .when(selected, |d| d.bg(t.hover))
                             .child(div().flex_1().min_w_0().truncate().child(session.label()))
                             .child(
@@ -897,6 +905,7 @@ impl Workbench {
                         tab: tab_id,
                         title: title.clone(),
                         agent: session.map(|s| s.agent),
+                        shell_id: session.and_then(|s| s.shell_id.clone()),
                         theme: t,
                     },
                     |drag, _, _, cx| cx.new(|_| drag.clone()),
@@ -921,7 +930,7 @@ impl Workbench {
                 .hover(move |s| s.bg(t.hover));
             let mut tab_marker = None;
             if let Some(session) = session {
-                item = item.child(agent_icon(session.agent));
+                item = item.child(session_icon(session));
                 tab_marker = self.session_marker(session, ("tab-status", tab_id), cx);
                 if let Some(state) = self.session_feedback(session, cx) {
                     item = item.tooltip(crate::ui::tooltip(
@@ -1761,7 +1770,9 @@ impl Render for Workbench {
         root = root
             .children(self.ext_modal(w, width, height, cx))
             .children(self.notification_webhook_modal(w, width, height, cx));
-        self.overlay(root, w, width, height, cx).child(self.toast_layer(cx))
+        self.overlay(root, w, width, height, cx)
+            .children(self.onboarding_modal(w, width, height, cx))
+            .child(self.toast_layer(cx))
     }
 }
 

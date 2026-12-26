@@ -173,8 +173,14 @@ impl Terminal {
                             } else {
                                 match result {
                                     Ok(path) => {
-                                        let text =
-                                            format!(" {} ", links::references(this.agent, &[path]));
+                                        let text = format!(
+                                            " {} ",
+                                            links::references_for(
+                                                this.agent,
+                                                this.shell_id.as_deref(),
+                                                &[path],
+                                            )
+                                        );
                                         if !this.prefill_prompt(&text, cx) {
                                             this.write_now(text, cx);
                                         }

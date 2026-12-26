@@ -86,7 +86,7 @@ impl Terminal {
             cx.emit(Event::PasteError("clipboardSessionChanged"));
             return;
         }
-        let text = links::references(self.agent, paths);
+        let text = links::references_for(self.agent, self.shell_id.as_deref(), paths);
         if text.is_empty() {
             cx.emit(Event::PasteError("dropFilesFailed"));
             return;

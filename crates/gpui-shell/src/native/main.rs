@@ -45,6 +45,7 @@ mod skill_editor;
 mod skills;
 mod agent_options;
 mod agent_panel;
+mod onboarding;
 mod status_usage;
 #[path = "../../shared/opencode_usage_core.rs"]
 mod opencode_usage;
@@ -96,6 +97,7 @@ mod quick_settings;
 mod search;
 mod search_index;
 mod shell;
+mod shells;
 mod shared_settings;
 mod shortcuts;
 mod voice;
@@ -145,6 +147,7 @@ struct Workbench {
     voice: voice::Voice,
     bindings: shortcuts::Bindings,
     agent_panel: agent_panel::Panel,
+    onboarding: onboarding::OnboardingState,
     runners: std::collections::HashMap<PathBuf, docks::Docks>,
     usage: database::usage::Usage,
     refreshing: bool,
@@ -246,6 +249,13 @@ impl Workbench {
             }
         })
         .detach();
+        let mut onboarding = onboarding::OnboardingState::default();
+        if source.is_none() {
+            let completed = database.onboarding_completed().unwrap_or(true);
+            onboarding.hydrate(completed);
+        } else {
+            onboarding.hydrate(true);
+        }
         let mut this = Self {
             view_id: cx.entity_id(),
             window: w.window_handle().downcast().expect("workbench window"),
@@ -258,6 +268,7 @@ impl Workbench {
                 Default::default()
             }),
             agent_panel: agent_panel::Panel::load(&database),
+            onboarding,
             usage: Default::default(),
             refreshing: false,
             usage_checked: None,
@@ -552,6 +563,14 @@ impl Workbench {
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key == "escape" && (cx.stop_active_drag(w) || self.cancel_tree_drag(cx)) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.onboarding.open {
+            if e.keystroke.key == "escape" {
+                self.skip_onboarding(cx);
+            }
             cx.stop_propagation();
             w.prevent_default();
             return;

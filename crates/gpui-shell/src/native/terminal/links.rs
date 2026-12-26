@@ -353,7 +353,36 @@ pub fn at(p: &mut vt100::Parser<super::pty::Reports>, pos: Position) -> Option<L
     hit(p.screen(), pos, &p.callbacks().1, top)
 }
 
+fn windows_to_mount_path(raw: &str, prefix: &str) -> String {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = raw[2..].replace('\\', "/");
+        if rest.is_empty() {
+            return format!("{prefix}{drive}");
+        }
+        if rest.starts_with('/') {
+            return format!("{prefix}{drive}{rest}");
+        }
+        return format!("{prefix}{drive}/{rest}");
+    }
+    raw.replace('\\', "/")
+}
+
+fn posix_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 pub fn references(agent: Agent, paths: &[PathBuf]) -> String {
+    references_for(agent, None, paths)
+}
+
+pub fn references_for(agent: Agent, shell_id: Option<&str>, paths: &[PathBuf]) -> String {
+    let shell_kind = if matches!(agent, Agent::PowerShell | Agent::Cmd) {
+        shell_id.and_then(crate::shells::parse_id)
+    } else {
+        None
+    };
     paths
         .iter()
         .filter_map(|p| {
@@ -361,6 +390,24 @@ pub fn references(agent: Agent, paths: &[PathBuf]) -> String {
             let raw = raw.trim();
             if raw.is_empty() {
                 return None;
+            }
+            if let Some(kind) = &shell_kind {
+                return Some(match kind {
+                    crate::shells::ShellKind::PowerShell
+                    | crate::shells::ShellKind::Pwsh
+                    | crate::shells::ShellKind::Nushell => {
+                        format!("'{}'", raw.replace('\'', "''"))
+                    }
+                    crate::shells::ShellKind::Cmd => {
+                        format!("\"{}\"", raw.replace('"', "\"\""))
+                    }
+                    crate::shells::ShellKind::GitBash => {
+                        posix_quote(&windows_to_mount_path(raw, "/"))
+                    }
+                    crate::shells::ShellKind::Wsl(_) => {
+                        posix_quote(&windows_to_mount_path(raw, "/mnt/"))
+                    }
+                });
             }
             if agent == Agent::PowerShell {
                 return Some(format!("'{}'", raw.replace('\'', "''")));
@@ -524,5 +571,21 @@ mod tests {
         assert_eq!(references(Agent::PowerShell, &paths), "'p''q' 'a b'");
         assert_eq!(references(Agent::Claude, &paths), "@\"p'q\" @\"a b\"");
         assert_eq!(references(Agent::Cmd, &paths), "\"p'q\" \"a b\"");
+        assert_eq!(
+            references_for(Agent::PowerShell, Some("git-bash"), &[PathBuf::from(r"E:\my dir\a'b.txt")]),
+            "'/e/my dir/a'\\''b.txt'"
+        );
+        assert_eq!(
+            references_for(Agent::PowerShell, Some("wsl:Ubuntu"), &[PathBuf::from(r"E:\my dir\file.txt")]),
+            "'/mnt/e/my dir/file.txt'"
+        );
+        assert_eq!(
+            references_for(Agent::PowerShell, Some("pwsh"), &paths),
+            "'p''q' 'a b'"
+        );
+        assert_eq!(
+            references_for(Agent::PowerShell, Some("nushell"), &paths),
+            "'p''q' 'a b'"
+        );
     }
 }

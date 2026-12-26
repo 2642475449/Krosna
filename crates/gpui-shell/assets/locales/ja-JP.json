@@ -2061,7 +2061,11 @@
         "blink": "カーソルの点滅",
         "sample": "❯ git status ",
         "ps": "PowerShell",
+        "pwsh": "PowerShell 7",
         "cmd": "CMD",
+        "gitBash": "Git Bash",
+        "nushell": "Nushell",
+        "notInstalled": "未インストール",
         "mono": "Cascadia Mono",
         "consolas": "Consolas",
         "jet": "JetBrains Mono"

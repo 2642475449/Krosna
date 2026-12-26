@@ -211,6 +211,8 @@ pub struct Session {
     pub session_uuid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_id: Option<String>,
     #[serde(default)]
     pub launched_once: bool,
     pub id: usize,
@@ -437,6 +439,7 @@ impl Model {
             options: Default::default(),
             session_uuid: new_uuid(),
             agent_session_id: None,
+            shell_id: None,
             launched_once: false,
             id,
             agent,
@@ -851,6 +854,14 @@ impl Session {
             && now.saturating_sub(self.last_used.max(self.created_at))
                 >= u64::from(days) * 86_400_000
     }
+    pub fn display_name(&self) -> String {
+        if matches!(self.agent, Agent::PowerShell | Agent::Cmd) {
+            if let Some(kind) = self.shell_id.as_deref().and_then(crate::shells::parse_id) {
+                return kind.fallback_label();
+            }
+        }
+        self.agent.name().to_owned()
+    }
     pub fn label(&self) -> String {
         if let Some(title) = self.display_title() {
             return title.to_owned();
@@ -858,10 +869,10 @@ impl Session {
         if self.created_at > 0 {
             if let Some(dt) = chrono::DateTime::from_timestamp_millis(self.created_at as i64) {
                 let stamp = dt.with_timezone(&chrono::Local).format("%H:%M:%S");
-                return format!("{} {stamp}", self.agent.name());
+                return format!("{} {stamp}", self.display_name());
             }
         }
-        self.agent.name().to_owned()
+        self.display_name()
     }
 }
 pub fn effort(i: usize) -> Option<&'static str> {

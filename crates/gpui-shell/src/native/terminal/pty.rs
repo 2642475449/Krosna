@@ -316,6 +316,7 @@ fn command(
     prompt: Option<&str>,
     flags: Vec<&'static str>,
     session_args: Vec<String>,
+    shell_kind: &crate::shells::ShellKind,
 ) -> Result<CommandBuilder, String> {
     let prompt_flag = match agent {
         Agent::Antigravity => Some("-i"),
@@ -338,16 +339,7 @@ fn command(
         None
     };
     let mut cmd = match agent {
-        Agent::Cmd => {
-            let mut cmd = CommandBuilder::new(system("cmd.exe"));
-            cmd.arg("/d");
-            cmd
-        }
-        Agent::PowerShell => {
-            let mut cmd = CommandBuilder::new(powershell());
-            cmd.arg("-NoLogo");
-            cmd
-        }
+        Agent::Cmd | Agent::PowerShell => crate::shells::build_command(shell_kind, cwd)?,
         _ => {
             let path = executable(names).ok_or_else(|| "NOT_FOUND".to_string())?;
             let direct = match path.extension().and_then(|s| s.to_str()) {
@@ -503,6 +495,7 @@ impl Process {
             vec![],
             vec![],
             None,
+            None,
         )
     }
     pub fn start_with(
@@ -518,6 +511,7 @@ impl Process {
         flags: Vec<&'static str>,
         session_args: Vec<String>,
         hook_env: Option<HookEnv>,
+        shell_id: Option<String>,
     ) -> Result<(Self, async_channel::Receiver<()>), String> {
         let (input, rx) = mpsc::sync_channel::<String>(256);
         let (resize, control) = mpsc::channel();
@@ -526,7 +520,20 @@ impl Process {
         let has_output = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let received = has_output.clone();
         let paint = visible.clone();
-        let integrated = cfg!(windows) && agent == Agent::PowerShell && script.is_none() && !version;
+        let shell_kind = match agent {
+            Agent::Cmd => crate::shells::ShellKind::Cmd,
+            Agent::PowerShell => shell_id
+                .as_deref()
+                .and_then(crate::shells::parse_id)
+                .filter(|kind| !kind.is_cmd())
+                .unwrap_or(crate::shells::ShellKind::PowerShell),
+            _ => crate::shells::ShellKind::PowerShell,
+        };
+        let integrated = cfg!(windows)
+            && agent == Agent::PowerShell
+            && shell_kind == crate::shells::ShellKind::PowerShell
+            && script.is_none()
+            && !version;
         let (sender, reports) = async_channel::bounded(32);
         let track = !version && !matches!(agent, Agent::PowerShell | Agent::Cmd);
         let activity = track.then(|| super::activity::Tracker::new(agent, sender.clone()));
@@ -562,12 +569,18 @@ impl Process {
                         prompt,
                         flags,
                         session_args,
+                        &shell_kind,
                     )?;
                     if integrated {
                         use crate::powershell_integration::*;
                         cmd.env(POWERSHELL_COMPLETION_INTEGRATION_ENV, powershell_integration_script(None));
                         cmd.args(["-NoExit", "-Command", POWERSHELL_COMPLETION_INTEGRATION_COMMAND]);
-                    } else if agent == Agent::PowerShell {
+                    } else if agent == Agent::PowerShell
+                        && matches!(
+                            shell_kind,
+                            crate::shells::ShellKind::PowerShell | crate::shells::ShellKind::Pwsh
+                        )
+                    {
                         cmd.arg("-NoProfile");
                     }
                     if let Some(hook) = hook_env {
@@ -575,27 +588,7 @@ impl Process {
                     }
                     crate::network_proxy::apply_to_pty_command(&mut cmd, &proxy);
                     if let Some(script) = script.filter(|_| shell) {
-                        if agent == Agent::Cmd {
-                            cmd.args(["/s", "/c", script.as_str()]);
-                        } else {
-                            // 以数据传递，避免二次解析引号、变量及中文路径。
-                            cmd.env("KROSNA_RUN_SCRIPT", script);
-                            cmd.args([
-                                "-Command",
-                                r#"
-$s = $env:KROSNA_RUN_SCRIPT
-Remove-Item Env:KROSNA_RUN_SCRIPT
-$global:LASTEXITCODE = 0
-try {
-    Write-Host "PS $PWD> $s"
-    . ([scriptblock]::Create($s))
-    $ok = $?
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    if (!$ok) { exit 1 }
-} catch { Write-Error $_; exit 1 }
-"#,
-                            ]);
-                        }
+                        crate::shells::append_script_args(&mut cmd, &shell_kind, script);
                     }
                     let pair = portable_pty::native_pty_system()
                         .openpty(size(30, 100))

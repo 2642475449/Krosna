@@ -46,7 +46,7 @@ pub(super) struct Tools {
     pub(super) show_pinned: bool,
     pub(super) show_sessions: bool,
     pub(super) show_stale: bool,
-    explorer_menu: settings::ExplorerMenu,
+    pub(crate) explorer_menu: settings::ExplorerMenu,
     about_copied: Option<std::time::Instant>,
     about: Option<settings::AboutDetail>,
     about_gpu: settings::AboutGpu,

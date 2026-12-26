@@ -13,11 +13,54 @@ impl Workbench {
             .join(" ")
     }
 
+    pub(super) fn shell_choices(&self) -> Vec<(String, String, bool)> {
+        let l = &self.labels["prefs"]["nativeDisplay"]["terminal"];
+        let text = |k: &str| label(&l[k]);
+        let missing = text("notInstalled");
+        let label_for = |kind: &crate::shells::ShellKind| match kind {
+            crate::shells::ShellKind::PowerShell => text("ps"),
+            crate::shells::ShellKind::Pwsh => text("pwsh"),
+            crate::shells::ShellKind::Cmd => text("cmd"),
+            crate::shells::ShellKind::GitBash => text("gitBash"),
+            crate::shells::ShellKind::Nushell => text("nushell"),
+            crate::shells::ShellKind::Wsl(distro) if distro.is_empty() => "WSL".into(),
+            crate::shells::ShellKind::Wsl(distro) => format!("WSL ({distro})"),
+        };
+        let mut choices: Vec<(String, String, bool)> = crate::shells::detected()
+            .iter()
+            .map(|p| {
+                let mut name = label_for(&p.kind);
+                if !p.installed {
+                    name = format!("{name} ({missing})");
+                }
+                (p.id.clone(), name, p.installed)
+            })
+            .collect();
+        let current = self.project.preferences.display.shell_id();
+        if !choices.iter().any(|(id, _, _)| id == &current) {
+            if let Some(kind) = crate::shells::parse_id(&current) {
+                choices.push((current, format!("{} ({missing})", label_for(&kind)), false));
+            }
+        }
+        choices
+    }
+
     pub(super) fn terminal_controls(&self, fonts: Div, cx: &Context<Self>) -> Div {
         let d = &self.project.preferences.display;
         let t = self.theme;
         let l = &self.labels["prefs"]["nativeDisplay"]["terminal"];
         let text = |k: &str| label(&l[k]);
+        let shell_choices = self.shell_choices();
+        let current_shell = d.shell_id();
+        let shell_index = shell_choices
+            .iter()
+            .position(|(id, _, _)| id == &current_shell)
+            .unwrap_or(0);
+        let shell_options = shell_choices
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, name, _))| (i, name))
+            .collect();
         crate::ui::col()
             .flex_none()
             .gap_4()
@@ -25,12 +68,7 @@ impl Workbench {
                 t,
                 text("shell"),
                 String::new(),
-                self.choice(
-                    "shell-default",
-                    vec![(0, text("ps")), (1, text("cmd"))],
-                    d.cmd as usize,
-                    cx,
-                ),
+                self.choice("shell-default", shell_options, shell_index, cx),
             ))
             .child(item(
                 t,

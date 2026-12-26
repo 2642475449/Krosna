@@ -222,5 +222,13 @@ fn display_defaults_and_roundtrip() -> serde_json::Result<()> {
     assert_eq!(d.line_factor(), 1.6);
     assert_eq!(d.indent, 2);
     assert!(d.pet_activity && d.markdown_source);
+    assert_eq!(d.shell_id(), "cmd");
+
+    let mut custom: super::Preferences = serde_json::from_str("{}")?;
+    custom.display.set_shell_id("git-bash".into());
+    let custom_restored: super::Preferences = serde_json::from_value(serde_json::to_value(custom)?)?;
+    assert_eq!(custom_restored.display.shell_id(), "git-bash");
+    assert!(!custom_restored.display.cmd);
+    assert_eq!(custom_restored.display.shell(), crate::model::Agent::PowerShell);
     Ok(())
 }

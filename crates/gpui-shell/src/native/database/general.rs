@@ -63,6 +63,23 @@ impl Database {
         }
         Ok(())
     }
+
+    pub(crate) fn onboarding_completed(&self) -> Result<bool, String> {
+        let raw: Option<String> = self
+            .0
+            .query_row(
+                "SELECT value FROM native_windows WHERE project='onboarding'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        Ok(raw.is_some_and(|s| s == "true" || s == "1"))
+    }
+
+    pub(crate) fn set_onboarding_completed(&self, completed: bool) -> Result<(), String> {
+        self.save_window_value("onboarding", if completed { "true" } else { "false" })
+    }
 }
 
 #[test]

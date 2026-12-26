@@ -3,7 +3,7 @@ use super::{
     file_icons,
     layout::*,
     model::{self, Agent, Preview, Tab},
-    shell::{agent_icon, symbol, tip, Popup},
+    shell::{session_icon, symbol, tip, Popup},
     style::Command,
     ui::{self, col, row, tokens, ControlSize},
     Workbench,
@@ -468,10 +468,14 @@ impl Workbench {
     }
 
     pub(crate) fn dock_start(&mut self, i: usize, cx: &mut Context<Self>) -> usize {
+        let shell_id = self.project.preferences.display.shell_id();
         let id = self
             .project
             .model
             .register_session(self.project.preferences.display.shell(), self.project.root.clone());
+        if let Some(s) = self.project.model.sessions.iter_mut().find(|s| s.id == id) {
+            s.shell_id = Some(shell_id);
+        }
         if i == 0 {
             self.chrome.docks.open_aux_session(id, AuxKind::Terminal);
         } else {
@@ -697,7 +701,7 @@ impl Workbench {
                     .project
                     .model
                     .session(*sid)
-                    .map(|s| agent_icon(s.agent).into_any_element())
+                    .map(|s| session_icon(s))
                     .unwrap_or_else(|| symbol("sessions", 14.).into_any_element()),
             };
             menu = menu.child(
@@ -964,7 +968,7 @@ impl Workbench {
                     .map(|p| file_icons::icon(p, false, false, t).into_any_element())
                     .unwrap_or_else(|| symbol("file", 14.).into_any_element()),
                 AuxContent::Session(_) => session
-                    .map(|s| agent_icon(s.agent).into_any_element())
+                    .map(|s| session_icon(s))
                     .unwrap_or_else(|| symbol("sessions", 14.).into_any_element()),
             };
             let feedback = session.and_then(|s| self.session_feedback(s, cx));

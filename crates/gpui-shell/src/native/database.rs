@@ -60,6 +60,7 @@ impl CloseBehavior {
 #[serde(default)]
 pub struct DisplayPrefs {
     pub cmd: bool,
+    pub shell: String,
     pub font: usize,
     pub leading: usize,
     pub cursor: usize,
@@ -76,6 +77,7 @@ impl Default for DisplayPrefs {
     fn default() -> Self {
         Self {
             cmd: false,
+            shell: String::new(),
             font: 0,
             leading: 0,
             cursor: 0,
@@ -91,8 +93,22 @@ impl Default for DisplayPrefs {
     }
 }
 impl DisplayPrefs {
+    pub fn shell_id(&self) -> String {
+        let saved = self.shell.trim();
+        if !saved.is_empty() && crate::shells::parse_id(saved).is_some() {
+            saved.to_owned()
+        } else if self.cmd {
+            "cmd".into()
+        } else {
+            "powershell".into()
+        }
+    }
+    pub fn set_shell_id(&mut self, id: String) {
+        self.cmd = id == "cmd";
+        self.shell = id;
+    }
     pub fn shell(&self) -> super::model::Agent {
-        if self.cmd {
+        if self.shell_id() == "cmd" {
             super::model::Agent::Cmd
         } else {
             super::model::Agent::PowerShell

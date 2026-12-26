@@ -76,7 +76,6 @@ fn credit_row(t: Theme, name: &'static str, license: &'static str, url: &'static
 pub(crate) enum AboutDetail {
     License,
     Credits,
-    Guide,
 }
 
 fn diagnostics() -> String {
@@ -211,7 +210,6 @@ impl Workbench {
         let key = match detail {
             AboutDetail::License => "licenseModalTitle",
             AboutDetail::Credits => "thirdPartyModalTitle",
-            AboutDetail::Guide => "onboardingGuide",
         };
         let page = column().flex_none().gap_5().child(
             row()
@@ -254,32 +252,6 @@ impl Workbench {
                     "https://github.com/ant-design/ant-design-icons",
                 )))
             }
-            AboutDetail::Guide => page
-                .child(
-                    row()
-                        .justify_between()
-                        .child(heading(format!(
-                            "1 · {}",
-                            section_title(&self.labels, "general")
-                        )))
-                        .child(
-                            button(
-                                t,
-                                "guide-agents",
-                                format!("2 · {} →", section_title(&self.labels, "agents")),
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.tools.about = None;
-                                this.tools.pref_menu = None;
-                                this.tools.fields[4].update(cx, |input, cx| input.set("", cx));
-                                this.tools.prefs = "agents";
-                                this.scan_agents(false, cx);
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(self.general_settings(cx)),
         }
     }
 
@@ -389,7 +361,17 @@ impl Workbench {
             t,
             label(&a["onboardingGuide"]),
             label(&a["onboardingGuideDesc"]),
-            action("openOnboardingGuide", AboutDetail::Guide),
+            button(
+                t,
+                "openOnboardingGuide",
+                label(&a["openOnboardingGuide"]),
+                false,
+            )
+            .px_3()
+            .h(px(32.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_onboarding(cx);
+            })),
         ));
         column()
             .flex_none()

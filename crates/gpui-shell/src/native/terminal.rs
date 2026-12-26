@@ -81,6 +81,7 @@ pub struct Terminal {
     palette: Palette,
     labels: std::sync::Arc<serde_json::Value>,
     agent: Agent,
+    shell_id: Option<String>,
     hover_link: Option<links::Link>,
     verified: Option<bool>,
     press: Option<(Position, links::Link)>,
@@ -188,6 +189,7 @@ impl Terminal {
         flags: Vec<&'static str>,
         session_args: Vec<String>,
         hook_env: Option<HookEnv>,
+        shell_id: Option<String>,
         prefs: &super::database::Preferences,
         cx: &mut App,
     ) -> Result<gpui::Entity<Self>, String> {
@@ -195,6 +197,7 @@ impl Terminal {
         if prefs.disable_proxy && proxy.mode == "system" {
             proxy.mode = "disabled".into();
         }
+        let resolved_shell_id = shell_id.or_else(|| Some(prefs.display.shell_id()));
         let (mut process, notify) = Process::start_with(
             root,
             cwd.clone(),
@@ -208,6 +211,7 @@ impl Terminal {
             flags,
             session_args,
             hook_env,
+            resolved_shell_id.clone(),
         )?;
         Ok(cx.new(move |cx: &mut Context<Self>| {
             if let Some(reports) = process.reports.take() {
@@ -279,7 +283,9 @@ impl Terminal {
                 }
             })
             .detach();
-            Self::from_process(process, cwd, agent, palette, labels, prefs, false, cx)
+            let mut term = Self::from_process(process, cwd, agent, palette, labels, prefs, false, cx);
+            term.shell_id = resolved_shell_id;
+            term
         }))
     }
 
@@ -317,6 +323,7 @@ impl Terminal {
             status: if readonly { Status::Exited(0) } else { Status::Starting },
             palette: Palette::new(palette),
             labels,
+            shell_id: None,
             requested: Default::default(),
             search: None,
             search_job: None,

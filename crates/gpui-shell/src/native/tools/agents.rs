@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{relative, FontWeight, MouseButton, MouseDownEvent};
 
-const INSTALL: [&str; 7] = [
+pub(crate) const INSTALL: [&str; 7] = [
     "irm https://claude.ai/install.ps1 | iex",
     "npm install -g @openai/codex",
     "irm https://antigravity.google/cli/install.ps1 | iex",
@@ -18,7 +18,7 @@ const INSTALL: [&str; 7] = [
     "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest",
     "irm https://x.ai/cli/install.ps1 | iex",
 ];
-fn version(text: &str) -> String {
+pub(crate) fn version(text: &str) -> String {
     static PAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?:^|[\s(v])([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?(?:$|[\s)])")
             .expect("semver")
