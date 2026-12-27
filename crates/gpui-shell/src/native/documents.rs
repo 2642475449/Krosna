@@ -164,7 +164,18 @@ impl Workbench {
         let t = self.theme;
         let id = tab.id;
         if let Preview::Markdown(text, blocks) = &tab.preview {
-            return self.markdown_view(tab, text, blocks, width, cx);
+            // The auxiliary dock has its own tab actions. Keep its document controls local.
+            let toolbar = crate::ui::row()
+                .h(px(40.))
+                .px_3()
+                .justify_end()
+                .border_b_1()
+                .border_color(t.card_border)
+                .child(self.markdown_actions(tab, false, cx));
+            return crate::ui::col()
+                .size_full()
+                .child(toolbar)
+                .child(div().flex_1().min_h_0().child(self.markdown_body(tab, text, blocks, width, cx)));
         }
         let mut top = div()
             .flex()

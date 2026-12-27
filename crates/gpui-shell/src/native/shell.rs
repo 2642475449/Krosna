@@ -177,6 +177,7 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
             r#"<path d="M7 8v8M17 8v1.5c0 3-10 2-10 5"/><circle cx="7" cy="5.5" r="2.5"/><circle cx="7" cy="18.5" r="2.5"/><circle cx="17" cy="5.5" r="2.5"/>"#
         }
         "search" => r#"<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>"#,
+        "md-source" => r#"<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>"#,
         "split" => {
             r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16m3-11v6"/>"#
         }
@@ -411,7 +412,8 @@ impl Workbench {
                 let (x, y) = if above_status {
                     (x, y)
                 } else {
-                    (RAIL + 12., TITLE + 42.)
+                    use crate::tools::git_sidebar::{HEADER_HEIGHT, PANEL_INSET};
+                    (RAIL + PANEL_INSET + 8., TITLE + PANEL_INSET + HEADER_HEIGHT)
                 };
                 (Popup::Branches { above_status }, x, y)
             }

@@ -72,6 +72,10 @@ fn provider_icon_source(provider: usize) -> String {
 
 impl Workbench {
     pub(crate) fn voice_choice(&mut self, key: &str, v: usize, cx: &mut Context<Self>) {
+        let provider = self.voice.config.provider;
+        if key == "voice-provider" && provider != v && !self.commit_voice_key(provider, cx) {
+            return;
+        }
         let c = &mut self.voice.config;
         match key {
             "voice-provider" if c.provider != v => {
@@ -166,54 +170,6 @@ impl Workbench {
         let field_idx = if id == 3 { 2 } else { 0 };
         let input = &self.voice.fields[field_idx];
         let hidden = input.read(cx).secret;
-        let has_draft = self.voice.has_key_draft(id, cx);
-        let stored = self.voice.configured[id];
-        let mut actions = row().gap_1();
-        if stored {
-            actions = actions.child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(tokens::RADIUS_SEGMENT))
-                    .bg(Rgba { a: 0.12, ..t.green })
-                    .text_size(px(tokens::TEXT_MICRO))
-                    .text_color(t.green)
-                    .child(self.vt("stored")),
-            );
-        }
-        if has_draft {
-            actions = actions.child(
-                ui_button(
-                    t,
-                    ("save-secret", id),
-                    ButtonVariant::Primary,
-                    ControlSize::IconSm,
-                    self.vt("apply"),
-                )
-                .h(px(22.))
-                .px_2()
-                .text_size(px(tokens::TEXT_MICRO))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.apply_voice(if id == 3 { Mode::Polish } else { Mode::Probe }, cx);
-                })),
-            );
-        }
-        if stored {
-            actions = actions.child(
-                ui_button(
-                    t,
-                    ("forget-key", id),
-                    ButtonVariant::Ghost,
-                    ControlSize::IconSm,
-                    self.vt("forget"),
-                )
-                .h(px(22.))
-                .px_2()
-                .text_size(px(tokens::TEXT_MICRO))
-                .text_color(t.muted)
-                .on_click(cx.listener(move |this, _, _, cx| this.clear_voice_key(id, cx))),
-            );
-        }
         let control = div()
             .relative()
             .w_full()
@@ -237,7 +193,7 @@ impl Workbench {
                     cx.notify();
                 })),
             );
-        self.voice_field(self.vt("apiKey"), Some(actions), control)
+        self.voice_field(self.vt("apiKey"), None, control)
     }
 
     pub(super) fn voice_settings(&self, _page: Div, cx: &Context<Self>) -> Div {

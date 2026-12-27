@@ -324,6 +324,11 @@ impl Workbench {
         control.child(self.preference_dropdown(list, target, false, open, cx))
     }
     pub(super) fn settings_placeholder(&mut self, cx: &mut Context<Self>) {
+        let placeholder = label(&self.labels["qc"]["searchPlaceholder"]);
+        self.tools.command_filter.update(cx, |input, cx| {
+            input.placeholder = placeholder;
+            cx.notify();
+        });
         let text = self.labels["prefs"]["menu"]["searchPlaceholder"]
             .as_str()
             .unwrap_or_default()
@@ -360,6 +365,7 @@ impl Workbench {
             &self.tools.admin.exclude,
             &self.tools.network.proxy_url,
             &self.tools.network.no_proxy,
+            &self.tools.command_filter,
             &self.tools.file_filter,
             &self.tools.file_name,
         ]
@@ -515,6 +521,8 @@ impl Workbench {
             ],
             "quickCommands" => vec![
                 self.t("manageQuick"),
+                label(&self.labels["qc"]["actionTerminal"]),
+                label(&self.labels["qc"]["addCommand"]),
                 label(&self.labels["qc"]["actionAgent"]),
             ],
             "searchIndex" => vec![
@@ -648,6 +656,7 @@ impl Workbench {
             .when(section == "skills", |d| {
                 d.child(self.files_page("skills", column().gap_4(), cx))
             })
+            .when(section == "quickCommands", |d| d.child(self.command_settings(cx)))
             .when(section == "hooks", |d| d.child(self.hooks_page(cx)))
             .when(section == "about", |d| d.child(self.about_view(cx)))
             .when(section == "git", |d| d.child(self.git_settings(cx)))
@@ -655,7 +664,7 @@ impl Workbench {
                 d.child(self.shortcut_page(false, cx))
             })
             .when(
-                !matches!(section, "skills" | "hooks" | "agents" | "about" | "git" | "shortcuts"),
+                !matches!(section, "quickCommands" | "skills" | "hooks" | "agents" | "about" | "git" | "shortcuts"),
                 |d| {
                     d.child(
                         div()
@@ -1144,7 +1153,6 @@ impl Workbench {
             "network" => self.network_settings_page(prefs, cx),
             "pixelPet" => page.child(self.pet_controls(cx)),
             "voiceRecognition" => self.voice_settings(page, cx),
-            "quickCommands" => self.command_settings(page, cx),
             "dataPrivacy" | "commands" | "claudeMd" => {
                 self.files_page(section, page, cx)
             }

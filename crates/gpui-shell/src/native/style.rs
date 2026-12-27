@@ -187,7 +187,7 @@ fn parse_locale(index: usize) -> serde_json::Value {
         ("tabBar", "restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
         ("sidebar", "openSession copyProjectPath renameSession pinSession unpinSession pinnedSection sessionsSection archiveSession sessionArchived gitFileHistory"),
         ("common", "openInFileManager openInExplorer openInAssociatedApp"),
-        ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut openFailed"),
+        ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut openFailed binaryUnsupported"),
     ] {
         for key in keys.split_whitespace() {
             labels[key] = json[group][key].clone();

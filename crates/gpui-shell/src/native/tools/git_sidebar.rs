@@ -4,7 +4,6 @@ use crate::ui::JoinRows;
 use crate::{
     layout::Rect,
     shell::{symbol, tip},
-    style::CODE,
     ui::{self, button_state, tokens, ButtonVariant, ControlSize},
 };
 use git::{
@@ -15,6 +14,47 @@ use gpui::{
     canvas, fill, point, rgb, size, Bounds, FontWeight, MouseButton, PathBuilder, Rgba,
 };
 use std::path::Path;
+
+pub(crate) const PANEL_INSET: f32 = 10.;
+pub(crate) const HEADER_HEIGHT: f32 = 36.;
+pub(super) const TAB_HEIGHT: f32 = 32.;
+pub(super) const TOOL_ICON: f32 = 16.;
+pub(super) const TOOL_BUTTON: f32 = 24.;
+const CHEVRON: f32 = 12.;
+
+// DirectWrite's GPUI font loader expects an unpacked font, not the WOFF2 container.
+#[cfg(windows)]
+fn geist_bytes() -> windows::core::Result<Vec<u8>> {
+    use windows::Win32::Graphics::DirectWrite::*;
+    let data = include_bytes!("../../../../native-editor/assets/geist-mono-latin-400-normal.woff2");
+    // The stream owns the fragment. Copy it before releasing its context.
+    unsafe {
+        let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let stream = factory.UnpackFontFile(
+            DWRITE_CONTAINER_TYPE_WOFF2, data.as_ptr().cast(), data.len() as u32,
+        )?;
+        let len = stream.GetFileSize()?;
+        let mut ptr = std::ptr::null_mut();
+        let mut context = std::ptr::null_mut();
+        stream.ReadFileFragment(&mut ptr, 0, len, &mut context)?;
+        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize).to_vec();
+        stream.ReleaseFileFragment(context);
+        Ok(bytes)
+    }
+}
+
+pub(super) fn sidebar_mono(cx: &gpui::App) -> &'static str {
+    static FAMILY: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| {
+        #[cfg(windows)]
+        if let Ok(bytes) = geist_bytes() {
+            if cx.text_system().add_fonts(vec![bytes.into()]).is_ok() {
+                return "Geist Mono";
+            }
+        }
+        crate::style::CODE
+    })
+}
 
 pub(super) const SWIMLANE_WIDTH: f32 = 11.;
 const SWIMLANE_CURVE_RADIUS: f32 = 5.;
@@ -381,6 +421,7 @@ impl Workbench {
     }
     pub(crate) fn git_sidebar(&self, r: Rect, cx: &Context<Self>) -> Div {
         let t = self.theme;
+        let mono = sidebar_mono(cx);
         let state = &self.tools;
         let mut body = ui::panel(t)
             .absolute()
@@ -388,6 +429,7 @@ impl Workbench {
             .left(px(r.x))
             .w(px(r.w))
             .h(px(r.h))
+            .p(px(PANEL_INSET))
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
@@ -414,11 +456,12 @@ impl Workbench {
             .map_or((0, 0), |repo| (repo.ahead, repo.behind));
         let branch_open = matches!(
             self.chrome.menu,
-            Some((crate::shell::Popup::Branches { .. }, ..))
+            Some((crate::shell::Popup::Branches { above_status: false }, ..))
         );
         body = body.child(
             ui::row()
-                .h(px(36.))
+                .h(px(HEADER_HEIGHT))
+                .flex_shrink_0()
                 .px(px(8.))
                 .gap(px(6.))
                 .border_b_1()
@@ -427,52 +470,50 @@ impl Workbench {
                     ui::row()
                         .id("git-branch")
                         .cursor_pointer()
-                        .flex_1()
+                        .flex_shrink(1.)
                         .min_w_0()
                         .h(px(26.))
                         .px(px(8.))
                         .gap(px(6.))
                         .rounded(px(tokens::RADIUS_CONTROL))
-                        .when(branch_open, |d| d.bg(t.active))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .when(branch_open, |d| d.bg(t.active).border_color(
+                            details::mix_rgba(t.accent, t.border, 0.24)
+                        ))
                         .hover(move |s| s.bg(if branch_open { t.active } else { t.hover }))
-                        .child(div().text_color(t.accent).child(symbol("git", 13.)))
+                        .child(div().flex_shrink_0().text_color(t.text).child(symbol("git", TOOL_ICON)))
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(CODE)
+                                .font_family(mono)
                                 .text_size(px(tokens::TEXT_LABEL))
+                                .line_height(px(tokens::TEXT_LABEL * 1.2))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(branch),
                         )
                         .when(ahead > 0 || behind > 0, |d| {
                             d.child(
-                                ui::mono(
-                                    t,
-                                    format!(
-                                        "{}{}",
-                                        if ahead > 0 {
-                                            format!("↑{ahead} ")
-                                        } else {
-                                            String::new()
-                                        },
-                                        if behind > 0 {
-                                            format!("↓{behind}")
-                                        } else {
-                                            String::new()
-                                        }
-                                    )
-                                    .trim()
-                                    .to_owned(),
-                                )
-                                .text_size(px(tokens::TEXT_MICRO))
-                                .text_color(t.tertiary),
+                                ui::row()
+                                    .flex_shrink_0()
+                                    .gap(px(3.))
+                                    .font_family(mono)
+                                    .text_size(px(tokens::TEXT_MICRO))
+                                    .when(ahead > 0, |d| {
+                                        d.child(div().text_color(t.add).child(format!("↑{ahead}")))
+                                    })
+                                    .when(behind > 0, |d| {
+                                        d.child(div().text_color(t.remove).child(format!("↓{behind}")))
+                                    }),
                             )
                         })
-                        .child(div().text_color(t.tertiary).child(symbol("down", 9.)))
+                        .child(div().flex_shrink_0().text_color(t.muted).child(
+                            symbol(if branch_open { "up" } else { "down" }, CHEVRON)
+                        ))
                         .map(|d| self.menu_button(d, crate::shell::MenuTrigger::Branches(false), cx)),
                 )
+                .child(div().flex_1())
                 .child(
                     ui::icon_button(
                         t,
@@ -481,15 +522,16 @@ impl Workbench {
                         if state.git_busy
                             && matches!(state.git_active.as_ref(), Some(Action::Refresh))
                         {
-                            loading_icon(13., t.muted).into_any_element()
+                            loading_icon(TOOL_ICON, t.muted).into_any_element()
                         } else {
                             div()
                                 .text_color(t.muted)
-                                .child(symbol("reload", 13.))
+                                .child(symbol("reload", TOOL_ICON))
                                 .into_any_element()
                         },
                     )
-                    .size(px(24.))
+                    .size(px(TOOL_BUTTON))
+                    .flex_shrink_0()
                     .tooltip(tip(self.t("refresh"), t))
                     .when(!state.git_busy, |d| {
                         d.on_click(cx.listener(|this, _, _, cx| this.refresh_chrome(cx)))
@@ -500,9 +542,10 @@ impl Workbench {
                         t,
                         "git-more",
                         ControlSize::IconSm,
-                        div().text_color(t.muted).child(symbol("more", 14.)),
+                        div().text_color(t.muted).child(symbol("more", TOOL_ICON)),
                     )
-                    .size(px(24.))
+                    .size(px(TOOL_BUTTON))
+                    .flex_shrink_0()
                     .tooltip(tip(self.t("openChanges"), t))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tools.section = Section::Changes;
@@ -553,7 +596,8 @@ impl Workbench {
             );
         };
         let mut tabs = ui::row()
-            .h(px(32.))
+            .h(px(TAB_HEIGHT))
+            .flex_shrink_0()
             .px(px(6.))
             .border_b_1()
             .border_color(t.sidebar_border);
@@ -596,7 +640,7 @@ impl Workbench {
                                 } else {
                                     badge_idle_bg
                                 })
-                                .font_family(CODE)
+                                .font_family(mono)
                                 .text_size(px(tokens::TEXT_BADGE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if highlight_badge { t.accent } else { t.muted })
@@ -885,7 +929,7 @@ impl Workbench {
                             .px(px(6.))
                             .rounded_full()
                             .bg(section_badge_bg)
-                            .font_family(CODE)
+                            .font_family(mono)
                             .text_size(px(tokens::TEXT_BADGE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.muted)
@@ -1011,7 +1055,7 @@ impl Workbench {
                 // 状态和操作共用同一列，悬停时不挤压文件名和增删统计。
                 let enabled = !repo.blocked && !state.git_busy;
                 let badge = div()
-                    .font_family(CODE)
+                    .font_family(mono)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .text_size(px(tokens::TEXT_MICRO))

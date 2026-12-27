@@ -62,6 +62,7 @@ pub(super) struct Tools {
     pub(crate) network: network::State,
     files_admin: settings::FileAdmin,
     hook_filter: Entity<Input>,
+    pub(super) command_filter: Entity<Input>,
     file_filter: Entity<Input>,
     file_name: Entity<Input>,
     fields: [Entity<Input>; 5],
@@ -169,6 +170,14 @@ impl Tools {
         .detach();
         let hook_filter = cx.new(|cx| Input::new(theme, "", cx));
         cx.observe(&hook_filter, |_, _, cx| cx.notify()).detach();
+        let command_filter = cx.new(|cx| {
+            let mut input = Input::new(theme, "", cx);
+            input.search_icon = true;
+            input.height = Some(30.);
+            input.font_size = 12.;
+            input
+        });
+        cx.observe(&command_filter, |_, _, cx| cx.notify()).detach();
         let file_filter = cx.new(|cx| Input::new(theme, "", cx));
         cx.observe(&file_filter, |_, _, cx| cx.notify()).detach();
         let network = network::State::new(theme, cx);
@@ -176,6 +185,7 @@ impl Tools {
             network,
             files_admin: Default::default(),
             hook_filter,
+            command_filter,
             file_filter,
             file_name: cx.new(|cx| Input::new(theme, "", cx)),
             admin: settings::SessionAdmin::new(theme, cx),
@@ -387,6 +397,7 @@ impl Workbench {
     fn focused_settings_field(&self, w: &Window, cx: &Context<Self>) -> Option<&Entity<Input>> {
         [
             &self.tools.hook_filter,
+            &self.tools.command_filter,
             &self.tools.file_filter,
             &self.tools.file_name,
             &self.tools.fields[4],

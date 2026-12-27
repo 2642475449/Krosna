@@ -1,4 +1,7 @@
-use super::git_sidebar::{graph_node, ROW_HORIZONTAL_INSET, SWIMLANE_WIDTH};
+use super::git_sidebar::{
+    graph_node, sidebar_mono, HEADER_HEIGHT, PANEL_INSET, ROW_HORIZONTAL_INSET, SWIMLANE_WIDTH,
+    TAB_HEIGHT, TOOL_BUTTON, TOOL_ICON,
+};
 use super::*;
 use crate::{
     git::{
@@ -541,12 +544,13 @@ impl Workbench {
         let gs = &self.tools.graph_state;
         let selected_bg = details::mix_rgba(t.accent, t.panel, 0.12);
         let anchor_right = r.x + r.w;
-        // branch bar (36) + tabs (32) + graph subheader (28)
-        let list_top = r.y + 36. + 32. + 28.;
+        const SUBHEADER: f32 = 28.;
+        let list_top = r.y + PANEL_INSET + HEADER_HEIGHT + TAB_HEIGHT + SUBHEADER;
         let scroll_offset_y = f32::from(gs.scroll.offset().y);
 
         let subheader = ui::row()
-            .h(px(28.))
+            .h(px(SUBHEADER))
+            .flex_shrink_0()
             .px(px(10.))
             .justify_between()
             .border_b_1()
@@ -563,9 +567,9 @@ impl Workbench {
                     t,
                     "git-graph-refresh",
                     ui::ControlSize::IconSm,
-                    div().text_color(t.muted).child(symbol("reload", 12.)),
+                    div().text_color(t.muted).child(symbol("reload", TOOL_ICON)),
                 )
-                .size(px(22.))
+                .size(px(TOOL_BUTTON))
                 .tooltip(tip(self.t("refresh"), t))
                 .when(!self.tools.git_busy, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| this.refresh_graph(cx)))
@@ -744,7 +748,7 @@ impl Workbench {
                             .child(
                                 div()
                                     .flex_none()
-                                    .font_family(CODE)
+                                    .font_family(sidebar_mono(cx))
                                     .text_color(t.tertiary)
                                     .text_size(px(11.))
                                     .child(id[..7].to_string()),

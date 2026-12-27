@@ -51,17 +51,19 @@ fn command_id(a: Agent) -> Option<&'static str> {
         .map(|(id, _)| id)
 }
 
-// 同一用户的原生窗口共用写锁，锁内重新读取项目与全局文件。
-fn command_lock(global: &Path) -> Result<fs::File, String> {
-    if let Some(parent) = global.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
+// 按项目隔离窗口写锁，避免在仓库中留下锁文件。
+fn command_lock(project: &Path) -> Result<fs::File, String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    project.hash(&mut hash);
+    let dir = std::env::temp_dir().join("com.krosna.desktop");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(global.with_extension("lock"))
+        .open(dir.join(format!("commands-{:016x}.lock", hash.finish())))
         .map_err(|e| e.to_string())?;
     file.try_lock().map_err(|e| e.to_string())?;
     Ok(file)
@@ -115,35 +117,6 @@ fn load(root: &Path, legacy: &[String]) -> Result<Vec<CommandDefinition>, String
     }
     Ok(items)
 }
-// 冒烟流程跨项目切换，全局文件和锁都限定在该次测试的临时目录。
-static SMOKE_GLOBAL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-fn global_file() -> Result<PathBuf, String> {
-    if let Some(path) = SMOKE_GLOBAL.get() {
-        return Ok(path.clone());
-    }
-    Ok(dirs_next::data_dir()
-        .ok_or("APPDATA")?
-        .join("com.krosna.desktop")
-        .join("global-quick-commands.json"))
-}
-fn load_all(root: &Path, legacy: &[String]) -> Result<(Vec<CommandDefinition>, usize), String> {
-    load_scoped(root, legacy, &global_file()?)
-}
-fn load_scoped(
-    root: &Path,
-    legacy: &[String],
-    global: &Path,
-) -> Result<(Vec<CommandDefinition>, usize), String> {
-    let mut items = load(root, legacy)?;
-    let split = items.len();
-    let globals = read_project_file(global)?.unwrap_or_default();
-    if globals.iter().any(|g| items.iter().any(|p| p.id == g.id)) {
-        return Err("Duplicate command ID".into());
-    }
-    items.extend(globals);
-    Ok((items, split))
-}
 use super::ui::{
     self, button as ui_button, button_state, col, modal_backdrop, modal_footer,
     modal_header, modal_shell, row_gap as row, tokens, ButtonVariant, ControlSize,
@@ -152,7 +125,6 @@ use super::ui::{
 pub(super) struct Commands {
     probe: Option<gpui::Task<()>>,
     instance: std::sync::Arc<()>,
-    split: usize,
     items: Vec<CommandDefinition>,
     pub popup: Option<Popup>,
     return_query: Option<Entity<Input>>,
@@ -207,9 +179,8 @@ impl Workbench {
     }
     pub(super) fn reload_commands(&mut self) {
         let state = &mut self.chrome.commands;
-        match load_all(&self.project.root, &self.project.preferences.commands) {
-            Ok((items, split)) => {
-                state.split = split;
+        match load(&self.project.root, &self.project.preferences.commands) {
+            Ok(items) => {
                 state.items = items;
                 state.error = None;
             }
@@ -246,9 +217,22 @@ impl Workbench {
         self.command_results(q, cx)
     }
     fn command_results(&self, q: &Entity<Input>, cx: &Context<Self>) -> Vec<CommandDefinition> {
+        let mut v = self.filtered_commands(q, cx);
+        v.sort_by_key(|c| {
+            std::cmp::Reverse(
+                self.project
+                    .preferences
+                    .command_usage
+                    .get(&c.id)
+                    .copied()
+                    .unwrap_or(0),
+            )
+        });
+        v
+    }
+    fn filtered_commands(&self, q: &Entity<Input>, cx: &Context<Self>) -> Vec<CommandDefinition> {
         let query = q.read(cx).text().to_lowercase();
-        let mut v: Vec<_> = self
-            .chrome
+        self.chrome
             .commands
             .items
             .iter()
@@ -263,18 +247,7 @@ impl Workbench {
                 query.split_whitespace().all(|part| text.contains(part))
             })
             .cloned()
-            .collect();
-        v.sort_by_key(|c| {
-            std::cmp::Reverse(
-                self.project
-                    .preferences
-                    .command_usage
-                    .get(&c.id)
-                    .copied()
-                    .unwrap_or(0),
-            )
-        });
-        v
+            .collect()
     }
     pub(super) fn show_commands(&mut self, cx: &mut Context<Self>) {
         self.chrome.menu = None;
@@ -304,74 +277,173 @@ impl Workbench {
         self.chrome.commands.index = 0;
         cx.notify();
     }
-    fn is_global_command(&self, c: &CommandDefinition) -> bool {
-        let state = &self.chrome.commands;
-        state
-            .items
-            .iter()
-            .position(|x| x.id == c.id)
-            .map_or_else(|| c.id.starts_with("global-"), |i| i >= state.split)
-    }
-    pub(super) fn command_settings(&self, mut page: Div, cx: &Context<Self>) -> Div {
+    pub(super) fn command_settings(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let state = &self.chrome.commands;
-        if let Some(err) = &state.error {
-            page = page.child(err.clone());
-        }
-        for (i, scope) in ["project", "global"].into_iter().enumerate() {
-            page = page.child(ui::setting_row(
-                t,
-                self.admin_text(scope),
-                String::new(),
-                button(t, ("new-command", i), self.qc("addCommand"), false).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.edit_command(None, cx);
-                        if i == 1 {
-                            if let Some(Popup::Edit { draft, .. }) = &mut this.chrome.commands.popup
-                            {
-                                draft.id = format!("global-{}", draft.id);
-                            }
-                        }
-                    },
-                )),
-            ));
-            for (j, c) in state
-                .items
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| (*j >= state.split) == (i == 1))
-            {
-                let edit = c.clone();
-                let delete = c.clone();
-                let kind = if c.action == "agent-prompt" {
-                    self.qc("actionAgent")
-                } else {
-                    self.qc("actionTerminal")
-                };
-                page = page.child(ui::setting_row(
+        let root = &self.project.root;
+        let project = root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy();
+        let query = &self.tools.command_filter;
+        let items = self.filtered_commands(query, cx);
+        let count = self
+            .qc("commandCount")
+            .replace("{{count}}", &items.len().to_string());
+        let header = row()
+            .justify_between()
+            .child(
+                col()
+                    .flex_1()
+                    .gap_1()
+                    .child(ui::heading(self.qc("settingsTitle")))
+                    .child(ui::muted(
+                        t,
+                        self.qc("settingsDescription")
+                            .replace("{{project}}", &project),
+                    )),
+            )
+            .child(
+                ui_button(
                     t,
-                    c.label.clone(),
-                    kind,
+                    "settings-add-command",
+                    ButtonVariant::Primary,
+                    ControlSize::Regular,
                     row()
-                        .child(
-                            button(t, ("edit-command", j), self.qc("editCommand"), false).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.edit_command(Some(edit.clone()), cx)
-                                }),
-                            ),
-                        )
-                        .child(
-                            button(t, ("delete-command", j), self.t("delete"), false).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.chrome.commands.open_dialog(Popup::Delete(delete.clone()));
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                ));
-            }
+                        .child(symbol("plus", 14.))
+                        .child(self.qc("addCommand")),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.edit_command(None, cx))),
+            );
+        let toolbar = row()
+            .gap_3()
+            .border_t_1()
+            .border_color(t.card_border)
+            .pt_5()
+            .child(div().w(px(220.)).child(query.clone()))
+            .child(
+                ui_button(
+                    t,
+                    "refresh-commands",
+                    ButtonVariant::Secondary,
+                    ControlSize::Compact,
+                    row().child(symbol("reload", 14.)).child(self.qc("refresh")),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reload_commands();
+                    cx.notify();
+                })),
+            )
+            .child(div().flex_1())
+            .child(ui::muted(t, count));
+        let page = col().flex_none().gap_5().child(header).child(toolbar);
+        if let Some(error) = &state.error {
+            return page.child(ui::muted(t, error.clone()).text_color(t.remove));
         }
-        page
+        let mut list = col()
+            .flex_none()
+            .rounded(px(tokens::RADIUS_OVERLAY))
+            .border_1()
+            .border_color(t.card_border)
+            .bg(t.app)
+            .overflow_hidden();
+        if items.is_empty() {
+            let key = if state.items.is_empty() {
+                "noProjectCommands"
+            } else {
+                "noMatches"
+            };
+            list = list.child(ui::muted(t, self.qc(key)).py_6().text_center());
+        }
+        for (i, command) in items.into_iter().enumerate() {
+            let prompt = command.action == "agent-prompt";
+            let edit = command.clone();
+            let preview = if prompt {
+                command
+                    .command
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                flatten(&command.command)
+            };
+            let title = row()
+                .min_w_0()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_size(px(tokens::TEXT_BODY))
+                        .child(command.label.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .rounded_full()
+                        .px_2()
+                        .py(px(2.))
+                        .bg(t.active)
+                        .text_color(t.text)
+                        .text_size(px(tokens::TEXT_MICRO))
+                        .child(self.qc(if prompt {
+                            "actionAgent"
+                        } else {
+                            "actionTerminal"
+                        })),
+                );
+            list = list.child(
+                row()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .when(i > 0, |d| d.border_t_1().border_color(t.card_border))
+                    .hover(move |d| d.bg(t.hover))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.muted)
+                            .child(symbol(if prompt { "robot" } else { "sessions" }, 18.)),
+                    )
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap_1()
+                            .child(title)
+                            .child(ui::mono(t, preview).truncate()),
+                    )
+                    .child(
+                        ui::icon_button(
+                            t,
+                            ("settings-edit-command", i),
+                            ControlSize::Compact,
+                            symbol("edit-icon", 16.),
+                        )
+                        .text_color(t.muted)
+                        .tooltip(tip(self.qc("editCommand"), t))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_command(Some(edit.clone()), cx)
+                        })),
+                    )
+                    .child(
+                        ui::icon_button(
+                            t,
+                            ("settings-delete-command", i),
+                            ControlSize::Compact,
+                            symbol("trash", 16.),
+                        )
+                        .text_color(t.remove)
+                        .tooltip(tip(self.qc("deleteConfirmTitle"), t))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.chrome
+                                .commands
+                                .open_dialog(Popup::Delete(command.clone()));
+                            cx.notify();
+                        })),
+                    ),
+            );
+        }
+        page.child(list)
     }
     fn select_command(&mut self, id: String, cx: &mut Context<Self>) {
         self.chrome.commands.error = None;
@@ -542,24 +614,11 @@ impl Workbench {
             return;
         }
         let result = (|| -> Result<String, String> {
-            let global_path = global_file()?;
-            let _lock = command_lock(&global_path)?;
-            let (mut items, split) = load_scoped(
-                &self.project.root,
-                &self.project.preferences.commands,
-                &global_path,
-            )?;
-            if items != self.chrome.commands.items || split != self.chrome.commands.split {
+            let path = project_file(&self.project.root.to_string_lossy())?;
+            let _lock = command_lock(&path)?;
+            let mut items = load(&self.project.root, &self.project.preferences.commands)?;
+            if items != self.chrome.commands.items {
                 return Err(self.qc("projectChanged"));
-            }
-            let target = match &self.chrome.commands.popup {
-                Some(Popup::Edit { draft, .. }) | Some(Popup::Delete(draft)) => draft,
-                _ => return Err(self.qc("incomplete")),
-            };
-            let global = self.is_global_command(target);
-            let mut globals = items.split_off(split);
-            if global {
-                std::mem::swap(&mut items, &mut globals);
             }
             let mut selected = self.project.preferences.selected_command.clone();
             match &self.chrome.commands.popup {
@@ -603,15 +662,8 @@ impl Workbench {
                 }
                 _ => return Err(self.qc("incomplete")),
             }
-            if global {
-                write_file(&global_path, &items)?;
-                std::mem::swap(&mut items, &mut globals);
-            } else {
-                write_file(&project_file(&self.project.root.to_string_lossy())?, &items)?;
-                self.project.preferences.commands.clear();
-            }
-            self.chrome.commands.split = items.len();
-            items.extend(globals);
+            write_file(&path, &items)?;
+            self.project.preferences.commands.clear();
             self.chrome.commands.items = items;
             Ok(selected)
         })();
@@ -1104,28 +1156,12 @@ impl Workbench {
                                     .child(self.qc("dialogDescription")),
                             )
                             .child(
-                                ui::mono(
-                                    t,
-                                    if self.is_global_command(draft) {
-                                        global_file()
-                                            .map(|p| p.display().to_string())
-                                            .unwrap_or_default()
-                                    } else {
-                                        self.project.root.display().to_string()
-                                    },
-                                )
+                                ui::mono(t, self.project.root.display().to_string())
                                 .truncate()
                                 .text_color(t.tertiary),
                             )
                             .child(
-                                ui::muted(
-                                    t,
-                                    if self.is_global_command(draft) {
-                                        self.admin_text("global")
-                                    } else {
-                                        self.qc("projectStorageHint")
-                                    },
-                                )
+                                ui::muted(t, self.qc("projectStorageHint"))
                                 .text_color(t.tertiary),
                             ),
                     )
@@ -1416,8 +1452,8 @@ impl Workbench {
         {
             return;
         }
-        if !load_all(&self.project.root, &self.project.preferences.commands)
-            .is_ok_and(|(items, _)| items.contains(&c))
+        if !load(&self.project.root, &self.project.preferences.commands)
+            .is_ok_and(|items| items.contains(&c))
         {
             self.show_commands(cx);
             self.chrome.commands.error = Some(self.qc("projectChanged"));
@@ -1825,13 +1861,12 @@ pub(super) async fn smoke(
     use std::time::Duration;
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = dunce::canonicalize(tmp.path()).map_err(|e| e.to_string())?;
-    let global = root.join("global.json");
-    SMOKE_GLOBAL.set(global.clone()).map_err(|_| "duplicate command smoke")?;
     let pause = || Duration::from_millis(160);
     view.update(cx, |this, cx| {
         this.switch(root.clone(), cx);
         this.chrome.docks.shell = Some(Agent::PowerShell);
-        this.show_commands(cx);
+        this.action(crate::style::Command::Settings, cx);
+        this.select_settings_section("quickCommands", cx);
     });
     cx.background_executor().timer(pause()).await;
     view.update(cx, |this, cx| this.edit_command(None, cx));
@@ -1855,9 +1890,32 @@ pub(super) async fn smoke(
         .map_err(|e| e.to_string())?;
     let items = load(&root, &[])?;
     if items.len() != 1 || !items[0].command.contains('\n') {
-        return Err("save form".into());
+        return Err(view.update(cx, |this, _| format!(
+            "save form: count={}, project={}, editing={}, error={:?}",
+            items.len(), this.project.root == root,
+            matches!(this.chrome.commands.popup, Some(Popup::Edit { .. })),
+            this.chrome.commands.error
+        )));
     }
-    view.update(cx, |this, cx| this.show_commands(cx));
+    view.update(cx, |this, cx| {
+        let query = &this.tools.command_filter;
+        query.update(cx, |input, cx| input.set("冒烟 gpui_run", cx));
+        assert_eq!(this.filtered_commands(query, cx), items);
+        query.update(cx, |input, cx| input.set("no such command", cx));
+        assert!(this.filtered_commands(query, cx).is_empty());
+    });
+    cx.background_executor().timer(pause()).await;
+    view.update(cx, |this, cx| {
+        this.tools.command_filter.update(cx, |input, cx| input.set("", cx));
+        this.reload_commands();
+        assert_eq!(this.chrome.commands.items, items);
+    });
+    cx.background_executor().timer(pause()).await;
+    view.update(cx, |this, cx| {
+        this.action(crate::style::Command::Settings, cx);
+        this.show_commands(cx);
+    });
+    println!("COMMAND_SETTINGS_OK");
     // 单条命令没有搜索框，等待工作台获得焦点再发送 Enter。
     let mut focused = false;
     for _ in 0..60 {
@@ -2022,7 +2080,7 @@ pub(super) async fn smoke(
     println!("COMMAND_BACK_OK edit delete query");
     let before = load(&root, &[])?;
     let project = project_file(&root.to_string_lossy())?;
-    let lock = command_lock(&global)?;
+    let lock = command_lock(&project)?;
     view.update(cx, |this, cx| {
         this.chrome
             .commands
@@ -2066,27 +2124,15 @@ pub(super) async fn smoke(
         })
         .map_err(|e| e.to_string())?;
     assert_eq!(load(&root, &[])?, before[1..]);
-    let mut shared = before[0].clone();
-    shared.id = "shared".into();
-    write_file(&global, &[shared.clone()])?;
-    let bytes = fs::read(&global).map_err(|e| e.to_string())?;
     view.update(cx, |this, cx| {
         this.reload_commands();
-        this.chrome
-            .commands
-            .open_dialog(Popup::Delete(before[1].clone()));
+        this.chrome.commands.open_dialog(Popup::Delete(before[1].clone()));
         this.save_command(cx);
         assert!(this.project.preferences.selected_command.is_empty());
-        assert_eq!(this.selected_command(), Some(&shared));
-    });
-    assert_eq!(fs::read(&global).map_err(|e| e.to_string())?, bytes);
-    view.update(cx, |this, cx| {
-        this.chrome.commands.open_dialog(Popup::Delete(shared));
-        this.save_command(cx);
         assert!(this.selected_command().is_none());
     });
-    assert!(load_scoped(&root, &[], &global)?.0.is_empty());
-    println!("COMMAND_CONFLICT_OK lock external retry scopes");
+    assert!(load(&root, &[])?.is_empty());
+    println!("COMMAND_CONFLICT_OK lock external retry");
     // 文件格式允许旧提示没有绑定。检测完成后也不能自动改绑或由快捷键绕过校验。
     let mut unbound = before[0].clone();
     unbound.action = "agent-prompt".into();
@@ -2201,7 +2247,7 @@ mod tests {
     #[test]
     fn native_writers_exclude_each_other() -> Result<(), String> {
         let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let file = tmp.path().join("global.json");
+        let file = tmp.path().join(FILE_NAME);
         let guard = command_lock(&file)?;
         assert!(command_lock(&file).is_err());
         drop(guard);
@@ -2233,23 +2279,18 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn project_and_global_scopes_roundtrip_independently() -> Result<(), String> {
-        let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let root = tmp.path();
-        let global = root.join("global.json");
-        let project = project_file(&root.to_string_lossy())?;
-        let local = load(root, &["pwd".into()])?;
-        let mut shared = local.clone();
-        shared[0].id = "global-test".into();
-        write_file(&project, &local)?;
-        write_file(&global, &shared)?;
-        let (merged, split) = load_scoped(root, &[], &global)?;
-        assert_eq!(
-            merged.split_at(split),
-            (local.as_slice(), shared.as_slice())
-        );
-        write_file(&global, &[])?;
-        assert_eq!(load_scoped(root, &[], &global)?.0, local);
+    fn commands_are_isolated_by_project() -> Result<(), String> {
+        let a = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let b = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let local = load(a.path(), &["pwd".into()])?;
+        let first = project_file(&a.path().to_string_lossy())?;
+        let second = project_file(&b.path().to_string_lossy())?;
+        let _first_lock = command_lock(&first)?;
+        let _second_lock = command_lock(&second)?;
+        write_file(&first, &local)?;
+        assert!(load(b.path(), &[])?.is_empty());
+        write_file(&second, &load(b.path(), &["ls".into()])?)?;
+        assert_eq!(load(a.path(), &[])?, local);
         Ok(())
     }
     #[test]

@@ -859,6 +859,12 @@ fn main() -> std::io::Result<()> {
                         this.action(Command::NewTerminal, cx);
                     }
                     if smoke {
+                        // 临时库的首次引导会拦截快捷命令和语音测试的键鼠事件。
+                        if std::env::var_os("KROSNA_SMOKE_COMMANDS").is_some()
+                            || std::env::var_os("KROSNA_SMOKE_VOICE").is_some()
+                        {
+                            this.onboarding.hydrate(true);
+                        }
                         smoke::run(w, cx.entity());
                     }
                     this

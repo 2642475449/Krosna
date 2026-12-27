@@ -425,6 +425,10 @@ impl Input {
             event.keystroke.modifiers.control,
             event.keystroke.key.as_str(),
         ) {
+            (false, "enter") if !self.buffer.multiline => {
+                cx.emit(InputCommit);
+                return;
+            }
             (false, "enter") if self.buffer.multiline => {
                 self.buffer.replace(None, "\n", false, None)
             }
@@ -604,11 +608,15 @@ impl EntityInputHandler for Input {
     }
 }
 
+pub(crate) struct InputCommit;
+impl gpui::EventEmitter<InputCommit> for Input {}
+
 impl Render for Input {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.blur.is_none() {
             self.blur = Some(cx.on_blur(&self.focus, window, |this, _, cx| {
-                this.cancel_composition(cx)
+                this.cancel_composition(cx);
+                cx.emit(InputCommit);
             }));
         }
         let focus = self.focus.clone();

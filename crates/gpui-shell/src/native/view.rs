@@ -865,6 +865,7 @@ impl Workbench {
         let t = self.theme;
         let id = p.id;
         let count = p.tabs.len();
+        let markdown = matches!(p.tab().preview, Preview::Markdown(..));
         let mut tabs = row()
             .id("tabs")
             .drag_over::<TabDrag>(move |s, _, _, _| s.bg(t.active))
@@ -883,12 +884,10 @@ impl Workbench {
                 }
             }))
             .track_scroll(&p.strip)
-            .w_full()
+            .flex_1()
+            .min_w_0()
             .overflow_x_scroll()
-            .h(px(37.))
-            .bg(t.panel)
-            .border_b_1()
-            .border_color(t.card_border);
+            .h_full();
         for (i, tab) in p.tabs.iter().enumerate() {
             let active = p.selected == i;
             let tab_id = tab.id;
@@ -921,6 +920,7 @@ impl Workbench {
                 })
                 .group("workspace-tab")
                 .w(px(if tab.session.is_some() { 208. } else { 192. }))
+                .when(markdown, |d| d.max_w_full().min_w_0())
                 .h_full()
                 .gap(px(6.))
                 .px_2()
@@ -1069,6 +1069,18 @@ impl Workbench {
                 .map(|d| self.menu_button(d, crate::shell::MenuTrigger::New(id, r.y + 38.), cx)),
         );
         let tab = p.tab();
+        // Keep pane actions outside the scroll handle so drag slots only count tabs.
+        let mut tab_bar = row()
+            .w_full()
+            .h(px(37.))
+            .flex_none()
+            .bg(t.panel)
+            .border_b_1()
+            .border_color(t.card_border)
+            .child(tabs);
+        if markdown {
+            tab_bar = tab_bar.child(self.markdown_actions(tab, r.w < 460., cx).mx(px(4.)));
+        }
         let mut content = div()
             .id(("content", tab.id))
             .flex_1()
@@ -1107,7 +1119,10 @@ impl Workbench {
                     .when(!self.project.preferences.wrap, |d| d.whitespace_nowrap())
                     .child(text.clone()),
             ),
-            Preview::Pdf(_) | Preview::Markdown(_, _) => content
+            Preview::Markdown(text, blocks) => content
+                .overflow_hidden()
+                .child(self.markdown_body(tab, text, blocks, r.w, cx)),
+            Preview::Pdf(_) => content
                 .overflow_hidden()
                 .child(self.document_view(tab, r.w, cx)),
             Preview::NativeText | Preview::Loading => content
@@ -1115,7 +1130,23 @@ impl Workbench {
             Preview::Image(image) => content.overflow_hidden()
                 .child(self.picture_view(tab, image, r, false, cx)),
             Preview::Office(text) => content.child(text.clone()),
-            Preview::Unsupported => content.child(self.t("unsupported")),
+            Preview::Unsupported => content.child(
+                ui::col()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .px_4()
+                    .gap(px(32.))
+                    .text_color(t.muted)
+                    .child(symbol("file", 52.))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .text_size(px(14.))
+                            .child(self.t("binaryUnsupported")),
+                    ),
+            ),
             Preview::Error(msg) => content.child(msg.clone()),
         };
         rect(r)
@@ -1146,7 +1177,7 @@ impl Workbench {
                     && tab.diff.is_none()
                     && tab.path.is_none()
                     && tab.session.is_none()),
-                |d| d.child(tabs),
+                |d| d.child(tab_bar),
             )
             .child(crate::ui::motion::enter(("tab-body", tab.id), content))
             .on_mouse_down(

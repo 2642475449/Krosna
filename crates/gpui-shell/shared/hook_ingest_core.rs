@@ -110,6 +110,16 @@ pub struct HookStatusRuntime {
 }
 
 impl HookStatusRuntime {
+    pub fn permission_still_pending(&self, update: &AgentStatusUpdate) -> bool {
+        self.guards.lock().is_ok_and(|guards| {
+            guards.get(&update.session_id).is_some_and(|guard| {
+                guard.permission_pending
+                    && guard.revision == update.revision
+                    && guard.last_event_id.as_deref() == Some(update.event_id.as_str())
+            })
+        })
+    }
+
     #[allow(dead_code)]
     pub fn reset_session(&self, session_id: &str) {
         if let Ok(mut guards) = self.guards.lock() {
@@ -1562,6 +1572,45 @@ mod tests {
             ));
             assert!(guard.permission_pending);
         }
+    }
+
+    #[test]
+    fn codex_only_shows_an_unresolved_permission_for_the_current_call() {
+        let runtime = HookStatusRuntime::default();
+        let send = |event: &str, at: i64, call: Option<&str>| {
+            let payload = serde_json::from_value(json!({
+                "session_id": "codex-test", "agent": "codex", "project_path": "/test",
+                "event_type": event, "created_at": at,
+                "payload": {
+                    "actorFingerprint": "a".repeat(64), "hasExplicitActor": true,
+                    "toolFingerprint": "b".repeat(64), "toolUseId": call
+                }
+            }))
+            .unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            runtime.ingest(payload, move |update, _, _| tx.send(update).unwrap());
+            rx.try_recv().ok()
+        };
+        send("pre_tool_use", 1, Some("first")).unwrap();
+        let auto = send("permission_request", 2, None).unwrap();
+        assert!(runtime.permission_still_pending(&auto));
+        assert!(send("post_tool_use", 3, Some("parallel")).is_none());
+        assert!(runtime.permission_still_pending(&auto));
+        assert_eq!(
+            send("post_tool_use", 4, Some("first")).unwrap().state,
+            "running"
+        );
+        assert!(!runtime.permission_still_pending(&auto));
+
+        // The next tool is tracked, but the UI is already running.
+        assert!(send("pre_tool_use", 5, Some("second")).is_none());
+        let manual = send("permission_request", 6, None).unwrap();
+        assert!(!runtime.permission_still_pending(&auto));
+        assert!(runtime.permission_still_pending(&manual));
+        runtime
+            .infer_user_response("codex-test", manual.revision, "permission_request")
+            .unwrap();
+        assert!(!runtime.permission_still_pending(&manual));
     }
 
     #[test]

@@ -169,6 +169,7 @@ fn ensure_codex_hook(repair: bool) -> Result<(), String> {
     let config_path = user_path(AgentPath::Codex)?.join("hooks.json");
     let mut config = read_json_object(&config_path)?;
     if !repair && has_owned_command(&config) {
+        refresh_codex_correlation(&managed_script_path()?)?;
         return Ok(());
     }
     let script_path = ensure_managed_script()?;
@@ -182,6 +183,27 @@ fn ensure_codex_hook(repair: bool) -> Result<(), String> {
     ];
     install_json_hooks(&mut config, &events, &command, 10, "")?;
     write_json(&config_path, &config)
+}
+
+// Earlier installers shared this file with other agents and context hooks.
+// Upgrade only the known fingerprint expression, preserving their integrations.
+fn refresh_codex_correlation(path: &Path) -> Result<(), String> {
+    const OLD: &str = "toolFingerprint: digest({ agent, toolName, toolInput }),";
+    let script = match fs::read_to_string(path) {
+        Ok(script) => script,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return write_if_missing_or_changed(path, MANAGED_HOOK_SCRIPT.as_bytes());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if script.contains(OLD) && script.contains("const correlationPayload = hasToolContext") {
+        let new = MANAGED_HOOK_SCRIPT
+            .lines()
+            .find(|line| line.trim_start().starts_with("toolFingerprint:"))
+            .ok_or("缺少工具关联规则")?;
+        write_if_missing_or_changed(path, script.replacen(OLD, new.trim(), 1).as_bytes())?;
+    }
+    Ok(())
 }
 
 fn ensure_qoder_hook(repair: bool) -> Result<(), String> {
@@ -419,7 +441,7 @@ const hasExplicitActor = actorId.length > 0 || actorType.length > 0;
 const hasToolContext = toolName.length > 0 && ['pretooluse', 'permissionrequest', 'permissiondenied', 'posttooluse', 'posttoolusefailure'].includes(normalizedEvent);
 const correlationPayload = hasToolContext ? {
   ...(toolUseId ? { toolUseId } : {}),
-  toolFingerprint: digest({ agent, toolName, toolInput }),
+  toolFingerprint: digest({ agent, toolName, toolInput: agent === 'codex' && ['Bash', 'apply_patch'].includes(toolName) && typeof toolInput.command === 'string' ? { command: toolInput.command } : toolInput }),
   actorFingerprint: digest({ agent, actorId, actorType }),
   hasExplicitActor,
 } : hasExplicitActor ? { actorFingerprint: digest({ agent, actorId, actorType }), hasExplicitActor } : {};
@@ -454,6 +476,21 @@ const LEGACY_PI_EXTENSION: &str = "7f17d481bf7304e3c296b885ced46861d9bf127920dda
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_upgrade_preserves_other_hooks_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MANAGED_SCRIPT_NAME);
+        let old = "const correlationPayload = hasToolContext ? {\n  toolFingerprint: digest({ agent, toolName, toolInput }),\n} : {};\notherIntegration();";
+        fs::write(&path, old).unwrap();
+        refresh_codex_correlation(&path).unwrap();
+        let upgraded = fs::read_to_string(&path).unwrap();
+        assert!(upgraded.contains("agent === 'codex'"));
+        assert!(upgraded.contains("command: toolInput.command"));
+        assert!(upgraded.ends_with("otherIntegration();"));
+        refresh_codex_correlation(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), upgraded);
+    }
 
     #[test]
     fn install_json_hooks_merges_without_duplicating_or_clobbering_user_hooks() {

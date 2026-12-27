@@ -308,8 +308,14 @@ impl Voice {
             voice.reset_key_field(id, cx);
         }
         for i in [0, 2] {
-            cx.observe(&voice.fields[i], |_, _, cx| cx.notify())
-                .detach();
+            cx.subscribe(
+                &voice.fields[i],
+                move |this, _, _: &super::input::InputCommit, cx| {
+                    let id = if i == 2 { 3 } else { this.voice.config.provider };
+                    this.commit_voice_key(id, cx);
+                },
+            )
+            .detach();
         }
         voice
     }
@@ -403,29 +409,20 @@ impl Workbench {
                 }
                 v.config.base = base;
             }
-            let (i, id) = if mode == Mode::Polish {
-                (2, 3)
+            let id = if mode == Mode::Polish {
+                3
             } else {
-                (0, v.config.provider)
+                v.config.provider
             };
-            let (_, slot) = Voice::key_slot(id);
-            let key = v.fields[i].read(cx).text();
-            let trimmed = key.trim();
-            if !trimmed.is_empty() && v.loaded_stored[slot].as_deref() != Some(trimmed) {
-                if save(id, trimmed).is_err() {
-                    self.voice.message = self.vt("credential");
-                    self.toast(crate::ui::Toast::Error, self.voice.message.clone(), cx);
-                    cx.notify();
-                    return false;
-                }
-                v.configured[id] = true;
-                v.reset_key_field(id, cx);
+            if !self.write_voice_key(id, save, cx) {
+                return false;
             }
             if mode == Mode::Polish {
+                let v = &mut self.voice;
                 v.config.instructions = v.fields[3].read(cx).text();
             }
         }
-        let ok = serde_json::to_string(&v.config)
+        let ok = serde_json::to_string(&self.voice.config)
             .is_ok_and(|s| self.database.save_voice_settings(&s).is_ok());
         self.voice.message = self.vt(if ok { "saved" } else { "saveError" });
         if ok {
@@ -436,27 +433,40 @@ impl Workbench {
         cx.notify();
         ok
     }
-    pub fn clear_voice_key(&mut self, id: usize, cx: &mut Context<Self>) {
-        let ok = platform::save(id, "").is_ok();
-        if ok {
-            self.voice.configured[id] = false;
-            self.voice.reset_key_field(id, cx);
-            self.share_voice(cx);
-            self.voice.message = self.vt("saved");
-        } else {
-            self.voice.message = self.vt("credential")
+    pub(super) fn commit_voice_key(&mut self, id: usize, cx: &mut Context<Self>) -> bool {
+        if self.voice.isolated || !self.voice.has_key_draft(id, cx) {
+            return true;
         }
-        self.toast(
-            if ok {
-                crate::ui::Toast::Success
-            } else {
-                crate::ui::Toast::Error
-            },
-            self.voice.message.clone(),
-            cx,
-        );
+        if !self.write_voice_key(id, platform::save, cx) {
+            return false;
+        }
+        self.share_voice(cx);
         cx.notify();
+        true
     }
+
+    fn write_voice_key(
+        &mut self,
+        id: usize,
+        save: impl FnOnce(usize, &str) -> ResultCode<()>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.voice.has_key_draft(id, cx) {
+            return true;
+        }
+        let (field, _) = Voice::key_slot(id);
+        let key = self.voice.fields[field].read(cx).text();
+        if save(id, key.trim()).is_err() {
+            self.voice.message = self.vt("credential");
+            self.toast(crate::ui::Toast::Error, self.voice.message.clone(), cx);
+            cx.notify();
+            return false;
+        }
+        self.voice.configured[id] = true;
+        self.voice.reset_key_field(id, cx);
+        true
+    }
+
     pub fn stop_voice(&mut self, cancel: bool, cx: &mut Context<Self>) {
         self.voice
             .stop
@@ -879,6 +889,9 @@ fn saved_voice_preferences_and_model_switching() -> std::result::Result<(), Stri
 }
 
 pub(super) fn smoke(w: &gpui::Window, view: Entity<Workbench>) {
+    if std::env::var("KROSNA_SMOKE_VOICE").as_deref() == Ok("settings") {
+        return smoke_settings(w, view);
+    }
     trigger::smoke(w, view);
 }
 
@@ -905,6 +918,17 @@ fn smoke_settings(w: &gpui::Window, view: Entity<Workbench>) {
                 assert!(field.text().is_empty() && field.secret);
                 assert_eq!(field.placeholder, STORED_MASK);
                 assert_eq!(this.voice.fields[2].read(cx).text(), "mock-polish");
+                assert!(!this.write_voice_key(3, |_, _| Err("credential"), cx));
+                assert_eq!(this.voice.fields[2].read(cx).text(), "mock-polish");
+                assert!(this.write_voice_key(
+                    3,
+                    |id, key| {
+                        assert_eq!((id, key), (3, "mock-polish"));
+                        Ok(())
+                    },
+                    cx
+                ));
+                assert_eq!(this.voice.fields[2].read(cx).placeholder, STORED_MASK);
                 assert!(this.save_voice_with(
                     Some(Mode::Probe),
                     |_, _| panic!("mask submitted"),

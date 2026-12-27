@@ -1246,6 +1246,38 @@ impl Workbench {
             })
             .cloned();
         if let Some(term) = terminal.filter(|term| term.read(cx).status.running()) {
+            // Codex 在后台审批前也会发 PermissionRequest。立即跟踪键盘响应，
+            // 仅延后黄点和通知，避免快速审批造成误报。
+            if update.agent == "codex"
+                && update.event_type.as_deref() == Some("permission_request")
+                && update.state == "waiting"
+            {
+                let Some(server) = self.hook_ingest.clone() else {
+                    return;
+                };
+                term.read(cx)
+                    .track_status(Some((CliActivity::Permission, update.revision)));
+                let weak = term.downgrade();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if !server.runtime.permission_still_pending(&event.update) {
+                            return;
+                        }
+                        let Some(term) = weak.upgrade() else { return };
+                        if term.read(cx).status.running()
+                            && this
+                                .terminals
+                                .values()
+                                .any(|terms| terms.values().any(|t| t == &term))
+                        {
+                            this.apply_hook_event(event, project, Some(term), cx);
+                        }
+                    });
+                })
+                .detach();
+                return;
+            }
             self.apply_hook_event(event, project, Some(term), cx);
         }
     }

@@ -390,7 +390,60 @@ pub(crate) struct ViewState {
 }
 
 impl Workbench {
-    pub(super) fn markdown_view(
+    pub(crate) fn markdown_actions(
+        &self,
+        tab: &model::Tab,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        let id = tab.id;
+        let state = self.tools.markdown.get(&id).copied().unwrap_or_default();
+        let mut modes = ui::segmented_strip(t);
+        for (key, mode, icon) in [
+            ("previewModeSource", Mode::Source, "md-source"),
+            ("previewModeSplit", Mode::Split, "split"),
+            ("previewModePreview", Mode::Preview, "eye"),
+        ] {
+            let button = if compact {
+                ui::segment_base(t, key, mode == state.mode)
+                    .px_0()
+                    .w(px(24.))
+                    .justify_center()
+                    .child(symbol(icon, 16.))
+                    .tooltip(tip(self.t(key), t))
+            } else {
+                ui::segment(t, key, self.t(key), mode == state.mode)
+            };
+            modes = modes.child(
+                button.on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.tools.markdown.entry(id).or_default().mode = mode;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let mut top = ui::row()
+            .gap(px(if compact { 2. } else { 6. }))
+            .child(modes);
+        if let Some(path) = tab.path.clone() {
+            top = top.child(
+                ui::icon_button(
+                    t,
+                    "md-folder",
+                    ControlSize::Compact,
+                    crate::file_icons::icon(&path, true, false, t),
+                )
+                .when(compact, |d| d.size(px(24.)))
+                .tooltip(tip(self.t("folder"), t))
+                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+            );
+        }
+        top
+    }
+
+    pub(crate) fn markdown_body(
         &self,
         tab: &model::Tab,
         text: &SharedString,
@@ -401,40 +454,6 @@ impl Workbench {
         let t = self.theme;
         let id = tab.id;
         let state = self.tools.markdown.get(&id).copied().unwrap_or_default();
-        let mut modes = ui::segmented_strip(t);
-        for (key, mode) in [
-            ("previewModeSource", Mode::Source),
-            ("previewModeSplit", Mode::Split),
-            ("previewModePreview", Mode::Preview),
-        ] {
-            modes = modes.child(
-                ui::segment(t, key, self.t(key), mode == state.mode).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.tools.markdown.entry(id).or_default().mode = mode;
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        let mut top = row_gap()
-            .h(px(40.))
-            .px_3()
-            .border_b_1()
-            .border_color(t.card_border)
-            .child(div().flex_1())
-            .child(modes);
-        if let Some(path) = tab.path.clone() {
-            top = top.child(
-                ui::icon_button(
-                    t,
-                    "md-folder",
-                    ControlSize::Compact,
-                    crate::file_icons::icon(&path, true, false, t),
-                )
-                .tooltip(tip(self.t("folder"), t))
-                .on_click(move |_, _, cx| cx.reveal_path(&path)),
-            );
-        }
         let mut body = div().flex().flex_1().min_h_0().min_w_0();
         if state.mode != Mode::Preview {
             let mut source = selection::TextMap::new(self, id, true, blocks);
@@ -595,7 +614,6 @@ impl Workbench {
             .size_full()
             .bg(t.panel)
             .text_color(t.text)
-            .child(top)
             .child(body)
     }
 
