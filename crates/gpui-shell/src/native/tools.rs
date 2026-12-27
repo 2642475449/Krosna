@@ -1,6 +1,6 @@
 mod comparison;
 pub(crate) mod git_graph;
-mod git_panel;
+pub(crate) mod git_panel;
 mod git_generation;
 pub(crate) mod git_sidebar;
 mod network;
@@ -67,6 +67,7 @@ pub(super) struct Tools {
     fields: [Entity<Input>; 5],
     section: Section,
     pub(crate) git: Option<git::Snapshot>,
+    pub(crate) git_target: Option<git::Change>,
     generating_commit: bool,
     pub(super) git_busy: bool,
     pub(super) git_active: Option<git::Action>,
@@ -209,6 +210,7 @@ impl Tools {
             md_selection: None,
             section: Section::Changes,
             git: None,
+            git_target: None,
             generating_commit: false,
             git_busy: false,
             git_active: None,

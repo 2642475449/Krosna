@@ -735,7 +735,7 @@ impl Workbench {
         }
         if let Some((kind, ..)) = self.chrome.menu {
             if !w.has_active_prompt() {
-                if matches!(kind, shell::Popup::Session(_) | shell::Popup::Tab(..) | shell::Popup::File | shell::Popup::AuxTab(_)) {
+                if matches!(kind, shell::Popup::Session(_) | shell::Popup::Tab(..) | shell::Popup::File | shell::Popup::GitFile | shell::Popup::AuxTab(_)) {
                     self.context_menu_key(kind, k, w, cx);
                 } else if kind == shell::Popup::Projects {
                     self.project_menu_key(&k.key, cx);

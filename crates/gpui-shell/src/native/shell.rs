@@ -15,6 +15,7 @@ pub(super) use ui::tooltip as tip;
 pub(super) enum Popup {
     Voice,
     File,
+    GitFile,
     Commit,
     Branches { above_status: bool },
     CommitProfiles,
@@ -233,6 +234,7 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         "min" => r#"<path d="M4 12h16"/>"#,
         "max" => r#"<rect x="4" y="4" width="16" height="16"/>"#,
         "restore" => r#"<path d="M7 4h13v13M4 7h13v13H4z"/>"#,
+        "undo" => r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
         "file" => r#"<path d="M6 2h8l5 5v15H6ZM14 2v6h5"/>"#,
         "folder" => r#"<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>"#,
         "diff" => {
@@ -885,7 +887,7 @@ impl Workbench {
             if self.project.language == 1 { 200. } else { 232. }
         } else if kind == Popup::Voice {
             if self.project.language == 1 { 144. } else { 184. }
-        } else if matches!(kind, Popup::File) {
+        } else if matches!(kind, Popup::File | Popup::GitFile) {
             if self.project.language == 1 { 210. } else { 256. }
         } else if matches!(kind, Popup::Tab(..)) && self.project.language != 1 {
             244.
@@ -939,6 +941,16 @@ impl Workbench {
                     None,
                 )
             }
+            Popup::GitFile => {
+                let groups = self.git_file_menu_groups();
+                let count = groups.iter().map(Vec::len).sum::<usize>() as f32;
+                let dividers = groups.len().saturating_sub(1) as f32 * 9.;
+                (
+                    (MENU_CHROME_VERTICAL + count * MENU_ITEM_HEIGHT + dividers)
+                        .min((h - 12.).clamp(64., 460.)),
+                    None,
+                )
+            }
             Popup::Session(_) => (crate::session_menu::HEIGHT.min((h - 12.).max(1.)), None),
             Popup::Tab(pane, tab) => (self.tab_menu_height(pane, tab).min((h - 8.).max(1.)), None),
         };
@@ -949,7 +961,7 @@ impl Workbench {
             None => y.min(h - height - 6.).max(4.),
         };
         let mut menu = ui::popup_menu(t, "panel-menu", width, height)
-            .when(matches!(kind, Popup::Tab(..) | Popup::File | Popup::Session(_) | Popup::AuxTab(_)), |menu| {
+            .when(matches!(kind, Popup::Tab(..) | Popup::File | Popup::GitFile | Popup::Session(_) | Popup::AuxTab(_)), |menu| {
                 menu.track_scroll(&self.chrome.menu_scroll)
                     .on_mouse_move(cx.listener(|this, _, _, cx| {
                         if this.chrome.menu_key.take().is_some() {
@@ -1171,6 +1183,59 @@ impl Workbench {
                     }
                 }
             }
+            Popup::GitFile => {
+                let Some(_) = self.tools.git_target.as_ref() else {
+                    return root;
+                };
+                let busy = self.tools.git_busy;
+                for (gi, group) in self.git_file_menu_groups().into_iter().enumerate() {
+                    if gi > 0 {
+                        menu = menu.child(
+                            div()
+                                .flex_shrink_0()
+                                .h(px(1.))
+                                .my(px(4.))
+                                .mx(px(8.))
+                                .bg(t.card_border),
+                        );
+                    }
+                    for (key, icon) in group {
+                        let danger = key == "gitContextDiscardChanges";
+                        let disabled = busy && is_git_file_write_key(key);
+                        let row = if disabled {
+                            ui::menu_item_with_disabled(t, key, true)
+                        } else if danger {
+                            ui::danger_menu_item(t, key)
+                        } else {
+                            ui::menu_item(t, key)
+                        };
+                        let mut item_el = row
+                            .flex_shrink_0()
+                            .text_size(px(ui::tokens::TEXT_BODY))
+                            .when(!disabled && self.chrome.menu_key == Some(key), |d| d.bg(t.hover))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .text_color(if disabled {
+                                        t.tertiary
+                                    } else if danger {
+                                        t.danger
+                                    } else {
+                                        t.muted
+                                    })
+                                    .child(symbol(icon, 16.)),
+                            )
+                            .child(div().flex_1().truncate().child(self.t(key)));
+                        if !disabled {
+                            item_el = item_el.on_click(cx.listener(move |this, _, w, cx| {
+                                this.git_file_menu_action(key, w, cx);
+                            }));
+                        }
+                        menu = menu.child(item_el);
+                    }
+                }
+            }
             Popup::Session(id) => menu = self.session_menu(menu, id, cx),
             Popup::Tab(pane, tab) => {
                 menu = self.tab_menu(menu, pane, tab, cx);
@@ -1258,6 +1323,10 @@ impl Workbench {
             Popup::Tab(pane, tab) => self.tab_keys(pane, tab, cx),
             Popup::File if sub => COPY_KEYS.map(Some).to_vec(),
             Popup::File => group_keys(self.file_menu_groups(), |_| true),
+            Popup::GitFile => {
+                let busy = self.tools.git_busy;
+                group_keys(self.git_file_menu_groups(), |k| !busy || !is_git_file_write_key(k))
+            }
             _ => return,
         };
         let current = self.chrome.menu_key.filter(|key| keys.contains(&Some(*key)));
@@ -1290,6 +1359,7 @@ impl Workbench {
                         self.tab_action(pane, tab, key, w, cx);
                     }
                     Popup::File => self.file_menu_action(key, w, cx),
+                    Popup::GitFile => self.git_file_menu_action(key, w, cx),
                     _ => return,
                 }
             }
@@ -1324,6 +1394,104 @@ impl Workbench {
         }
         cx.notify();
     }
+
+    fn git_file_menu_groups(&self) -> Vec<Vec<(&'static str, &'static str)>> {
+        let Some(change) = self.tools.git_target.as_ref() else {
+            return Vec::new();
+        };
+        let blocked = self.tools.git.as_ref().is_some_and(|r| r.blocked);
+        git_file_menu_sections(change, blocked)
+    }
+
+    fn git_file_menu_action(&mut self, key: &'static str, _w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.chrome.menu, Some((Popup::GitFile, ..))) {
+            return;
+        }
+        let Some(change) = self.tools.git_target.clone() else {
+            return;
+        };
+        self.chrome.menu = None;
+        let root = self
+            .tools
+            .git
+            .as_ref()
+            .map_or_else(|| self.project.root.clone(), |r| r.root.clone());
+        let full_path = crate::tools::git_panel::repo_entry_path(&root, &change.path);
+        match key {
+            "gitContextOpenChanges" => self.open_comparison(git::Action::Diff(change), cx),
+            "gitContextOpenFile" if full_path.starts_with(&self.project.root) => {
+                self.file(full_path, cx)
+            }
+            "gitFileHistory" => self.open_file_history(full_path, cx),
+            "openInExplorer" if full_path.starts_with(&self.project.root) => {
+                if let Some(parent) = full_path.parent().map(std::path::Path::to_owned) {
+                    self.project.model.sidebar = true;
+                    self.panel = Panel::Files;
+                    self.chrome.reveal = Some(full_path);
+                    self.navigate(parent, cx);
+                    self.changed(cx);
+                }
+            }
+            "openInFileManager" => cx.reveal_path(&full_path),
+            "copyRelativePath" => {
+                let rel = full_path
+                    .strip_prefix(&self.project.root)
+                    .unwrap_or(std::path::Path::new(&change.path));
+                self.copy_path(rel, cx);
+            }
+            "copyAbsolutePath" => self.copy_path(&full_path, cx),
+            "gitStage" | "gitUnstage" => self.git_run(git::Action::Toggle(change), cx),
+            "gitRestoreFile" | "gitContextDiscardChanges" => {
+                self.confirm_git_discard(change, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+fn is_git_file_write_key(key: &str) -> bool {
+    matches!(
+        key,
+        "gitStage" | "gitUnstage" | "gitRestoreFile" | "gitContextDiscardChanges"
+    )
+}
+
+fn git_file_menu_sections(
+    change: &git::Change,
+    repo_blocked: bool,
+) -> Vec<Vec<(&'static str, &'static str)>> {
+    let unstaged_deleted = !change.staged && change.code == 'D';
+    let untracked = !change.staged && change.code == 'A';
+    let conflicted = change.code == 'U';
+    let mut open = vec![("gitContextOpenChanges", "diff")];
+    if !unstaged_deleted {
+        open.push(("gitContextOpenFile", "file"));
+    }
+    if !untracked {
+        open.push(("gitFileHistory", "clock"));
+    }
+    let mut locate = Vec::new();
+    if !unstaged_deleted {
+        locate.push(("openInExplorer", "locate"));
+        locate.push(("openInFileManager", "open-folder"));
+    }
+    locate.push(("copyRelativePath", "copy"));
+    locate.push(("copyAbsolutePath", "copy"));
+    let mut groups = vec![open, locate];
+    if !conflicted && !repo_blocked {
+        if change.staged {
+            groups.push(vec![("gitUnstage", "min")]);
+        } else if unstaged_deleted {
+            groups.push(vec![("gitStage", "plus"), ("gitRestoreFile", "undo")]);
+        } else {
+            groups.push(vec![
+                ("gitStage", "plus"),
+                ("gitContextDiscardChanges", "trash"),
+            ]);
+        }
+    }
+    groups
 }
 
 fn file_menu_sections(
@@ -1459,5 +1627,88 @@ mod tests {
         let (height, bottom) = Workbench::branch_menu_layout(3, 800., false);
         assert_eq!(height, 134.);
         assert_eq!(bottom, None);
+    }
+
+    #[test]
+    fn git_file_menu_groups_match_change_kind_and_locale_keys() {
+        let change = |staged, code| git::Change {
+            path: ".winc/run.json".into(),
+            staged,
+            code,
+        };
+        let keys = |groups: Vec<Vec<(&'static str, &'static str)>>| {
+            groups
+                .into_iter()
+                .map(|g| g.into_iter().map(|(k, _)| k).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            keys(git_file_menu_sections(&change(false, 'D'), false)),
+            vec![
+                vec!["gitContextOpenChanges", "gitFileHistory"],
+                vec!["copyRelativePath", "copyAbsolutePath"],
+                vec!["gitStage", "gitRestoreFile"],
+            ]
+        );
+        assert_eq!(
+            keys(git_file_menu_sections(&change(false, 'M'), false)),
+            vec![
+                vec!["gitContextOpenChanges", "gitContextOpenFile", "gitFileHistory"],
+                vec!["openInExplorer", "openInFileManager", "copyRelativePath", "copyAbsolutePath"],
+                vec!["gitStage", "gitContextDiscardChanges"],
+            ]
+        );
+        assert_eq!(
+            keys(git_file_menu_sections(&change(false, 'A'), false)),
+            vec![
+                vec!["gitContextOpenChanges", "gitContextOpenFile"],
+                vec!["openInExplorer", "openInFileManager", "copyRelativePath", "copyAbsolutePath"],
+                vec!["gitStage", "gitContextDiscardChanges"],
+            ]
+        );
+        assert_eq!(
+            keys(git_file_menu_sections(&change(true, 'M'), false)),
+            vec![
+                vec!["gitContextOpenChanges", "gitContextOpenFile", "gitFileHistory"],
+                vec!["openInExplorer", "openInFileManager", "copyRelativePath", "copyAbsolutePath"],
+                vec!["gitUnstage"],
+            ]
+        );
+        assert_eq!(
+            keys(git_file_menu_sections(&change(false, 'U'), true)).len(),
+            2
+        );
+        assert_eq!(
+            keys(git_file_menu_sections(&change(false, 'D'), true)).len(),
+            2
+        );
+
+        for locale in 0..crate::style::LOCALES.len() {
+            let labels = crate::style::locale(locale);
+            for key in [
+                "gitContextOpenChanges",
+                "gitContextOpenFile",
+                "gitFileHistory",
+                "openInExplorer",
+                "openInFileManager",
+                "copyRelativePath",
+                "copyAbsolutePath",
+                "gitStage",
+                "gitUnstage",
+                "gitRestoreFile",
+                "gitRestoreFileConfirm",
+                "gitRestoreFileConfirmOk",
+                "gitContextDiscardChanges",
+                "gitDiscardConfirm",
+                "gitDiscardConfirmOk",
+                "gitDiscardUntrackedConfirm",
+            ] {
+                assert!(
+                    labels[key].as_str().is_some_and(|s| !s.is_empty()),
+                    "{locale} {key}"
+                );
+            }
+        }
     }
 }

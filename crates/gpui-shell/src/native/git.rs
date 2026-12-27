@@ -36,6 +36,7 @@ pub enum Action {
     Show(String),
     ShowFile(git2::Oid, String, Option<String>),
     Toggle(Change),
+    Discard(Change),
     StageAll,
     UnstageAll,
     Commit {
@@ -72,6 +73,8 @@ impl Action {
                     "stage"
                 }
             }
+            Self::Discard(c) if !c.staged && c.code == 'D' => "gitRestoreFile",
+            Self::Discard(_) => "gitContextDiscardChanges",
             Self::StageAll => "gitStageAll",
             Self::UnstageAll => "gitUnstage",
             Self::Commit { mode, stage_all, .. } => match mode {
@@ -568,6 +571,14 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
                 return Err("stale".into());
             }
         }
+        if let Action::Discard(c) = action {
+            if c.code == 'U' {
+                return Err("conflicts".into());
+            }
+            if c.staged || !now.changes.contains(c) {
+                return Err("stale".into());
+            }
+        }
         if let Action::Commit { message: msg, stage_all: Some(reviewed), .. } = action {
             if msg.trim().is_empty() {
                 return Err("message".into());
@@ -599,6 +610,18 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
                 run(dir, &["reset", "--quiet", "--", &c.path])
             } else {
                 run(dir, &["add", "--", &c.path])
+            }
+        }
+        Action::Discard(c) => {
+            let target = utils::resolve_worktree_file_path(&repo, &c.path)?;
+            if c.code == 'A' {
+                crate::explorer::core::delete_project_entry_blocking(
+                    dir.display().to_string(),
+                    target.display().to_string(),
+                )
+                .map(|()| String::new())
+            } else {
+                run(dir, &["restore", "--worktree", "--", &c.path])
             }
         }
         Action::StageAll => run(dir, &["add", "-A"]),

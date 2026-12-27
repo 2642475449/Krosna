@@ -245,13 +245,14 @@ impl Workbench {
             .unwrap_or_default();
         let detailed = self.panel == crate::Panel::Git;
         let op = action.clone();
+        let work_root = root.clone();
         let task = cx.background_spawn(async move {
-            let (result, partial) = git::workflow(&root, &op, &stamp);
+            let (result, partial) = git::workflow(&work_root, &op, &stamp);
             let snapshot = if op.writes() || matches!(op, Action::Refresh) {
                 Some(if detailed {
-                    git::inspect_sidebar(&root)
+                    git::inspect_sidebar(&work_root)
                 } else {
-                    git::inspect(&root)
+                    git::inspect(&work_root)
                 })
             } else {
                 None
@@ -353,8 +354,19 @@ impl Workbench {
                                     | Action::Sync
                                     | Action::Commit { mode: CommitMode::Sync, .. }
                                     | Action::Resolve(..)
+                                    | Action::Discard(_)
                             ) {
                                 this.refresh_project_files(cx);
+                            }
+                            if let Action::Discard(ref change) = action {
+                                let path = repo_entry_path(&root, &change.path);
+                                if let Some(ed) = this.editors.open.get_mut(&path) {
+                                    ed.refresh();
+                                }
+                                this.editors.mirrors.retain(|_, v| v.path != path);
+                                if this.diff.as_ref().is_some_and(|d| d.change.path == change.path) {
+                                    this.reload_diff(cx);
+                                }
                             }
                         }
                     },
@@ -600,6 +612,79 @@ impl Workbench {
                 .child(left.child(list))
                 .child(right),
         )
+    }
+}
+
+pub(crate) fn repo_entry_path(root: &std::path::Path, rel: &str) -> std::path::PathBuf {
+    rel.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .fold(root.to_owned(), |acc, part| acc.join(part))
+}
+
+impl Workbench {
+    pub(crate) fn confirm_git_discard(&mut self, change: git::Change, cx: &mut Context<Self>) {
+        if self.tools.git_busy || change.staged || change.code == 'U' {
+            return;
+        }
+        let Some(repo) = &self.tools.git else { return };
+        let full_path = repo_entry_path(&repo.root, &change.path);
+        if self
+            .editors
+            .open
+            .iter()
+            .any(|(p, e)| e.dirty && p.starts_with(&full_path))
+        {
+            let msg = self.labels["diffTools"]["dirty"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.t("error"));
+            self.toast(crate::ui::Toast::Error, msg, cx);
+            return;
+        }
+        let (title_key, body_key, ok_key, tone) = match change.code {
+            'D' => (
+                "gitRestoreFile",
+                "gitRestoreFileConfirm",
+                "gitRestoreFileConfirmOk",
+                crate::confirm::ConfirmTone::Primary,
+            ),
+            'A' => (
+                "gitContextDiscardChanges",
+                "gitDiscardUntrackedConfirm",
+                "gitDiscardConfirmOk",
+                crate::confirm::ConfirmTone::Danger,
+            ),
+            _ => (
+                "gitContextDiscardChanges",
+                "gitDiscardConfirm",
+                "gitDiscardConfirmOk",
+                crate::confirm::ConfirmTone::Danger,
+            ),
+        };
+        let title = self.t(title_key);
+        let detail = self.t(body_key).replace("{{name}}", &change.path);
+        let cancel = self.t("cancel");
+        let ok = self.t(ok_key);
+        let epoch = self.epoch;
+        let stamp = repo.stamp.clone();
+        self.show_confirm(
+            title,
+            Some(detail),
+            cancel,
+            ok,
+            tone,
+            move |this, _, cx| {
+                if this.epoch != epoch || this.tools.git_busy {
+                    return;
+                }
+                if this.tools.git.as_ref().is_some_and(|s| s.stamp == stamp) {
+                    this.git_run(Action::Discard(change), cx);
+                } else {
+                    this.toast(crate::ui::Toast::Info, this.translated_error("stale"), cx);
+                }
+            },
+            cx,
+        );
     }
 }
 

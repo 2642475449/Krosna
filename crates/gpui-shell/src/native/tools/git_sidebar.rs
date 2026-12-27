@@ -935,8 +935,22 @@ impl Workbench {
                 };
                 let unstaged_deleted = !c.staged && c.code == 'D';
                 let has_parent = !parent.is_empty();
+                let right_change = c.clone();
                 let mut line = ui::row()
                     .id(("git-file", i))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                            this.tools.git_target = Some(right_change.clone());
+                            this.popup(
+                                crate::shell::Popup::GitFile,
+                                e.position.x.into(),
+                                e.position.y.into(),
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    )
                     .join_rows("git-change-row", index, background, t.hover)
                     .h(px(28.))
                     .gap(px(6.))

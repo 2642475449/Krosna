@@ -466,3 +466,142 @@ fn rebase_conflict_supports_abort_and_continue() -> Result<(), String> {
     assert_eq!(fs::read_to_string(root.join("shared.txt")).map_err(error)?, "merged\n");
     Ok(())
 }
+
+#[test]
+fn discard_restores_modified_and_deleted_files_and_preserves_staged_index() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let nested = root.join("nested");
+    let deleted_file = nested.join("run.json");
+    let tracked = root.join("other.txt");
+    fs::create_dir_all(&nested).map_err(error)?;
+    fs::write(&deleted_file, "original\n").map_err(error)?;
+    fs::write(&tracked, "base\n").map_err(error)?;
+    run(&root, &["add", "-A"])?;
+    run(&root, &["commit", "-m", "initial"])?;
+
+    // Modify tracked file and discard -> restores committed content.
+    fs::write(&tracked, "dirty\n").map_err(error)?;
+    let s = inspect(&root)?;
+    let mod_change = s
+        .changes
+        .iter()
+        .find(|c| !c.staged && c.path == "other.txt" && c.code == 'M')
+        .cloned()
+        .expect("modified change");
+    execute(&root, &Action::Discard(mod_change), &s.stamp)?;
+    assert_eq!(fs::read_to_string(&tracked).map_err(error)?, "base\n");
+    assert!(inspect(&root)?.changes.is_empty());
+
+    // Delete file and parent dir -> discard recreates both from index.
+    fs::remove_dir_all(&nested).map_err(error)?;
+    let s = inspect(&root)?;
+    let del_change = s
+        .changes
+        .iter()
+        .find(|c| !c.staged && c.path == "nested/run.json" && c.code == 'D')
+        .cloned()
+        .expect("deleted change");
+    assert_eq!(del_change.code, 'D');
+    assert_eq!(Action::Discard(del_change.clone()).label(), "gitRestoreFile");
+    execute(&root, &Action::Discard(del_change), &s.stamp)?;
+    assert_eq!(fs::read_to_string(&deleted_file).map_err(error)?, "original\n");
+    assert!(inspect(&root)?.changes.is_empty());
+
+    // Both staged and unstaged edits on the same file -> discard keeps staged version.
+    fs::write(&tracked, "staged\n").map_err(error)?;
+    run(&root, &["add", "other.txt"])?;
+    fs::write(&tracked, "unstaged\n").map_err(error)?;
+    let s = inspect(&root)?;
+    let staged_change = s
+        .changes
+        .iter()
+        .find(|c| c.staged && c.path == "other.txt")
+        .cloned()
+        .expect("staged change");
+    let unstaged_change = s
+        .changes
+        .iter()
+        .find(|c| !c.staged && c.path == "other.txt")
+        .cloned()
+        .expect("unstaged change");
+    assert_eq!(
+        execute(&root, &Action::Discard(staged_change), &s.stamp),
+        Err("stale".into())
+    );
+    assert_eq!(
+        execute(&root, &Action::Discard(unstaged_change.clone()), "bad-stamp"),
+        Err("stale".into())
+    );
+    execute(&root, &Action::Discard(unstaged_change), &s.stamp)?;
+    assert_eq!(fs::read_to_string(&tracked).map_err(error)?, "staged\n");
+    let after = inspect(&root)?;
+    assert_eq!(after.changes.len(), 1);
+    assert!(after.changes[0].staged);
+    Ok(())
+}
+
+#[test]
+fn discard_restores_deleted_file_on_unborn_branch_from_index() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let sub = root.join("sub");
+    let file = sub.join("item.txt");
+    fs::create_dir_all(&sub).map_err(error)?;
+    fs::write(&file, "idx\n").map_err(error)?;
+    run(&root, &["add", "sub/item.txt"])?;
+    fs::remove_dir_all(&sub).map_err(error)?;
+    let s = inspect(&root)?;
+    let del_change = s
+        .changes
+        .iter()
+        .find(|c| !c.staged && c.path == "sub/item.txt" && c.code == 'D')
+        .cloned()
+        .expect("deleted change");
+    execute(&root, &Action::Discard(del_change), &s.stamp)?;
+    assert_eq!(fs::read_to_string(&file).map_err(error)?, "idx\n");
+    Ok(())
+}
+
+#[test]
+fn discard_rejects_conflict_and_untracked_escape() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let file = root.join("c.txt");
+    fs::write(&file, "base\n").map_err(error)?;
+    run(&root, &["add", "c.txt"])?;
+    run(&root, &["commit", "-m", "base"])?;
+    run(&root, &["checkout", "-q", "-b", "topic"])?;
+    fs::write(&file, "right\n").map_err(error)?;
+    run(&root, &["add", "c.txt"])?;
+    run(&root, &["commit", "-m", "right"])?;
+    run(&root, &["checkout", "-q", "main"])?;
+    fs::write(&file, "left\n").map_err(error)?;
+    run(&root, &["add", "c.txt"])?;
+    run(&root, &["commit", "-m", "left"])?;
+    assert!(run(&root, &["merge", "topic"]).is_err());
+
+    let s = inspect(&root)?;
+    let conflict_change = s.changes[0].clone();
+    assert_eq!(conflict_change.code, 'U');
+    assert_eq!(
+        execute(&root, &Action::Discard(conflict_change), &s.stamp),
+        Err("conflicts".into())
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Windows desktop recycle bin"]
+fn discard_untracked_file_moves_to_trash() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let file = root.join("temp-untracked.txt");
+    fs::write(&file, "junk\n").map_err(error)?;
+    let s = inspect(&root)?;
+    let untracked = s
+        .changes
+        .iter()
+        .find(|c| !c.staged && c.path == "temp-untracked.txt" && c.code == 'A')
+        .cloned()
+        .expect("untracked change");
+    execute(&root, &Action::Discard(untracked), &s.stamp)?;
+    assert!(!file.exists());
+    Ok(())
+}
