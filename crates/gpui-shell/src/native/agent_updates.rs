@@ -65,6 +65,12 @@ impl VersionCheck {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpgradeIntent {
+    Preview,
+    Install,
+}
+
 pub struct Update {
     pub index: usize,
     pub plan: Option<AgentUpgradePlan>,
@@ -79,6 +85,38 @@ impl Drop for Update {
     }
 }
 impl Update {
+    fn new(index: usize, intent: UpgradeIntent) -> Self {
+        Self {
+            index,
+            plan: None,
+            status: match intent {
+                UpgradeIntent::Preview => "loading",
+                UpgradeIntent::Install => "starting",
+            },
+            choice: None,
+            cancel: None,
+            log: String::new(),
+        }
+    }
+
+    pub fn installing(&self) -> bool {
+        matches!(self.status, "starting" | "running")
+    }
+
+    pub fn busy(&self) -> bool {
+        self.installing() || self.status == "loading"
+    }
+
+    fn accept_plan(&mut self, plan: AgentUpgradePlan) -> bool {
+        let install = self.status == "starting";
+        self.choice = plan.strategies.iter().position(|s| {
+            plan.confidence == "high" && s.available && s.id == plan.recommended_strategy_id
+        });
+        self.plan = Some(plan);
+        self.status = "idle";
+        install && self.choice.is_some()
+    }
+
     pub fn stop(&self) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::SeqCst);
@@ -171,22 +209,19 @@ impl Workbench {
         self.toast(kind, msg.as_str().unwrap_or_default().to_owned(), cx);
     }
 
-    pub(crate) fn prepare_update(&mut self, i: usize, cx: &mut Context<Self>) {
+    pub(crate) fn prepare_update(&mut self, i: usize, intent: UpgradeIntent, cx: &mut Context<Self>) {
         let p = &mut self.agent_panel;
-        if p.update
-            .as_ref()
-            .is_some_and(|u| u.cancel.is_some() || u.status == "loading")
-        {
+        if p.update.as_ref().is_some_and(Update::busy) {
             return;
         }
-        p.update = Some(Update {
-            index: i,
-            plan: None,
-            status: "loading",
-            choice: None,
-            cancel: None,
-            log: String::new(),
-        });
+        if intent == UpgradeIntent::Install {
+            if p.pending != 0 {
+                return;
+            }
+            p.details = None;
+            self.tools.pref_menu = None;
+        }
+        p.update = Some(Update::new(i, intent));
         cx.notify();
         let task = cx.background_spawn(async move { plan(i) });
         cx.spawn(async move |this, cx| {
@@ -196,17 +231,17 @@ impl Workbench {
                     .agent_panel
                     .update
                     .as_mut()
-                    .filter(|u| u.index == i && u.status == "loading")
+                    .filter(|u| u.index == i && matches!(u.status, "starting" | "loading"))
                 {
                     match result {
                         Ok(plan) => {
-                            if plan.confidence == "high" {
-                                u.choice = plan.strategies.iter().position(|s| {
-                                    s.id == plan.recommended_strategy_id && s.available
-                                });
+                            if u.accept_plan(plan) {
+                                this.start_update(i, cx);
+                            } else if intent == UpgradeIntent::Install {
+                                let msg = this.labels["prefs"]["agents"]["upgrade"]["lowConfidence"]
+                                    .as_str().unwrap_or_default().to_owned();
+                                this.toast(Toast::Warning, msg, cx);
                             }
-                            u.plan = Some(plan);
-                            u.status = "idle";
                         }
                         Err(e) => {
                             u.status = "failed";
@@ -345,6 +380,28 @@ impl Workbench {
             });
         })
         .detach();
+    }
+}
+
+#[test]
+fn only_direct_upgrade_starts_a_reliable_available_method() {
+    for (intent, confidence, available, starts) in [
+        (UpgradeIntent::Install, "high", true, true),
+        (UpgradeIntent::Preview, "high", true, false),
+        (UpgradeIntent::Install, "low", true, false),
+        (UpgradeIntent::Install, "high", false, false),
+    ] {
+        let mut update = Update::new(0, intent);
+        assert!(update.busy());
+        assert_eq!(update.installing(), intent == UpgradeIntent::Install);
+        let mut plan = upgrade_core::strategies("claude", "/npm/claude.cmd").expect("plan");
+        plan.confidence = confidence;
+        plan.recommended_strategy_id = "npm".into();
+        let npm = plan.strategies.iter().position(|s| s.id == "npm").expect("npm");
+        plan.strategies[npm].available = available;
+        assert_eq!(update.accept_plan(plan), starts);
+        assert_eq!(update.choice, (confidence == "high" && available).then_some(npm));
+        assert_eq!(update.status, "idle");
     }
 }
 

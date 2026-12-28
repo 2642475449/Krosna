@@ -3,7 +3,7 @@ use crate::ui;
 use crate::ui::JoinRows;
 use crate::{
     agent_panel::{configurable, ORDER},
-    agent_updates::VersionCheck,
+    agent_updates::{UpgradeIntent, VersionCheck},
     agents::AGENT_DEFINITIONS as DEFS,
     shell::{agent_icon, bitmap, sized_agent_icon, tip},
 };
@@ -178,7 +178,7 @@ impl Workbench {
         let p = &self.agent_panel;
         let a = &self.labels["prefs"]["agents"];
         let perms = &a["permissions"];
-        let running = p.update.as_ref().filter(|u| u.cancel.is_some());
+        let running = p.update.as_ref().filter(|u| u.installing());
         let checking = p.checking();
         let busy = checking || running.is_some();
         let selected = self.selected_cli();
@@ -348,16 +348,13 @@ impl Workbench {
             };
             let task = p.update.as_ref().filter(|u| u.index == i);
             let task_label = task.and_then(|u| match u.status {
-                "loading" | "running" => Some("running"),
+                _ if u.installing() => Some("running"),
                 "failed" => Some("rowFailed"),
                 "succeeded_unchanged" => Some("rowUnchanged"),
                 "cancelled" => Some("rowCancelled"),
                 _ => None,
             });
-            let blocked = p
-                .update
-                .as_ref()
-                .is_some_and(|u| u.index != i && (u.cancel.is_some() || u.status == "loading"));
+            let blocked = p.pending != 0 || p.update.as_ref().is_some_and(|u| u.busy());
             let update_visible = active && task.is_some();
             let toggle_update = move |this: &mut Workbench,
                                       _: &MouseDownEvent,
@@ -367,7 +364,7 @@ impl Workbench {
                 this.agent_panel.details = (!update_visible).then_some(i);
                 this.agent_panel.show_commands = false;
                 if !update_visible && task_label.is_none() {
-                    this.prepare_update(i, cx);
+                    this.prepare_update(i, UpgradeIntent::Preview, cx);
                 }
                 cx.notify();
             };
@@ -502,9 +499,35 @@ impl Workbench {
                 )
                 .child(
                     actions_col()
-                        .when_some(task_label, |d, key| {
+                        .when_some(task_label.filter(|key| *key != "running"), |d, key| {
                             d.child(
                                 button(t, ("cli-progress", i), label(&upgrade[key]), false)
+                                    .tooltip(tip(label(&upgrade["viewLogs"]), t))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(toggle_update)),
+                            )
+                        })
+                        .when(task_label == Some("running"), |d| {
+                            d.child(
+                                row()
+                                    .id(("cli-progress", i))
+                                    .min_w(px(84.))
+                                    .h(px(28.))
+                                    .justify_center()
+                                    .gap_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(t.accent)
+                                    .bg(t.active)
+                                    .text_color(t.accent)
+                                    .text_size(px(12.))
+                                    .child(ui::rotating_icon(
+                                        gpui::svg()
+                                            .data(include_bytes!("../voice/loading.svg").as_slice())
+                                            .size(px(13.))
+                                            .text_color(t.accent),
+                                    ))
+                                    .child(label(&upgrade["running"]))
+                                    .cursor_pointer()
                                     .tooltip(tip(label(&upgrade["viewLogs"]), t))
                                     .on_mouse_down(MouseButton::Left, cx.listener(toggle_update)),
                             )
@@ -533,7 +556,9 @@ impl Workbench {
                                                     .hover(move |s| s.bg(t.hover))
                                                     .on_mouse_down(
                                                         MouseButton::Left,
-                                                        cx.listener(toggle_update),
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            this.prepare_update(i, UpgradeIntent::Install, cx);
+                                                        }),
                                                     )
                                             }),
                                     )
@@ -557,7 +582,7 @@ impl Workbench {
                                                             this.tools.pref_menu = (!choosing)
                                                                 .then_some("agent-strategies");
                                                             if !choosing {
-                                                                this.prepare_update(i, cx);
+                                                                this.prepare_update(i, UpgradeIntent::Preview, cx);
                                                             }
                                                             cx.notify();
                                                         }),
@@ -1070,18 +1095,23 @@ impl Workbench {
         let Some(u) = p.update.as_ref().filter(|u| u.index == i) else {
             if p.update
                 .as_ref()
-                .is_some_and(|u| u.cancel.is_some() || u.status == "loading")
+                .is_some_and(|u| u.busy())
             {
                 return body;
             }
             return body.child(
                 row().child(
                     button(t, "agent-upgrade", label(&a["upgrade"]), false)
-                        .on_click(cx.listener(move |this, _, _, cx| this.prepare_update(i, cx))),
+                        .when(p.pending == 0, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.prepare_update(i, UpgradeIntent::Install, cx)
+                            }))
+                        })
+                        .when(p.pending != 0, |d| d.opacity(0.5)),
                 ),
             );
         };
-        if u.status == "loading" {
+        if matches!(u.status, "loading" | "starting") {
             return body.child(
                 row()
                     .gap_2()

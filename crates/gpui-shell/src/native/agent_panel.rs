@@ -227,7 +227,7 @@ impl Workbench {
                 .agent_panel
                 .update
                 .as_ref()
-                .is_some_and(|u| u.cancel.is_some())
+                .is_some_and(|u| u.installing())
         {
             return;
         }

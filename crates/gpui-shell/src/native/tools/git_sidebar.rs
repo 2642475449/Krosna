@@ -241,8 +241,12 @@ impl Choice {
     }
 }
 
-fn runs_sidebar_directly(action: &Action, finish_merge: bool) -> bool {
-    matches!(action, Action::Commit { mode: CommitMode::Normal, .. }) && !finish_merge
+pub(super) fn runs_directly(action: &Action, finish_merge: bool) -> bool {
+    match action {
+        Action::Push | Action::Pull => true,
+        Action::Commit { mode: CommitMode::Normal, .. } => !finish_merge,
+        _ => false,
+    }
 }
 
 fn action_drives_submit(action: &Action) -> bool {
@@ -279,7 +283,7 @@ impl Workbench {
         let Some(repo) = self.tools.git.as_ref() else { return };
         let draft = self.commit_input().read(cx).text();
         let Some(action) = choice.action(repo, self.tools.git_busy, &draft) else { return };
-        if runs_sidebar_directly(&action, repo.finish_merge) {
+        if runs_directly(&action, repo.finish_merge) {
             self.git_run(action, cx);
             return;
         }
@@ -1189,7 +1193,7 @@ fn commit_scope_label(
 #[cfg(test)]
 mod tests {
     use super::{
-        action_drives_submit, commit_scope_label, git, not_ready_colors, runs_sidebar_directly,
+        action_drives_submit, commit_scope_label, git, not_ready_colors, runs_directly,
         Action, Choice, CommitMode,
     };
 
@@ -1230,21 +1234,26 @@ mod tests {
             stage_all,
             mode: CommitMode::Normal,
         };
-        assert!(runs_sidebar_directly(&normal(None), false));
-        assert!(runs_sidebar_directly(&normal(Some([7; 32])), false));
-        assert!(!runs_sidebar_directly(&normal(None), true));
-        assert!(!runs_sidebar_directly(&normal(Some([7; 32])), true));
+        assert!(runs_directly(&normal(None), false));
+        assert!(runs_directly(&normal(Some([7; 32])), false));
+        assert!(!runs_directly(&normal(None), true));
+        assert!(!runs_directly(&normal(Some([7; 32])), true));
         for mode in [CommitMode::Amend, CommitMode::Push, CommitMode::Sync] {
             let action = Action::Commit {
                 message: "msg".into(),
                 stage_all: Some([7; 32]),
                 mode,
             };
-            assert!(!runs_sidebar_directly(&action, false));
+            assert!(!runs_directly(&action, false));
         }
-        for action in [Action::Push, Action::Pull, Action::Sync] {
-            assert!(!runs_sidebar_directly(&action, false));
-        }
+    }
+
+    #[test]
+    fn push_and_fast_forward_pull_skip_confirmation() {
+        assert!(runs_directly(&Action::Push, false));
+        assert!(runs_directly(&Action::Pull, false));
+        assert!(!runs_directly(&Action::Sync, false));
+        assert!(!runs_directly(&Action::Fetch, false));
     }
 
     fn contrast_ratio(a: gpui::Rgba, b: gpui::Rgba) -> f32 {

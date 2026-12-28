@@ -414,8 +414,15 @@ impl Workbench {
             )));
             for action in [Action::Fetch, Action::Pull, Action::Push] {
                 let key = action.label();
+                let direct = super::git_sidebar::runs_directly(&action, repo.finish_merge);
                 bar = bar.child(button(t, key, self.t(key), false).on_click(cx.listener(
-                    move |this, _, w, cx| this.git_confirm(action.clone(), String::new(), w, cx),
+                    move |this, _, w, cx| {
+                        if direct {
+                            this.git_run(action.clone(), cx);
+                        } else {
+                            this.git_confirm(action.clone(), String::new(), w, cx);
+                        }
+                    },
                 )));
             }
         }
