@@ -331,7 +331,11 @@ impl Workbench {
                     && p.is_file()
                     && matches!(r.mode, Mode::Side | Mode::Default) =>
                 {
-                    crate::documents::load(&root, p, 0, markdown_source)
+                    if r.link.location.is_none() || r.mode == Mode::Side {
+                        crate::documents::load_side(&root, p, markdown_source)
+                    } else {
+                        crate::documents::load(&root, p, 0, markdown_source)
+                    }
                         .unwrap_or_else(|e| Preview::Error(e.to_string()))
                 }
                 _ => Preview::Empty,
@@ -383,7 +387,8 @@ impl Workbench {
             _ if request.mode == Mode::Side
                 || matches!(
                     preview,
-                    Preview::Pdf(_) | Preview::Image(_) | Preview::Office(_)
+                    Preview::Pdf(_) | Preview::Image(_) | Preview::Office(_) | Preview::Word(_)
+                        | Preview::Spreadsheet(_) | Preview::Slides(_) | Preview::Media(_)
                 )
                 || (location.is_none() && matches!(preview, Preview::Markdown(..))) =>
             {

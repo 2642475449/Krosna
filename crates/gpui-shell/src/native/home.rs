@@ -9,6 +9,36 @@ use super::{
 use chrono::{Datelike, Duration, Local, Timelike};
 use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight};
 mod trend;
+use crate::ui::motion;
+
+#[derive(Default, Clone)]
+pub(super) struct ChartEntry(std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>);
+
+impl ChartEntry {
+    // 同一张图每次绘制只采样一次，所有分段共用进度和下一帧请求。
+    fn frame(&self) -> impl Fn(&gpui::Window, &gpui::App) -> f32 + Clone + 'static {
+        let progress = std::rc::Rc::new(std::cell::OnceCell::new());
+        let entry = self.clone();
+        move |w, cx| *progress.get_or_init(|| entry.progress(w, cx))
+    }
+    fn progress(&self, w: &gpui::Window, cx: &gpui::App) -> f32 {
+        let start = self.0.get().unwrap_or_else(|| {
+            let now = std::time::Instant::now();
+            let start = if cx.reduce_motion() || !crate::ui::motion_enabled() {
+                now - std::time::Duration::from_secs(1)
+            } else {
+                now
+            };
+            self.0.set(Some(start));
+            start
+        });
+        let p = motion::ease(start.elapsed().as_secs_f32() / 0.3);
+        if p < 1. {
+            w.request_animation_frame();
+        }
+        p
+    }
+}
 fn col() -> Div {
     ui_col().flex_none()
 }
@@ -43,8 +73,7 @@ struct Format {
     cjk: [u64; 2],
 }
 static FORMAT: std::sync::LazyLock<Format> = std::sync::LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../assets/usageFormat.json"))
-        .expect("home usage format")
+    serde_json::from_str(include_str!("../../assets/usageFormat.json")).expect("home usage format")
 });
 
 fn heat_level(n: u64) -> usize {
@@ -52,6 +81,41 @@ fn heat_level(n: u64) -> usize {
         .thresholds
         .partition_point(|&threshold| threshold <= n)
         .saturating_sub(1)
+}
+
+fn heatmap_fill(color: gpui::Rgba) -> impl IntoElement {
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| {
+            let p = crate::ui::motion::canvas_hover(hitbox, window, cx);
+            let scale = window.scale_factor();
+            let side = f32::from(bounds.size.width);
+            let (whole, fraction) = heatmap_expansion(side, scale, p);
+            let inner = bounds.dilate(px(whole / scale));
+            let radius = px(5. * (1. + 0.1 * p)).min(inner.size.width * 0.5);
+            window.paint_quad(gpui::fill(inner, color).corner_radii(radius));
+            // GPUI 矩形会对齐物理像素，用外沿透明度保留不足一像素的缩放。
+            if fraction > 0. {
+                let pixel = px(1. / scale);
+                window.paint_quad(
+                    gpui::outline(
+                        inner.dilate(pixel),
+                        color.opacity(fraction),
+                        Default::default(),
+                    )
+                    .border_widths(pixel)
+                    .corner_radii(radius + pixel),
+                );
+            }
+        },
+    )
+    .size_full()
+}
+
+fn heatmap_expansion(side: f32, scale: f32, progress: f32) -> (f32, f32) {
+    // 居中放大到 110%，两边各扩展 5%。
+    let pixels = side * scale * 0.05 * progress;
+    (pixels.floor(), pixels.fract())
 }
 
 fn compact(n: u64, lang: usize) -> String {
@@ -311,11 +375,15 @@ impl Workbench {
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(t.hover))
                                 .tooltip(tip(tr("manualRefresh"), t))
-                                .child(
-                                    div()
-                                        .text_color(t.muted)
-                                        .child(super::shell::symbol("reload", 15.)),
-                                )
+                                .child(div().text_color(t.muted).child({
+                                    let icon = crate::shell::motion::glyph("reload", 15.)
+                                        .text_color(t.muted);
+                                    if self.refreshing {
+                                        crate::ui::rotating_icon(icon)
+                                    } else {
+                                        icon
+                                    }
+                                }))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.refresh_usage(true, cx)),
                                 ),
@@ -341,6 +409,7 @@ impl Workbench {
                         )),
                 ),
         );
+        let underline = motion::Underline::default();
         let mut tabs = row().gap_6().border_b_1().border_color(t.card_border);
         for (key, models) in [("tabOverview", false), ("tabModels", true)] {
             tabs = tabs.child(
@@ -349,11 +418,8 @@ impl Workbench {
                     .h(px(36.))
                     .cursor_pointer()
                     .border_b_2()
-                    .border_color(if models == self.models {
-                        t.accent
-                    } else {
-                        t.panel
-                    })
+                    .border_color(t.panel)
+                    .when(models == self.models, |d| d.child(underline.mark()))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr(key))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -362,7 +428,12 @@ impl Workbench {
                     })),
             );
         }
-        body = body.child(tabs);
+        body = body.child(tabs.child(underline.line(
+            "overview-line",
+            self.models as usize,
+            t.accent,
+            180,
+        )));
         let wrap = |body: Div| div().w_full().flex().justify_center().child(body);
         if let Some(e) = &u.error {
             body = body.child(tr("error").replace("{{message}}", e));
@@ -430,7 +501,7 @@ impl Workbench {
                                     20.
                                 }))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(v),
+                                .child(motion::metric(labels[i], v)),
                         )
                         .child(
                             div()
@@ -453,6 +524,7 @@ impl Workbench {
         let mut bar = row().rounded(px(5.)).overflow_hidden().h(px(11.)).bg(t.app);
         let mut legend = div().flex().flex_wrap().gap_3();
         let visible = u.tokens.iter().filter(|&&v| v > 0).count();
+        let entry = self.chart_entry[0].frame();
         let widths = segment_widths(u.tokens, width - 40.);
         for (i, key) in [
             "tokenInput",
@@ -468,7 +540,44 @@ impl Workbench {
             if u.tokens[i] == 0 {
                 continue;
             }
-            bar = bar.child(div().flex_none().h_full().bg(colors[i]).w(px(widths[i])));
+            let color = colors[i];
+            let bright = gpui::Rgba {
+                r: (color.r * 1.1).min(1.),
+                g: (color.g * 1.1).min(1.),
+                b: (color.b * 1.1).min(1.),
+                a: color.a,
+            };
+            let entry = entry.clone();
+            let offset = widths[..i].iter().sum::<f32>();
+            let total = width - 40.;
+            bar = bar.child(
+                div()
+                    .id(("composition", i))
+                    .flex_none()
+                    .h_full()
+                    .w(px(widths[i]))
+                    .tooltip(tip(
+                        format!("{} · {} {}", tr(key), number(u.tokens[i]), tr("tokenUnit")),
+                        t,
+                    ))
+                    .child(
+                        gpui::canvas(
+                            |b, w, _| w.insert_hitbox(b, gpui::HitboxBehavior::Normal),
+                            move |mut bounds, hit, w, cx| {
+                                let h = motion::canvas_hover(hit, w, cx);
+                                let p = entry(w, cx);
+                                if p < 1. {
+                                    bounds.size.width =
+                                        bounds.size.width.min(px((total * p - offset).max(0.)));
+                                }
+                                if bounds.size.width > px(0.) {
+                                    w.paint_quad(gpui::fill(bounds, mix_color(color, bright, h)));
+                                }
+                            },
+                        )
+                        .size_full(),
+                    ),
+            );
             legend = legend.child(
                 col()
                     .min_w(px(110.))
@@ -592,13 +701,12 @@ impl Workbench {
                 let cell = div()
                     .id(("day", idx))
                     .size(px(side))
-                    .rounded(px(5.))
-                    .bg(color);
+                    .child(heatmap_fill(color));
                 line = line.child(if date > today {
                     cell.opacity(0.2).tooltip(tip(tr("futureDate"), t))
                 } else {
                     let view = cx.weak_entity();
-                    cell.tooltip(move |w, cx| {
+                    self.chart_tips[0].attach(cell, idx, move |w, cx| {
                         let Some(entity) = view.upgrade() else {
                             return tip(date.to_string(), t)(w, cx);
                         };
@@ -621,13 +729,14 @@ impl Workbench {
             }))
         }
         wrap(
-            body.child(heat.child(months)).child(
-                div().text_color(t.muted).child(
-                    tr("localUsageFooter")
-                        .replace("{{tokens}}", &number(u.scale[2]))
-                        .replace("{{weeks}}", &weeks.to_string()),
+            body.child(heat.child(months).child(self.chart_tips[0].exit_layer()))
+                .child(
+                    div().text_color(t.muted).child(
+                        tr("localUsageFooter")
+                            .replace("{{tokens}}", &number(u.scale[2]))
+                            .replace("{{weeks}}", &weeks.to_string()),
+                    ),
                 ),
-            ),
         )
     }
     fn model_usage(&self, width: f32, dark: bool, cx: &Context<Self>) -> Div {
@@ -786,6 +895,17 @@ impl Workbench {
 
         wrapper = wrapper.child(details_card);
         wrapper
+    }
+}
+
+#[test]
+fn heatmap_hover_grows_from_center_even_for_subpixel_steps() {
+    assert_eq!(heatmap_expansion(34., 1., 0.), (0., 0.));
+    assert_eq!(heatmap_expansion(10., 1., 0.5), (0., 0.25));
+    for scale in [1., 1.25, 1.5, 2.] {
+        let (whole, fraction) = heatmap_expansion(34., scale, 1.);
+        let side = 34. + 2. * (whole + fraction) / scale;
+        assert!((side - 37.4).abs() < 0.001);
     }
 }
 

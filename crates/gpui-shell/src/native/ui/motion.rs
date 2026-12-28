@@ -4,14 +4,20 @@ use crate::style::Theme;
 use gpui::{div, prelude::*, px, Animation, AnimationExt, App, ElementId, Rgba, Window};
 use std::time::{Duration, Instant};
 
+mod feedback;
 mod menu;
+mod press;
+mod tip;
+pub(crate) use feedback::*;
 pub(crate) use menu::{DialogFade, MenuFade};
+pub(crate) use press::plate;
+pub(crate) use tip::ChartTips;
 
 const FAST: Duration = Duration::from_millis(150);
 const HOVER: Duration = Duration::from_millis(140);
 
 // CSS cubic-bezier(0.2, 0, 0, 1)，先由经过的时间求曲线参数。
-fn ease(x: f32) -> f32 {
+pub(crate) fn ease(x: f32) -> f32 {
     if x <= 0. || x >= 1. {
         return x.clamp(0., 1.);
     }
@@ -108,9 +114,24 @@ impl Transition {
 
 // 状态跟随父控件的 GPUI ID，控件消失时自动释放。静止时不调度下一帧。
 fn progress(window: &mut Window, cx: &App, active: bool, duration: Duration) -> f32 {
+    tween(
+        "transition",
+        window,
+        cx,
+        if active { 1. } else { 0. },
+        duration,
+    )
+}
+
+pub(crate) fn tween(
+    key: &'static str,
+    window: &mut Window,
+    cx: &App,
+    target: f32,
+    duration: Duration,
+) -> f32 {
     let now = Instant::now();
-    let target = if active { 1. } else { 0. };
-    window.with_global_id("transition".into(), |id, window| {
+    window.with_global_id(key.into(), |id, window| {
         window.with_element_state(id, |state: Option<Transition>, window| {
             let mut state = state.unwrap_or_else(|| Transition::new(target, now));
             let reduced = cx.reduce_motion() || (state.target != target && !motion_enabled());
@@ -121,6 +142,23 @@ fn progress(window: &mut Window, cx: &App, active: bool, duration: Duration) -> 
             (value, state)
         })
     })
+}
+
+/// 让画布复用控件的过渡曲线，固定命中范围，只在进出时触发重绘。
+pub(crate) fn canvas_hover(hitbox: gpui::Hitbox, window: &mut Window, cx: &App) -> f32 {
+    let hovered = watch_hover(hitbox, window);
+    progress(window, cx, hovered, FAST)
+}
+
+pub(crate) fn watch_hover(hitbox: gpui::Hitbox, window: &mut Window) -> bool {
+    let hovered = hitbox.is_hovered(window);
+    let view = window.current_view();
+    window.on_mouse_event(move |_: &gpui::MouseMoveEvent, phase, window, cx| {
+        if phase == gpui::DispatchPhase::Capture && hitbox.is_hovered(window) != hovered {
+            cx.notify(view);
+        }
+    });
+    hovered
 }
 
 #[derive(IntoElement)]
@@ -331,6 +369,20 @@ mod tests {
             assert_eq!(values.last(), Some(&if hover { 0. } else { 1. }));
         }
     }
+    #[test]
+    fn quota_tween_continues_from_current_value_and_stops_at_target() {
+        let now = Instant::now();
+        let mut t = Transition::new(90., now);
+        let duration = Duration::from_millis(240);
+        assert_eq!(t.sample(0., now, duration, false), 90.);
+        let mid = now + duration / 3;
+        let value = t.sample(0., mid, duration, false);
+        assert!((0.0..90.0).contains(&value));
+        assert_eq!(t.sample(100., mid, duration, false), value);
+        assert_eq!(t.sample(100., mid + duration, duration, false), 100.);
+        assert_eq!(t.sample(15., mid + duration, duration, true), 15.);
+    }
+
     #[test]
     fn curve_matches_css_and_stays_monotone() {
         assert_eq!(ease(0.), 0.);

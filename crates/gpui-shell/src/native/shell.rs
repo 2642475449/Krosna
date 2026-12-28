@@ -10,6 +10,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use gpui::{canvas, div, prelude::*, px, Context, Div, MouseButton, Window, WindowControlArea};
 use std::sync::LazyLock;
 pub(super) use ui::tooltip as tip;
+pub(crate) mod motion;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Popup {
@@ -223,6 +224,8 @@ fn symbol_svg(key: &str, side: f32, pixels: u32) -> String {
         "notification-volume" => r#"<path d="M11 4 5 9H2v6h3l6 5zM15 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>"#,
         "notification-preview" => r#"<circle cx="12" cy="12" r="10"/><path d="M10 8l6 4-6 4z"/>"#,
         "play" => r#"<path fill="currentColor" d="M6 3l14 9L6 21z"/>"#,
+        "pause" => r#"<path fill="currentColor" d="M6 4h4v16H6zM14 4h4v16h-4z"/>"#,
+        "muted-volume" => r#"<path d="M11 4 5 9H2v6h3l6 5zM16 9l6 6m0-6-6 6"/>"#,
         "sun" => {
             r#"<circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>"#
         }
@@ -718,7 +721,7 @@ impl Workbench {
     }
     pub(super) fn rail(&self, cx: &Context<Self>) -> Div {
         let t = self.theme;
-        let repo = self.tools.git.as_ref();
+        let git_changes = self.tools.git.as_ref().map_or(0, |repo| repo.changed_files);
         let mut rail = div()
             .absolute()
             .left_0()
@@ -751,7 +754,21 @@ impl Workbench {
                     self.project.model.sidebar && section == Some(self.panel)
                 };
             let hint = self.t(if key == "run" { "runnerTitle" } else { key });
-            let mut button = row()
+            let count = match key {
+                "git" => git_changes,
+                "run" => self
+                    .chrome
+                    .docks
+                    .jobs
+                    .iter()
+                    .filter(|j| {
+                        self.terminal(j.id)
+                            .is_some_and(|v| v.read(cx).status.running())
+                    })
+                    .count(),
+                _ => 0,
+            };
+            let button = row()
                 .id(key)
                 .relative()
                 .justify_center()
@@ -768,7 +785,24 @@ impl Workbench {
                 })
                 .when(active, |d| d.bg(t.active))
                 .hover(move |s| s.bg(t.hover))
-                .child(symbol(key, 22.))
+                .child(motion::rail_icon(
+                    key,
+                    if active { t.accent } else { t.muted },
+                ))
+                .child(ui::motion::frame(move |w, cx| {
+                    let p = ui::motion::change(w, cx, count, count > 0, 260);
+                    let scale = 1. + ui::motion::pop(p);
+                    div().absolute().inset_0().when(count > 0, |d| {
+                        d.child(
+                            ui::rail_count_badge(t, count)
+                                .h(px(18. * scale))
+                                .min_w(px(18. * scale))
+                                .text_size(px(ui::tokens::TEXT_BADGE * scale))
+                                .right(px(-1. - 9. * (scale - 1.)))
+                                .bottom(px(-1. - 9. * (scale - 1.))),
+                        )
+                    })
+                }))
                 .when(!active, |d| d.tooltip(tip(hint, t)))
                 .when(key == "settings", |d| self.menu_button(d, MenuTrigger::Settings, cx))
                 .when(key != "settings", |d| d.on_click(cx.listener(move |this, _, _, cx| {
@@ -782,29 +816,6 @@ impl Workbench {
                         this.action(cmd, cx)
                     }
                 })));
-            if key == "run" {
-                let count = self
-                    .chrome
-                    .docks
-                    .jobs
-                    .iter()
-                    .filter(|j| {
-                        self.terminal(j.id)
-                            .is_some_and(|v| v.read(cx).status.running())
-                    })
-                    .count();
-                if count > 0 {
-                    button = button.child(ui::count_badge(t, count));
-                }
-            }
-            if key == "git" {
-                if let Some(repo) = repo {
-                    let count = repo.changed_files;
-                    if count > 0 {
-                        button = button.child(ui::count_badge(t, count));
-                    }
-                }
-            }
             rail = rail.child(button);
         }
         rail

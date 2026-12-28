@@ -301,6 +301,7 @@ pub struct Input {
     pub auto_rows: Option<(usize, usize)>,
     pub trailing_pad: f32,
     pub placeholder: String,
+    pub invalid: bool,
     pub theme: Theme,
     buffer: Buffer,
     focus: FocusHandle,
@@ -329,6 +330,7 @@ impl Input {
             auto_rows: None,
             trailing_pad: 0.,
             placeholder: String::new(),
+            invalid: false,
             buffer,
             focus: cx.focus_handle(),
             wrapped: Default::default(),
@@ -728,7 +730,13 @@ impl Render for Input {
                     .py(px(PADDING_Y))
                     .rounded_md()
                     .border_1()
-                    .border_color(if active { accent } else { self.theme.border })
+                    .border_color(if self.invalid {
+                        self.theme.danger
+                    } else if active {
+                        accent
+                    } else {
+                        self.theme.border
+                    })
                     .bg(self.theme.panel)
             })
             .when(borderless, |d| {

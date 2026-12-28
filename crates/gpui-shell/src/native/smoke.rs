@@ -779,6 +779,7 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
     if std::env::var_os("KROSNA_SMOKE_COMMIT").is_some() {
         w.on_next_frame(move |w, cx| {
             view.update(cx, |this, cx| {
+                this.onboarding.hydrate(true);
                 this.project.model.sidebar = true;
                 this.panel = super::Panel::Git;
                 this.tools.git = Some(crate::git::Snapshot::default());

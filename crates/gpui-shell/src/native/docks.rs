@@ -534,7 +534,7 @@ impl Workbench {
         let markdown_source = self.project.preferences.display.markdown_source;
         let load_path = safe.clone();
         let task = cx.background_spawn(async move {
-            crate::documents::load(&root, &load_path, 0, markdown_source)
+            crate::documents::load_side(&root, &load_path, markdown_source)
                 .unwrap_or_else(|e| Preview::Error(e.to_string()))
         });
         cx.spawn(async move |this, cx| {
@@ -1263,11 +1263,11 @@ impl Workbench {
                         .min_h_0()
                         .overflow_hidden()
                         .child(self.picture_view(tab, image, r, true, cx)),
-                    Preview::Pdf(_) | Preview::Markdown(..) => div()
+                    Preview::Pdf(_) | Preview::Word(_) | Preview::Spreadsheet(_) | Preview::Slides(_) | Preview::Media(_) | Preview::Markdown(..) => div()
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
-                        .child(self.document_view(tab, r.w, cx)),
+                        .child(self.document_view(tab, r, cx)),
                     Preview::Text(text) | Preview::Office(text) => div()
                         .flex_1()
                         .min_h_0()

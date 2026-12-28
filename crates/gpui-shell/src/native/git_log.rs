@@ -407,11 +407,16 @@ impl Workbench {
                         .cursor_pointer()
                         .text_color(t.accent)
                         .font_family(CODE)
-                        .child(symbol("copy", 13.))
+                        .child(crate::ui::motion::copy_icon(
+                            t,
+                            self.copied(&format!("log-{id}")),
+                            13.,
+                        ))
                         .child(short(id))
                         .tooltip(tip(label("copyHash"), t))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_string()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_string()));
+                            this.confirm_copy(format!("log-{id}"), cx);
                         })),
                 )
                 .child(

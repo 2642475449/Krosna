@@ -434,8 +434,15 @@ impl Workbench {
             .hover(move |d| d.bg(t.hover))
             .child(crate::shell::sized_agent_icon(a, 20.));
         let max = if width < 680. { 1 } else { 4 };
-        for w in m.data.windows.iter().take(max) {
-            button = button.child(ring(t, w.remaining))
+        for (index, w) in m.data.windows.iter().take(max).enumerate() {
+            button = button.child(
+                div()
+                    .id(gpui::SharedString::from(format!(
+                        "quota-{a:?}-{index}-{}",
+                        w.name
+                    )))
+                    .child(ring(t, w.remaining)),
+            )
         }
         if m.data.windows.is_empty() {
             button = button.child(if m.loading {

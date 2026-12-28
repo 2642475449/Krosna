@@ -187,14 +187,24 @@ pub(super) fn remote(raw: &str) -> Option<Thumbnail> {
     decode(response, url.path(), LIMIT)
 }
 
-// 在侧栏提取 OOXML 正文，限制累计解压量；复杂格式仍可交给系统程序。
-fn office(path: &Path) -> Option<gpui::SharedString> {
-    use quick_xml::events::Event;
+fn office(path: &Path, ext: &str) -> Option<Preview> {
+    use crate::documents::{slides, spreadsheet, word};
     let file = std::fs::File::open(path).ok()?;
     if file.metadata().ok()?.len() > 128 * 1024 * 1024 {
         return None;
     }
     let mut archive = zip::ZipArchive::new(file).ok()?;
+    match ext {
+        "docx" | "docm" => word::read(&mut archive).map(|doc| Preview::Word(Arc::new(doc))),
+        "xlsx" | "xlsm" => spreadsheet::read(&mut archive).map(|book| Preview::Spreadsheet(Arc::new(book))),
+        "pptx" | "pptm" => slides::read(&mut archive).map(|deck| Preview::Slides(Arc::new(deck))),
+        _ => None,
+    }.or_else(|| office_text(&mut archive).map(Preview::Office))
+}
+
+// 其他 Office 格式及无法排版的文档仍可提取正文。
+fn office_text(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<gpui::SharedString> {
+    use quick_xml::events::Event;
     let mut names: Vec<_> = archive
         .file_names()
         .filter(|s| {
@@ -269,11 +279,17 @@ pub(crate) fn special(path: &Path) -> Option<Preview> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
+    if let Some(item) = crate::documents::media::Media::from_path(path, &ext) {
+        return Some(Preview::Media(item));
+    }
+    if matches!(ext.as_str(), "doc" | "xls" | "ppt") {
+        return Some(crate::documents::legacy::read(path, &ext).unwrap_or(Preview::Unsupported));
+    }
     if matches!(
         ext.as_str(),
         "docx" | "pptx" | "xlsx" | "docm" | "pptm" | "xlsm" | "odt" | "odp" | "ods"
     ) {
-        return Some(office(path).map_or(Preview::Unsupported, Preview::Office));
+        return Some(office(path, &ext).unwrap_or(Preview::Unsupported));
     }
     None
 }

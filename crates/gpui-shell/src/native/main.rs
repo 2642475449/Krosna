@@ -150,6 +150,9 @@ struct Workbench {
     onboarding: onboarding::OnboardingState,
     runners: std::collections::HashMap<PathBuf, docks::Docks>,
     usage: database::usage::Usage,
+    chart_entry: [home::ChartEntry; 2],
+    chart_tips: [ui::motion::ChartTips; 2],
+    copy_feedback: Option<(String, gpui::Task<()>)>,
     refreshing: bool,
     usage_checked: Option<std::time::Instant>,
     models: bool,
@@ -270,6 +273,9 @@ impl Workbench {
             agent_panel: agent_panel::Panel::load(&database),
             onboarding,
             usage: Default::default(),
+            chart_entry: Default::default(),
+            chart_tips: Default::default(),
+            copy_feedback: None,
             refreshing: false,
             usage_checked: None,
             models: false,
@@ -593,6 +599,34 @@ impl Workbench {
         }
         if self.voice.busy && e.keystroke.key=="escape" {self.stop_voice(true,cx);cx.stop_propagation();return;}
         if self.chrome.confirm.is_some() {
+            if let Some(copy) = self
+                .chrome
+                .confirm
+                .as_ref()
+                .and_then(|d| d.copy.as_ref())
+            {
+                if copy.is_composing(cx) {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "escape" => {
+                        self.resolve_confirm(None, w, cx);
+                        cx.stop_propagation();
+                        w.prevent_default();
+                    }
+                    "enter" if e.is_held => {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                    }
+                    "enter" => {
+                        self.resolve_confirm(Some(0), w, cx);
+                        cx.stop_propagation();
+                        w.prevent_default();
+                    }
+                    _ => {}
+                }
+                return;
+            }
             match e.keystroke.key.as_str() {
                 "escape" => {
                     self.resolve_confirm(None, w, cx);

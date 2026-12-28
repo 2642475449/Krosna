@@ -103,7 +103,13 @@ impl<T: Copy + PartialEq> MenuFade<T> {
         self.tick(open, window, reduced, Duration::from_millis(220));
     }
 
-    fn tick(&mut self, open: Option<T>, window: &Window, reduced: bool, duration: Duration) {
+    pub(super) fn tick(
+        &mut self,
+        open: Option<T>,
+        window: &Window,
+        reduced: bool,
+        duration: Duration,
+    ) {
         if self.0.is_none() && open.is_none() {
             return;
         }

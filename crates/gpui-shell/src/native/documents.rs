@@ -1,4 +1,12 @@
 pub(crate) mod picture;
+pub(crate) mod media;
+pub(crate) mod legacy;
+pub(crate) mod word;
+mod ooxml;
+pub(crate) mod spreadsheet;
+pub(crate) mod slides;
+#[cfg(test)]
+mod office_tests;
 use super::{
     model::{self, Preview, Tab},
     Workbench,
@@ -77,6 +85,20 @@ fn pdf(path: &Path, index: u32) -> Result<Page, Box<dyn std::error::Error>> {
     })
 }
 
+pub(crate) fn is_csv(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+}
+
+// CSV 主标签保留文本编辑器，侧栏预览读取已保存的文件。
+pub(crate) fn load_side(root: &Path, path: &Path, source: bool) -> io::Result<Preview> {
+    if is_csv(path) {
+        if let Some(book) = spreadsheet::load_csv(&model::inside(root, path)?) {
+            return Ok(Preview::Spreadsheet(Arc::new(book)));
+        }
+    }
+    load(root, path, 0, source)
+}
+
 pub fn load(root: &Path, path: &Path, index: u32, source: bool) -> io::Result<Preview> {
     let path = &model::inside(root, path)?;
     let ext = path
@@ -107,6 +129,28 @@ pub fn load(root: &Path, path: &Path, index: u32, source: bool) -> io::Result<Pr
     }
     Ok(preview)
 }
+fn page_controls(
+    t: crate::style::Theme,
+    hints: &[String],
+    current: usize,
+    total: usize,
+    change: impl Fn(usize, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
+) -> Div {
+    use crate::{shell::symbol, ui};
+    let jump = |icon: &'static str, label: &str, target: usize| {
+        let change = change.clone();
+        ui::icon_button(t, icon, ui::ControlSize::IconSm,
+            div().text_color(if current == target {t.tertiary} else {t.text}).child(symbol(icon, 14.)))
+            .tooltip(ui::tooltip(label.to_owned(), t))
+            .when(current == target, |d| d.cursor_default())
+            .when(current != target, |d| d.on_click(move |_, w, cx| change(target, w, cx)))
+    };
+    ui::row().text_size(px(ui::tokens::TEXT_LABEL))
+        .child(jump("left", &hints[0], current.saturating_sub(1)))
+        .child(div().px_1().child(format!("{} / {}", current + 1, total)))
+        .child(jump("right", &hints[1], (current + 1).min(total - 1)))
+}
+
 impl Workbench {
     fn pdf_page(&mut self, id: usize, index: u32, cx: &mut Context<Self>) {
         let Some(tab) = self
@@ -160,9 +204,22 @@ impl Workbench {
         .detach();
         cx.notify();
     }
-    pub(super) fn document_view(&self, tab: &Tab, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn document_view(&self, tab: &Tab, area: crate::layout::Rect, cx: &Context<Self>) -> Div {
+        let width = area.w;
         let t = self.theme;
         let id = tab.id;
+        if let Preview::Media(item) = &tab.preview {
+            return item.view(id, area, self);
+        }
+        if let Preview::Word(document) = &tab.preview {
+            return document.view(id, width, self);
+        }
+        if let Preview::Spreadsheet(book) = &tab.preview {
+            return book.view(id, t);
+        }
+        if let Preview::Slides(deck) = &tab.preview {
+            return deck.view(id, area, self);
+        }
         if let Preview::Markdown(text, blocks) = &tab.preview {
             // The auxiliary dock has its own tab actions. Keep its document controls local.
             let toolbar = crate::ui::row()

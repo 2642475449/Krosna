@@ -81,46 +81,31 @@ pub fn button_state(
             .border_color(t.border)
             .child(label);
     }
-    let base = base.cursor_pointer();
-    match variant {
+    let (normal, hover, border, ink) = match variant {
         ButtonVariant::Primary => {
-            let hover_bg = mix_color(t.accent, t.text, 0.12);
-            base.bg(t.accent)
-                .text_color(t.on_primary)
-                .border_1()
-                .border_color(t.accent)
-                .hover(move |s| s.bg(hover_bg).border_color(hover_bg))
-                .child(label)
+            let hover = mix_color(t.accent, t.text, 0.12);
+            (t.accent, hover, Some((t.accent, hover)), t.on_primary)
         }
-        ButtonVariant::Secondary => base
-            .bg(t.panel)
-            .text_color(t.text)
-            .border_1()
-            .border_color(t.border)
-            // 直接更新原边框，避免叠加悬停底色和第二层抗锯齿圆角。
-            .hover(|s| s.border_color(t.accent))
-            .child(label),
-        ButtonVariant::Ghost => base
-            .text_color(t.text)
-            .child(super::motion::Hover(t.hover))
-            .child(label),
+        ButtonVariant::Secondary => (t.panel, t.panel, Some((t.border, t.accent)), t.text),
+        ButtonVariant::Ghost => (t.hover.opacity(0.), t.hover, None, t.text),
         ButtonVariant::DangerSolid => {
             let (ink, hover) = danger_colors(t);
-            base.bg(t.danger)
-                .text_color(ink)
-                .border_1()
-                .border_color(t.danger)
-                .hover(move |d| d.bg(hover).border_color(hover))
-                .child(label)
+            (t.danger, hover, Some((t.danger, hover)), ink)
         }
-        ButtonVariant::Danger => base
-            .bg(t.panel)
-            .text_color(danger_outline(t))
-            .border_1()
-            .border_color(t.border)
-            .hover(move |s| s.border_color(t.danger))
-            .child(label),
-    }
+        ButtonVariant::Danger => (
+            t.panel,
+            t.panel,
+            Some((t.border, t.danger)),
+            danger_outline(t),
+        ),
+    };
+    base.cursor_pointer()
+        .text_color(ink)
+        .when(border.is_some(), |d| {
+            d.border_1().border_color(gpui::transparent_black())
+        })
+        .child(super::motion::plate(normal, hover, border))
+        .child(label)
 }
 
 /// 紧凑切换/筛选按钮（承接工具页中的选中态按钮语义）。
@@ -139,9 +124,15 @@ pub fn toggle_button(
         .cursor_pointer()
         .border_1()
         .text_color(t.text)
-        .border_color(if selected { t.accent } else { t.border })
-        .bg(if selected { t.hover } else { t.panel })
-        .hover(move |s| s.border_color(t.accent))
+        .border_color(gpui::transparent_black())
+        .child({
+            let bg = if selected { t.hover } else { t.panel };
+            super::motion::plate(
+                bg,
+                bg,
+                Some((if selected { t.accent } else { t.border }, t.accent)),
+            )
+        })
         .child(label)
 }
 
@@ -153,7 +144,7 @@ pub fn icon_button(
     icon: impl IntoElement,
 ) -> Stateful<Div> {
     icon_base(id, size)
-        .child(super::motion::Hover(t.hover))
+        .child(super::motion::plate(t.hover.opacity(0.), t.hover, None))
         .child(icon)
 }
 
@@ -167,7 +158,11 @@ pub fn icon_button_with_hover(
 ) -> Stateful<Div> {
     icon_base(id, size)
         .hover(move |s| s.text_color(foreground))
-        .child(super::motion::Hover(background))
+        .child(super::motion::plate(
+            background.opacity(0.),
+            background,
+            None,
+        ))
         .child(icon)
 }
 
@@ -191,24 +186,24 @@ fn luminance(c: Rgba) -> f32 {
     0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
 }
 
-fn contrast(a: Rgba, b: Rgba) -> f32 {
+pub(crate) fn contrast(a: Rgba, b: Rgba) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-/// 实心危险确认按钮：浅色主题下为红底白字，暗色主题下自动切换深色文字以保证对比度达标。
-pub(crate) fn danger_ink(danger: Rgba, panel: Rgba) -> Rgba {
+/// 在白色和给定前景色之间选择与背景对比度更高的一种。
+pub(crate) fn contrasting_ink(background: Rgba, alternative: Rgba) -> Rgba {
     let white = gpui::white().to_rgb();
-    if contrast(white, danger) >= contrast(panel, danger) {
+    if contrast(white, background) >= contrast(alternative, background) {
         white
     } else {
-        panel
+        alternative
     }
 }
 
 fn danger_colors(t: Theme) -> (Rgba, Rgba) {
     (
-        danger_ink(t.danger, t.panel),
+        contrasting_ink(t.danger, t.panel),
         mix_color(t.danger, t.text, 0.12),
     )
 }

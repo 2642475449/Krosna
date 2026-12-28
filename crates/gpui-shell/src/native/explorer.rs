@@ -7,6 +7,7 @@ pub(super) mod core {
         path::{Path, PathBuf},
     };
     include!("../../shared/commands/file_tree/core.rs");
+    #[cfg(test)]
     pub(super) fn import(
         root: &Path,
         source: &Path,
@@ -20,51 +21,23 @@ pub(super) mod core {
                 .map(PathBuf::from),
         )
     }
-    pub(super) fn import_with_policy(
-        root: &Path,
-        source: &Path,
-        dir: &Path,
-        policy: crate::confirm::CopyConflictPolicy,
-    ) -> Result<Option<PathBuf>, String> {
-        if matches!(policy, crate::confirm::CopyConflictPolicy::KeepBoth) {
-            return import(root, source, dir);
+    pub(super) fn import_external(
+        sources: &[PathBuf],
+        dir: &str,
+        single_target_name: Option<&str>,
+    ) -> Result<(PathBuf, Vec<PathBuf>), String> {
+        let target = normalize_input_path(dir.trim());
+        if !target.exists() {
+            return Err("目标文件夹不存在".to_string());
         }
-        let target = resolve_create_parent_path(root, &display_path(dir))?;
-        if fs::symlink_metadata(source).is_err() {
-            return Ok(None);
+        if !target.is_dir() {
+            return Err("目标路径不是文件夹".to_string());
         }
-        reject_copy_link(source)?;
-        let normalized_source = normalize_input_path(&display_path(source));
-        if normalized_source.is_dir() && target.starts_with(&normalized_source) {
-            return Err("不能复制文件夹到其自身或子目录".to_string());
-        }
-        let file_name = normalized_source
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if file_name.is_empty() {
-            return Ok(None);
-        }
-        let dest = target.join(&file_name);
-        if let Ok(existing) = fs::symlink_metadata(&dest) {
-            if matches!(policy, crate::confirm::CopyConflictPolicy::Skip) {
-                return Ok(None);
-            }
-            if normalized_source == dest {
-                return Ok(Some(dest));
-            }
-            if existing.is_dir() && !existing.file_type().is_symlink() {
-                fs::remove_dir_all(&dest).map_err(|e| format!("覆盖目录失败: {}", e))?;
-            } else {
-                fs::remove_file(&dest).map_err(|e| format!("覆盖文件失败: {}", e))?;
-            }
-        }
-        if normalized_source.is_dir() {
-            copy_directory_recursive(&normalized_source, &dest)?;
-        } else {
-            fs::copy(&normalized_source, &dest).map_err(|e| format!("复制文件失败: {}", e))?;
-        }
-        Ok(Some(dest))
+        let copied = copy_entries_into_directory(sources, &target, single_target_name)?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        Ok((target, copied))
     }
 }
 
@@ -838,54 +811,8 @@ impl Workbench {
     }
 }
 
-fn format_file_size(bytes: u64) -> String {
-    const KB: f64 = 1024.;
-    const MB: f64 = 1024. * 1024.;
-    const GB: f64 = 1024. * 1024. * 1024.;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.1} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        if b >= 100. * KB {
-            format!("{:.0} KB", b / KB)
-        } else {
-            format!("{:.1} KB", b / KB)
-        }
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn copy_dest_labels(root: &Path, dir: &Path) -> (String, String) {
-    let root_name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| root.display().to_string());
-    let dest_name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| root_name.clone());
-    let rel = dir
-        .strip_prefix(root)
-        .ok()
-        .map(|p| {
-            let s = p.to_string_lossy().replace('\\', "/");
-            if s.is_empty() {
-                format!("{root_name} /")
-            } else {
-                format!("{s} /")
-            }
-        })
-        .unwrap_or_else(|| format!("{dest_name} /"));
-    (dest_name, rel)
-}
-
 impl Workbench {
-    fn copy_confirm_label(&self, key: &str) -> String {
+    pub(crate) fn copy_confirm_label(&self, key: &str) -> String {
         self.labels["fileCopyConfirm"][key]
             .as_str()
             .unwrap_or(key)
@@ -903,210 +830,300 @@ impl Workbench {
         if paths.0.is_empty() || self.chrome.file_busy {
             return;
         }
-        let sources: Vec<_> = paths.0.iter().cloned().collect();
-        let mut file_count = 0usize;
-        let mut folder_count = 0usize;
-        let mut conflict_count = 0usize;
-        let mut total_bytes = 0u64;
-        let mut has_file_size = false;
-        let mut items = Vec::new();
-        for source in &sources {
-            let meta = std::fs::symlink_metadata(source).ok();
-            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-            let name = source
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| source.display().to_string());
-            let parent = source
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            let conflict = source
-                .file_name()
-                .is_some_and(|n| std::fs::symlink_metadata(dir.join(n)).is_ok());
-            if conflict {
-                conflict_count += 1;
-            }
-            let size_label = if is_dir {
-                folder_count += 1;
-                let count = std::fs::read_dir(source)
-                    .ok()
-                    .map(|it| it.count())
-                    .unwrap_or(0);
-                self.copy_confirm_label("folderItems")
-                    .replace("{{count}}", &count.to_string())
-            } else {
-                file_count += 1;
-                let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                total_bytes = total_bytes.saturating_add(len);
-                has_file_size = true;
-                format_file_size(len)
-            };
-            if items.len() < 3 {
-                items.push(crate::confirm::CopyConfirmItem {
-                    name,
-                    parent,
-                    size_label,
-                    is_dir,
-                    conflict,
-                });
-            }
-        }
-        let total_count = sources.len();
-        let (dest_name, dest_display) = copy_dest_labels(&self.project.root, &dir);
-        let title = if total_count == 1 {
-            let key = if folder_count == 1 {
-                "titleSingleFolder"
-            } else {
-                "titleSingleFile"
-            };
-            self.copy_confirm_label(key).replace("{{dest}}", &dest_name)
+        let sources: Vec<PathBuf> = paths.0.iter().cloned().collect();
+        let is_single = sources.len() == 1;
+        let first_name = if is_single {
+            crate::confirm::base_name(&sources[0])
         } else {
-            self.copy_confirm_label("titleMultiple")
-                .replace("{{count}}", &total_count.to_string())
-                .replace("{{dest}}", &dest_name)
+            String::new()
         };
-        let subtitle = if total_count == 1 {
-            let key = if folder_count == 1 {
-                "subtitleSingleFolder"
-            } else {
-                "subtitleSingleFile"
-            };
-            self.copy_confirm_label(key)
+        let title = if is_single {
+            self.copy_confirm_label("modalTitleSingle")
+                .replace("{{name}}", &first_name)
         } else {
-            let mut parts = Vec::new();
-            if file_count > 0 {
-                parts.push(
-                    self.copy_confirm_label("countFiles")
-                        .replace("{{count}}", &file_count.to_string()),
-                );
-            }
-            if folder_count > 0 {
-                parts.push(
-                    self.copy_confirm_label("countFolders")
-                        .replace("{{count}}", &folder_count.to_string()),
-                );
-            }
-            self.copy_confirm_label("subtitleMultiple")
-                .replace("{{summary}}", &parts.join("、"))
+            self.copy_confirm_label("modalTitleMultiple")
+                .replace("{{count}}", &sources.len().to_string())
         };
-        let confirm_label = if conflict_count > 0 {
-            self.copy_confirm_label("actionContinue")
-        } else if total_count == 1 {
-            self.copy_confirm_label("actionSingle")
-        } else {
-            self.copy_confirm_label("actionMultiple")
-                .replace("{{count}}", &total_count.to_string())
-        };
-        let cancel = self.t("cancel");
-        let policy = std::rc::Rc::new(std::cell::Cell::new(
-            crate::confirm::CopyConflictPolicy::KeepBoth,
-        ));
-        let policy_run = policy.clone();
-        let copy_spec = crate::confirm::CopyConfirm {
-            title: title.clone(),
-            subtitle,
-            items,
-            total_count,
-            conflict_count,
-            total_size_label: has_file_size.then(|| format_file_size(total_bytes)),
-            dest_display,
-            dest_full: dir.display().to_string(),
-            policy,
-        };
-        let epoch = self.epoch;
-        let root = self.project.root.clone();
-        self.show_copy_confirm(
-            copy_spec,
-            cancel,
-            confirm_label,
-            move |this, _, cx| {
-                if this.epoch != epoch {
+        let dest_text = crate::path_utils::display_path(&dir);
+        let theme = self.theme;
+        let name_input = cx.new(|cx| {
+            let mut input = crate::input::Input::new(theme, &first_name, cx);
+            input.height = Some(crate::ui::tokens::CONTROL_H);
+            input.font_size = crate::ui::tokens::TEXT_BODY;
+            input
+        });
+        let dest_input = cx.new(|cx| {
+            let mut input = crate::input::Input::new(theme, &dest_text, cx);
+            input.height = Some(crate::ui::tokens::CONTROL_H);
+            input.font_size = crate::ui::tokens::TEXT_BODY;
+            input
+        });
+        for field in [&name_input, &dest_input] {
+            let mut revision = field.read(cx).revision();
+            let watched_name = name_input.clone();
+            cx.observe(field, move |this, field, cx| {
+                let current = field.read(cx).revision();
+                if revision == current {
                     return;
                 }
-                let chosen = policy_run.get();
-                this.run_entries(
-                    move || {
-                        sources
-                            .into_iter()
-                            .map(|source| {
-                                let result =
-                                    core::import_with_policy(&root, &source, &dir, chosen);
-                                (source, result, false)
-                            })
-                            .collect()
-                    },
+                revision = current;
+                let still_open = this
+                    .chrome
+                    .confirm
+                    .as_ref()
+                    .and_then(|d| d.copy.as_ref())
+                    .is_some_and(|c| c.name_input == watched_name);
+                if still_open {
+                    this.sync_copy_confirm_validation(cx);
+                }
+            })
+            .detach();
+        }
+        let has_blank_name = is_single && first_name.trim().is_empty();
+        let has_invalid_name =
+            is_single && !has_blank_name && crate::confirm::is_invalid_entry_name(&first_name);
+        let name_is_file = is_single && crate::confirm::is_probably_file_name(&first_name);
+        let dest_inside_project = crate::confirm::is_path_inside_root(&self.project.root, &dest_text);
+        let copy = crate::confirm::CopyConfirm {
+            title,
+            source_paths: sources,
+            name_input,
+            dest_input,
+            open_after_copy: is_single && name_is_file,
+            dest_inside_project,
+            name_is_file,
+            has_blank_name,
+            has_invalid_name,
+            dest_blank: dest_text.trim().is_empty(),
+            conflict_names: Vec::new(),
+            submitting: false,
+            error: None,
+        };
+        let cancel = self.t("cancel");
+        let confirm = self.labels["common"]["confirm"]
+            .as_str()
+            .unwrap_or("Confirm")
+            .to_owned();
+        self.show_copy_confirm(copy, cancel, confirm, cx);
+    }
+
+    pub(crate) fn submit_copy_confirm(&mut self, cx: &mut Context<Self>) {
+        self.sync_copy_confirm_validation(cx);
+        let Some(copy) = self
+            .chrome
+            .confirm
+            .as_ref()
+            .and_then(|dialog| dialog.copy.as_ref())
+        else {
+            return;
+        };
+        if copy.submitting {
+            return;
+        }
+        let source_paths = copy.source_paths.clone();
+        let name_input = copy.name_input.clone();
+        let dest_input = copy.dest_input.clone();
+        let open_after_copy = copy.open_after_copy;
+        let name_text = name_input.read(cx).text();
+        let dest_text = dest_input.read(cx).text();
+        let conflict_names = copy.conflict_names.clone();
+        let is_single = source_paths.len() == 1;
+        match crate::confirm::evaluate_copy_validation(
+            is_single,
+            &name_text,
+            &dest_text,
+            &conflict_names,
+        ) {
+            crate::confirm::CopyValidation::BlankDest => {
+                self.toast(
+                    crate::ui::Toast::Warning,
+                    self.copy_confirm_label("destinationRequired"),
                     cx,
                 );
-            },
-            cx,
-        );
+                return;
+            }
+            crate::confirm::CopyValidation::BlankName => {
+                self.toast(
+                    crate::ui::Toast::Warning,
+                    self.copy_confirm_label("nameRequired"),
+                    cx,
+                );
+                return;
+            }
+            crate::confirm::CopyValidation::InvalidName => {
+                self.toast(
+                    crate::ui::Toast::Warning,
+                    self.copy_confirm_label("invalidName"),
+                    cx,
+                );
+                return;
+            }
+            crate::confirm::CopyValidation::Conflict => {
+                let msg = if is_single {
+                    self.copy_confirm_label("nameExists")
+                } else {
+                    self.copy_confirm_label("namesExist")
+                        .replace("{{names}}", &conflict_names.join(", "))
+                };
+                self.toast(crate::ui::Toast::Warning, msg, cx);
+                return;
+            }
+            crate::confirm::CopyValidation::Ready => {}
+        }
+        let explicit_rename = crate::confirm::is_explicit_rename(&source_paths, &name_text)
+            .then(|| name_text.trim().to_owned());
+        let dest_trimmed = dest_text.trim().to_owned();
+        if let Some(copy) = self
+            .chrome
+            .confirm
+            .as_mut()
+            .and_then(|dialog| dialog.copy.as_mut())
+        {
+            copy.submitting = true;
+            copy.error = None;
+        }
+        cx.notify();
+        let epoch = self.epoch;
+        let task = cx.background_spawn(async move {
+            core::import_external(&source_paths, &dest_trimmed, explicit_rename.as_deref())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let same_dialog = this
+                    .chrome
+                    .confirm
+                    .as_ref()
+                    .and_then(|d| d.copy.as_ref())
+                    .is_some_and(|c| c.name_input == name_input);
+                if this.epoch != epoch || !same_dialog {
+                    return;
+                }
+                match result {
+                    Ok((resolved_dest, copied_paths)) => {
+                        this.chrome.confirm = None;
+                        let inside_project = crate::confirm::is_path_inside_root(
+                            &this.project.root,
+                            &crate::path_utils::display_path(&resolved_dest),
+                        );
+                        if inside_project {
+                            this.chrome.files.selected.clear();
+                            if copied_paths.is_empty() {
+                                this.chrome.files.selected.insert(resolved_dest.clone());
+                            } else {
+                                for p in &copied_paths {
+                                    this.chrome.files.selected.insert(p.clone());
+                                }
+                            }
+                            this.chrome.reveal = copied_paths.first().cloned();
+                            this.project.dir = resolved_dest;
+                            this.refresh_project_files(cx);
+                            this.refresh_chrome(cx);
+                            this.changed(cx);
+                        }
+                        if open_after_copy
+                            && inside_project
+                            && copied_paths.len() == 1
+                            && crate::confirm::is_probably_file_name(
+                                &copied_paths[0].to_string_lossy(),
+                            )
+                        {
+                            this.show_file(copied_paths[0].clone(), false, cx);
+                        }
+                        let success = this.labels["copyExternalSuccess"]
+                            .as_str()
+                            .unwrap_or("Copied {{count}} item(s)")
+                            .replace("{{count}}", &copied_paths.len().to_string());
+                        this.toast(crate::ui::Toast::Success, success, cx);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        let fallback = this.labels["copyExternalFailed"]
+                            .as_str()
+                            .unwrap_or("Failed to copy files")
+                            .to_owned();
+                        let message = if error.trim().is_empty() {
+                            fallback
+                        } else {
+                            error
+                        };
+                        if let Some(copy) = this
+                            .chrome
+                            .confirm
+                            .as_mut()
+                            .and_then(|d| d.copy.as_mut())
+                        {
+                            copy.submitting = false;
+                            copy.error = Some(message.clone());
+                        }
+                        this.toast(crate::ui::Toast::Error, message, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }
 #[test]
-fn copy_confirm_helpers_and_policies() {
-    assert_eq!(format_file_size(0), "0 B");
-    assert_eq!(format_file_size(512), "512 B");
-    assert_eq!(format_file_size(1536), "1.5 KB");
-    assert_eq!(format_file_size(250 * 1024), "250 KB");
-    assert_eq!(format_file_size(2 * 1024 * 1024), "2.0 MB");
-
-    let root = PathBuf::from(if cfg!(windows) { r"E:\work\Termflow" } else { "/work/Termflow" });
-    let (name, rel) = copy_dest_labels(&root, &root);
-    assert_eq!(name, "Termflow");
-    assert_eq!(rel, "Termflow /");
-    let sub = root.join("crates").join("assets");
-    let (name, rel) = copy_dest_labels(&root, &sub);
-    assert_eq!(name, "assets");
-    assert_eq!(rel, "crates/assets /");
-
+fn external_copy_supports_rename_auto_copy_and_outside_dir() {
     let base = std::env::temp_dir().join(format!(
-        "krosna-copy-policy-test-{}",
+        "krosna-external-copy-test-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&base);
     let src_dir = base.join("src");
-    let proj_dir = base.join("proj");
+    let dest_dir = base.join("outside");
     std::fs::create_dir_all(&src_dir).unwrap();
-    std::fs::create_dir_all(&proj_dir).unwrap();
+    std::fs::create_dir_all(&dest_dir).unwrap();
 
     let source = src_dir.join("note.txt");
-    let dest = proj_dir.join("note.txt");
+    let existing = dest_dir.join("note.txt");
     std::fs::write(&source, "new").unwrap();
-    std::fs::write(&dest, "old").unwrap();
+    std::fs::write(&existing, "old").unwrap();
 
-    // Skip keeps existing file untouched and returns Ok(None).
-    let skipped =
-        core::import_with_policy(&proj_dir, &source, &proj_dir, crate::confirm::CopyConflictPolicy::Skip)
+    // Copying without explicit rename auto-generates a unique sibling copy.
+    let (resolved, copied) =
+        core::import_external(std::slice::from_ref(&source), &dest_dir.display().to_string(), None)
             .unwrap();
-    assert!(skipped.is_none());
-    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old");
+    assert_eq!(resolved, crate::path_utils::normalize_input_path(&dest_dir.display().to_string()));
+    assert_eq!(copied.len(), 1);
+    assert_ne!(copied[0], existing);
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(&copied[0]).unwrap(), "new");
 
-    // KeepBoth creates a unique sibling copy and preserves existing file.
-    let kept = core::import_with_policy(
-        &proj_dir,
-        &source,
-        &proj_dir,
-        crate::confirm::CopyConflictPolicy::KeepBoth,
+    // Explicit rename succeeds for a free target name outside the project.
+    let (_, renamed) = core::import_external(
+        std::slice::from_ref(&source),
+        &dest_dir.display().to_string(),
+        Some("renamed.txt"),
     )
-    .unwrap()
-    .expect("keep both copy path");
-    assert_ne!(kept, dest);
-    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old");
-    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
+    .unwrap();
+    assert_eq!(renamed, vec![resolved.join("renamed.txt")]);
+    assert_eq!(std::fs::read_to_string(&renamed[0]).unwrap(), "new");
 
-    // Overwrite replaces existing file contents.
-    let replaced = core::import_with_policy(
-        &proj_dir,
-        &source,
-        &proj_dir,
-        crate::confirm::CopyConflictPolicy::Overwrite,
+    // Explicit rename rejects colliding target name.
+    assert!(core::import_external(
+        std::slice::from_ref(&source),
+        &dest_dir.display().to_string(),
+        Some("note.txt"),
     )
-    .unwrap()
-    .expect("overwrite path");
-    assert_eq!(replaced, dest);
-    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
+    .is_err());
+
+    // Non-existent destination directory and file path are rejected.
+    let missing = base.join("missing");
+    assert!(core::import_external(
+        std::slice::from_ref(&source),
+        &missing.display().to_string(),
+        None,
+    )
+    .is_err());
+    assert!(core::import_external(
+        std::slice::from_ref(&source),
+        &source.display().to_string(),
+        None,
+    )
+    .is_err());
 
     let _ = std::fs::remove_dir_all(&base);
 }

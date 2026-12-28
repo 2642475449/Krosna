@@ -81,7 +81,6 @@ pub(crate) struct Panel {
     pub extra_input_sub: Option<Subscription>,
     pub preset_name_input: Option<Entity<Input>>,
     pub update: Option<crate::agent_updates::Update>,
-    pub copied: Option<&'static str>,
     pub error: Option<String>,
 }
 
@@ -261,7 +260,6 @@ impl Workbench {
             }
             Err(e) => self.agent_panel.error = Some(e),
         }
-        self.agent_panel.copied = None;
         cx.notify();
     }
     pub(crate) fn sync_agent_detail_inputs(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -553,7 +551,6 @@ impl Workbench {
                 }
             });
         }));
-        self.agent_panel.copied = None;
         cx.notify();
         let stamp = crate::usage_cache::now_ms();
         for (i, def) in AGENT_DEFINITIONS.into_iter().enumerate() {

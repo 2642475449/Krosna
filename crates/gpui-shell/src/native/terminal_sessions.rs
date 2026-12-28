@@ -23,6 +23,17 @@ pub(super) struct SessionFeedback {
     pub detail: Option<&'static str>,
 }
 
+fn close_message_key(live: usize, last_window: bool) -> &'static str {
+    match (live, last_window) {
+        (0, true) => "closeLastIdle",
+        (0, false) => "closeIdle",
+        (1, true) => "closeLastOne",
+        (1, false) => "closeOne",
+        (_, true) => "closeLastMany",
+        (_, false) => "closeMany",
+    }
+}
+
 fn normalize_path_key(path: &Path) -> String {
     let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     canonical
@@ -130,7 +141,6 @@ impl Workbench {
         let m = &self.project.model;
         self.terminal(self.chrome.docks.focus.or(m.pane(m.active).tab().session)?)
     }
-    #[allow(dead_code)]
     pub(super) fn live_count(&self, cx: &App) -> usize {
         self.terminals
             .values()
@@ -807,106 +817,146 @@ impl Workbench {
         cx: &Context<Self>,
     ) -> Div {
         let t = self.theme;
-        let width = (w - 32.).clamp(280., 440.);
+        let width = (w - 32.).clamp(280., 520.);
+        let cancel =
+            |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.chrome.close_dialog = None;
+                cx.notify();
+            };
+        let header = ui::modal_header(t)
+            .h(px(54.))
+            .pr_4()
+            .child(ui::heading(self.bg_label("closeTitle")))
+            .child(
+                ui::muted(
+                    t,
+                    self.project
+                        .root
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                )
+                .flex_1()
+                .truncate(),
+            )
+            .child(
+                ui::icon_button(
+                    t,
+                    "close-dismiss",
+                    ControlSize::IconSm,
+                    symbol("close", 16.),
+                )
+                .text_color(t.muted)
+                .on_click(cx.listener(cancel)),
+            );
+
+        let live = self.live_count(cx);
+        let last = crate::project_windows::views(cx).len() == 1;
+        let message = self
+            .bg_label(close_message_key(live, last))
+            .replace("{{count}}", &live.to_string());
+        let body = ui::col()
+            .id("close-body")
+            .overflow_y_scroll()
+            .p_5()
+            .gap_2()
+            .line_height(px(21.))
+            .child(div().text_size(px(ui::tokens::TEXT_INPUT)).child(message))
+            .child(div().text_color(t.muted).child(self.bg_label(if live == 0 {
+                "closeIdleHint"
+            } else {
+                "closeDescription"
+            })));
+
+        let remember_choice = ui::row_gap()
+            .id("close-remember")
+            .cursor_pointer()
+            .child(ui::checkbox(t, remember))
+            .child(self.bg_label("remember"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.chrome.close_dialog = Some(!remember);
+                cx.notify();
+            }));
+        let actions = ui::row_gap()
+            .flex_wrap()
+            .justify_end()
+            .child(
+                ui::button(
+                    t,
+                    "close-cancel",
+                    ButtonVariant::Secondary,
+                    ControlSize::Regular,
+                    self.t("cancel"),
+                )
+                .on_click(cx.listener(cancel)),
+            )
+            .child(
+                ui::button(
+                    t,
+                    "close-stop-now",
+                    ButtonVariant::DangerSolid,
+                    ControlSize::Regular,
+                    self.bg_label(if live == 0 { "closeTitle" } else { "closeNow" }),
+                )
+                .tooltip(ui::tooltip(self.t("lastClosedHint"), t))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if remember
+                        && !this.set_close_behavior(crate::database::CloseBehavior::Close, cx)
+                    {
+                        return;
+                    }
+                    this.quit_immediately(w, cx);
+                })),
+            )
+            .child(
+                ui::button(
+                    t,
+                    "close-hide-tray",
+                    ButtonVariant::Primary,
+                    ControlSize::Regular,
+                    self.bg_label("keepRunning"),
+                )
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if remember
+                        && !this.set_close_behavior(crate::database::CloseBehavior::Background, cx)
+                    {
+                        return;
+                    }
+                    this.hide_to_tray(w, cx);
+                })),
+            );
+        let footer = ui::modal_footer(t)
+            .px(px(18.))
+            .justify_between()
+            .when(width < 500., |d| d.h_auto().py_3().flex_col().items_start())
+            .child(remember_choice)
+            .child(actions.max_w_full());
         let modal = ui::modal_shell(t, width)
             .id("close-confirm-modal")
-            .left(px((w - width) / 2.))
-            .top(px(((h - 240.) / 2.).max(12.)))
-            .p_5()
-            .child(ui::col().gap_3()
-                .child(ui::heading(self.bg_label("closeTitle")))
-                .child(
-                    ui::col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(ui::tokens::TEXT_BODY))
-                                .text_color(t.muted)
-                                .child(self.bg_label("closeDescription")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(ui::tokens::TEXT_LABEL))
-                                .text_color(t.tertiary)
-                                .child(self.bg_label("closeStopDescription")),
-                        )
-                        .child(ui::muted(t, self.t("lastClosedHint"))),
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .max_h(px((h - 32.).max(160.)))
+            .text_size(px(ui::tokens::TEXT_BODY))
+            .child(header)
+            .child(body)
+            .child(footer);
+        root.child(
+            ui::modal_backdrop()
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.chrome.close_dialog = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
                 )
-                .child(
-                    ui::row()
-                        .id("close-remember")
-                        .gap_2()
-                        .pt_1()
-                        .cursor_pointer()
-                        .child(ui::checkbox(t, remember))
-                        .child(
-                            div()
-                                .text_size(px(ui::tokens::TEXT_BODY))
-                                .text_color(t.text)
-                                .child(self.bg_label("remember")),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.chrome.close_dialog = Some(!remember);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    ui::row_gap()
-                        .pt_2()
-                        .justify_end()
-                        .child(
-                            ui::button(
-                                t,
-                                "close-cancel",
-                                ButtonVariant::Secondary,
-                                ControlSize::Regular,
-                                self.t("cancel"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.chrome.close_dialog = None;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            ui::button(
-                                t,
-                                "close-stop-now",
-                                ButtonVariant::Danger,
-                                ControlSize::Regular,
-                                self.bg_label("closeNow"),
-                            )
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if remember && !this.set_close_behavior(crate::database::CloseBehavior::Close,cx) {
-                                    return;
-                                }
-                                this.quit_immediately(w, cx);
-                            })),
-                        )
-                        .child(
-                            ui::button(
-                                t,
-                                "close-hide-tray",
-                                ButtonVariant::Primary,
-                                ControlSize::Regular,
-                                self.bg_label("keepRunning"),
-                            )
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if remember && !this.set_close_behavior(crate::database::CloseBehavior::Background,cx) {
-                                    return;
-                                }
-                                this.hide_to_tray(w, cx);
-                            })),
-                        ),
-                ));
-        root.child(ui::modal_backdrop().on_mouse_down(
-            gpui::MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.chrome.close_dialog = None;
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        ))
-        .child(modal)
+                .child(ui::motion::dialog(modal)),
+        )
     }
     pub(super) fn session_view(&self, s: &Session, pane: usize, cx: &Context<Self>) -> Div {
         let id = s.id;
@@ -1638,6 +1688,22 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_messages_cover_idle_and_live_windows_in_all_locales() {
+        for index in 0..crate::style::LOCALES.len() {
+            let labels = crate::style::locale(index);
+            let background = &labels["background"];
+            for last in [false, true] {
+                for live in [0, 1, 3] {
+                    let key = close_message_key(live, last);
+                    let text = background[key].as_str().expect("close message");
+                    assert!(!text.is_empty());
+                    assert_eq!(text.contains("{{count}}"), live > 0, "{index} {key}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn notification_matches_only_live_project_and_session_identity() {

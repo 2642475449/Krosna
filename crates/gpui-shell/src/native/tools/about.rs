@@ -95,7 +95,7 @@ impl Workbench {
         cx.notify();
         cx.spawn(async move |view, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_secs(2))
+                .timer(std::time::Duration::from_millis(1500))
                 .await;
             let _ = view.update(cx, |this, cx| {
                 if this.tools.about_copied == Some(now) {
@@ -334,12 +334,9 @@ impl Workbench {
                 t,
                 "copy-diagnostics",
                 row()
-                    .child(symbol(
-                        if self.tools.about_copied.is_some() {
-                            "check"
-                        } else {
-                            "copy"
-                        },
+                    .child(crate::ui::motion::copy_icon(
+                        t,
+                        self.tools.about_copied.is_some(),
                         14.,
                     ))
                     .child(self.copy_label(label(&a["copyDiagnostics"]))),

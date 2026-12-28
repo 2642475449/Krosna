@@ -699,12 +699,17 @@ impl Workbench {
                                             .text_size(px(11.5))
                                             .text_color(t.text),
                                     )
-                                    .child(div().text_color(t.muted).child(symbol("copy", 12.)))
+                                    .child(div().text_color(t.muted).child(ui::motion::copy_icon(
+                                        t,
+                                        self.copied(&format!("history-{id}")),
+                                        12.,
+                                    )))
                                     .tooltip(tip(l("copyHash"), t))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                             id.to_string(),
                                         ));
+                                        this.confirm_copy(format!("history-{id}"), cx);
                                         this.toast_copied(cx)
                                     })),
                             ),
@@ -1129,6 +1134,7 @@ impl Workbench {
         let t = self.theme;
         let l = |k: &str| self.history_text(k);
         let copy_content = c.clone();
+        let copy_key = format!("revision-{title}-{version}");
         let banner = row_gap()
             .h(px(40.))
             .px(px(14.))
@@ -1170,7 +1176,7 @@ impl Workbench {
                     V::Secondary,
                     Size::IconSm,
                     row_gap()
-                        .child(symbol("copy", 13.))
+                        .child(ui::motion::copy_icon(t, self.copied(&copy_key), 13.))
                         .child(self.t("copy")),
                 )
                 .px(px(10.))
@@ -1201,6 +1207,7 @@ impl Workbench {
                             .join("\n")
                     };
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    this.confirm_copy(copy_key.clone(), cx);
                     this.toast_copied(cx);
                 })),
             );

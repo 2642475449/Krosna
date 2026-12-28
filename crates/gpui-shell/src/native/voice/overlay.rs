@@ -1,7 +1,7 @@
 //! GPUI 原生透明语音悬浮胶囊（对齐旧版 VoiceOverlayWindow + VoiceStatusCapsule）。
 use super::platform;
 use crate::{
-    style::{Theme, UI},
+    style::{ui_font, Theme},
     ui,
 };
 use gpui::{
@@ -394,7 +394,7 @@ impl Render for VoiceOverlayView {
             .flex()
             .items_center()
             .justify_center()
-            .font_family(UI)
+            .font(ui_font(window))
             .child(capsule)
     }
 }

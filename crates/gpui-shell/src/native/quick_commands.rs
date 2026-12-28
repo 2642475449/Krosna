@@ -204,6 +204,8 @@ pub(super) struct Commands {
     scroll: gpui::ScrollHandle,
     last: Option<Instant>,
     error: Option<String>,
+    invalid_label: usize,
+    invalid_body: usize,
 }
 #[derive(Clone)]
 pub(super) enum Popup {
@@ -719,6 +721,12 @@ impl Workbench {
                     d.command = body.read(cx).text().trim_end().into();
                     if d.command.trim().is_empty() || d.label.is_empty() || d.command.contains('\0')
                     {
+                        if d.label.is_empty() {
+                            self.chrome.commands.invalid_label += 1;
+                        }
+                        if d.command.trim().is_empty() || d.command.contains('\0') {
+                            self.chrome.commands.invalid_body += 1;
+                        }
                         return Err(self.qc("incomplete"));
                     }
                     if d.action == "agent-prompt"
@@ -1279,7 +1287,11 @@ impl Workbench {
                         col()
                             .gap(px(6.))
                             .child(field_label(self.qc("label")))
-                            .child(label.clone()),
+                            .child(ui::motion::shake(
+                                "command-label",
+                                self.chrome.commands.invalid_label,
+                                label.clone(),
+                            )),
                     )
                     .child(
                         col()
@@ -1359,7 +1371,11 @@ impl Workbench {
                                         )
                                     }),
                             )
-                            .child(body.clone()),
+                            .child(ui::motion::shake(
+                                "command-body",
+                                self.chrome.commands.invalid_body,
+                                body.clone(),
+                            )),
                     )
                     .child(
                         col()
@@ -1812,15 +1828,29 @@ impl Workbench {
                 .hover(move |s| s.bg(t.hover))
                 .when(active, |d| d.bg(t.active))
                 .tooltip(tip(format!("{} · {}", j.def.label, hint), t))
-                .child(div().text_color(color).child(symbol(
-                    match key {
-                        "success" => "check",
-                        "running" | "starting" => "run",
-                        "stopped" => "min",
-                        _ => "close",
-                    },
-                    12.,
-                )))
+                .child(
+                    div()
+                        .text_color(color)
+                        .child(ui::motion::frame(move |w, cx| {
+                            let scale = ui::motion::status_scale(
+                                w,
+                                cx,
+                                key,
+                                matches!(key, "success" | "error"),
+                            );
+                            let icon = match key {
+                                "success" => "check",
+                                "running" | "starting" => "run",
+                                "stopped" => "min",
+                                _ => "close",
+                            };
+                            crate::shell::motion::glyph(icon, 12.)
+                                .text_color(color)
+                                .with_transformation(gpui::Transformation::scale(gpui::size(
+                                    scale, scale,
+                                )))
+                        })),
+                )
                 .child(div().truncate().max_w(px(150.)).child(j.def.label.clone()))
                 .child(
                     row()

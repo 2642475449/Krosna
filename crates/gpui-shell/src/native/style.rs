@@ -1,8 +1,26 @@
 use super::layout::Axis;
 use gpui::{rgb, Rgba};
 
-// 拉丁与数字优先使用 Segoe UI，中文/日文由 DirectWrite 自动回退到 Microsoft YaHei UI，与旧版一致。
-pub const UI: &str = "Segoe UI";
+/// 沿用 Web 版的拉丁字体优先级，明确指定中文回退，其他缺字交给系统。
+pub fn ui_font(window: &gpui::Window) -> gpui::Font {
+    static FONT: std::sync::OnceLock<gpui::Font> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let names = window.text_system().all_font_names();
+        let family = if names.iter().any(|name| name == "Inter") {
+            "Inter"
+        } else {
+            "Segoe UI"
+        };
+        let mut font = gpui::font(family);
+        font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
+            "Microsoft YaHei UI".into(),
+            "Noto Sans CJK SC".into(),
+        ]));
+        font
+    })
+    .clone()
+}
+
 pub const CODE: &str = "Consolas";
 #[allow(dead_code)]
 pub const ICON: &str = "Segoe MDL2 Assets";
@@ -187,7 +205,7 @@ fn parse_locale(index: usize) -> serde_json::Value {
         ("tabBar", "allTabs restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
         ("sidebar", "openSession copyProjectPath renameSession pinSession unpinSession pinnedSection sessionsSection archiveSession sessionArchived gitFileHistory"),
         ("common", "openInFileManager openInExplorer openInAssociatedApp"),
-        ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut openFailed binaryUnsupported"),
+        ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut mediaPlay mediaPause mediaMute mediaUnmute mediaVolume mediaSeek mediaLoading mediaUnavailable pdfPreviousPage pdfNextPage openFailed binaryUnsupported"),
     ] {
         for key in keys.split_whitespace() {
             labels[key] = json[group][key].clone();
@@ -325,6 +343,10 @@ fn parse_locale(index: usize) -> serde_json::Value {
     labels["onboarding"] = json["onboarding"].take();
     labels["sounds"] = json["sounds"].take();
     labels["background"] = json["background"].take();
+    labels["fileCopyConfirm"] = json["fileCopyConfirm"].take();
+    for key in ["copyExternalSuccess", "copyExternalFailed"] {
+        labels[key] = json["sidebar"][key].clone();
+    }
     labels
 }
 
@@ -407,8 +429,32 @@ fn resources_cover_every_theme_and_command() {
             "createFile",
             "createFolder",
             "resourceDeleteConfirm",
+            "copyExternalSuccess",
+            "copyExternalFailed",
         ] {
             assert!(l[key].is_string(), "{i} {key}");
+        }
+        for key in [
+            "modalTitleSingle",
+            "modalTitleMultiple",
+            "sourceSummary",
+            "newName",
+            "destinationLabel",
+            "pathHint",
+            "openAfterCopy",
+            "chooseDirectory",
+            "invalidName",
+            "nameExists",
+            "namesExist",
+            "destinationRequired",
+            "nameRequired",
+        ] {
+            assert!(
+                l["fileCopyConfirm"][key]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()),
+                "{i} fileCopyConfirm.{key}"
+            );
         }
         for key in [
             "toggle",

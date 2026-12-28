@@ -15,9 +15,8 @@ src-tauri/target/release/bundle/*
 !src-tauri/target/release/bundle/nsis/
 src-tauri/target/release/bundle/nsis/*
 
-# Self-hosted updater release manifests (uploaded to the update server)
-output/updates/
-output/release-v*/
+# Local release outputs, preview screenshots, and prototype HTMLs
+output/
 
 # Local documentation
 # 注意：必须用 docs/* 而不是 docs/，否则 Git 不会遍历 docs 目录，

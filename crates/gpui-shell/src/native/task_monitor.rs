@@ -10,7 +10,7 @@ use super::{
     Workbench,
 };
 use crate::ui::JoinRows;
-use gpui::{div, prelude::*, px, App, Context, Div, FontWeight, Rgba};
+use gpui::{div, prelude::*, px, App, Context, Div, FontWeight};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -116,31 +116,6 @@ impl Filter {
             !project.tasks.is_empty()
         });
     }
-}
-
-fn stat_pill(t: crate::style::Theme, color: Option<Rgba>, count: usize, unit: String) -> Div {
-    let (bg, border, dot) = match color {
-        Some(c) => (Rgba { a: 0.12, ..c }, Rgba { a: 0.28, ..c }, c),
-        None => (t.hover, t.border, t.muted),
-    };
-    row()
-        .gap(px(4.))
-        .px(px(7.))
-        .py(px(2.))
-        .rounded(px(5.))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_size(px(11.))
-        .line_height(px(16.))
-        .text_color(t.text)
-        .when(color.is_some(), |d| d.child(div().size(px(6.)).rounded_full().bg(dot)))
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(count.to_string()),
-        )
-        .child(div().child(unit))
 }
 
 impl Workbench {
@@ -383,7 +358,7 @@ impl Workbench {
                     .replace("{{status}}", &self.tm_label(unit))
             };
             summary_bar = summary_bar.child(
-                stat_pill(t, color, count, self.tm_label(unit))
+                ui::status_count_badge(t, color, count, self.tm_label(unit))
                     .id(unit)
                     .cursor_pointer()
                     .when(selected, |d| d.bg(t.active).border_color(t.accent))

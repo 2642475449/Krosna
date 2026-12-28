@@ -85,17 +85,9 @@ fn scope_tab(
         .border_color(if selected { t.accent } else { t.panel })
         .hover(move |d| d.bg(t.hover))
         .tooltip(crate::ui::tooltip(title.clone(), t))
+        .gap(px(6.))
         .child(div().min_w_0().truncate().child(title))
-        .child(
-            div()
-                .flex_none()
-                .rounded(px(5.))
-                .px_1()
-                .text_size(px(10.))
-                .bg(t.hover)
-                .text_color(t.text)
-                .child(count.to_string()),
-        )
+        .child(crate::ui::inline_count_badge(t, count, selected))
 }
 
 fn section_title(labels: &Value, key: &str) -> String {
@@ -378,6 +370,19 @@ impl Workbench {
             });
         }
         self.voice.overlay.update_theme(self.theme, cx);
+        if let Some(copy) = self
+            .chrome
+            .confirm
+            .as_ref()
+            .and_then(|dialog| dialog.copy.as_ref())
+        {
+            for input in [&copy.name_input, &copy.dest_input] {
+                input.update(cx, |f, cx| {
+                    f.theme = self.theme;
+                    cx.notify();
+                });
+            }
+        }
         cx.notify();
     }
     fn pref_matches(&self, key: &str, query: &str) -> bool {

@@ -52,6 +52,8 @@ pub(super) struct Form {
     pub busy: bool,
     error: Option<String>,
     validation_error: bool,
+    invalid_input: usize,
+    invalid_dir: usize,
 }
 impl Form {
     pub(super) fn any_focused(&self, w: &gpui::Window, cx: &gpui::App) -> bool {
@@ -740,6 +742,8 @@ impl Workbench {
             busy: false,
             error: None,
             validation_error: false,
+            invalid_input: 0,
+            invalid_dir: 0,
         });
         cx.notify();
     }
@@ -779,6 +783,7 @@ impl Workbench {
         let value = f.input.read(cx).text().trim().to_owned();
         if let Action::RenameSession(id) = f.action {
             if value.is_empty() {
+                f.invalid_input += 1;
                 self.chrome.project_form = Some(f);
                 cx.notify();
                 return;
@@ -839,6 +844,11 @@ impl Workbench {
         };
         let Some(path) = dest else {
             f.validation_error = true;
+            if clone && custom_dir.is_some() && destination(&f.path, &value, true).is_some() {
+                f.invalid_dir += 1;
+            } else {
+                f.invalid_input += 1;
+            }
             f.error = Some(self.launcher(if clone {
                 "cloneFailed"
             } else {
@@ -1020,14 +1030,22 @@ impl Workbench {
                 ui::col()
                     .gap(px(6.))
                     .child(field_label(label))
-                    .child(f.input.clone()),
+                    .child(ui::motion::shake(
+                        "project-name",
+                        f.invalid_input,
+                        f.input.clone(),
+                    )),
             );
         } else {
             body = body.child(
                 ui::col()
                     .gap(px(6.))
                     .child(field_label(label))
-                    .child(f.input.clone()),
+                    .child(ui::motion::shake(
+                        "project-name",
+                        f.invalid_input,
+                        f.input.clone(),
+                    )),
             );
         }
         if f.action == Action::Clone {
@@ -1046,7 +1064,11 @@ impl Workbench {
                     ui::col()
                         .gap(px(6.))
                         .child(field_label(self.launcher("directoryName")))
-                        .child(dir_input.clone())
+                        .child(ui::motion::shake(
+                            "project-dir",
+                            f.invalid_dir,
+                            dir_input.clone(),
+                        ))
                         .when_some(preview, |d, dest| {
                             d.child(
                                 ui::mono(

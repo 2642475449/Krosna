@@ -55,8 +55,8 @@ impl Database {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum ModelRange {
-    #[default]
     Month,
+    #[default]
     Week,
 }
 
@@ -399,6 +399,11 @@ mod tests {
         assert!(source.cached().is_none());
         Ok(())
     }
+    #[test]
+    fn model_range_defaults_to_week() {
+        assert!(ModelRange::default() == ModelRange::Week);
+    }
+
     #[test]
     fn model_ranges_include_today_and_ignore_unknown_models() {
         let today = chrono::Local::now().date_naive();

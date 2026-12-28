@@ -525,8 +525,12 @@ impl Workbench {
                         template.replace("{{value}}", &v.to_string())
                     ));
                 }
-                for (_, v) in quotas.iter().take(max_rings) {
-                    meters = meters.child(ring(t, *v));
+                for (index, (title, v)) in quotas.iter().take(max_rings).enumerate() {
+                    meters = meters.child(
+                        div()
+                            .id(gpui::SharedString::from(format!("quota-{index}-{title}")))
+                            .child(ring(t, *v)),
+                    );
                 }
                 if quotas.len() > max_rings {
                     meters = meters.child(
@@ -814,6 +818,11 @@ impl Workbench {
                         .child(control.flex_1().min_w_0())
                 }
             };
+            let selected_style = |d: gpui::Stateful<Div>| {
+                d.bg(t.active)
+                    .text_color(t.text)
+                    .font_weight(FontWeight::SEMIBOLD)
+            };
             let mut fields = ui::col().p(px(18.)).gap(px(16.));
             if !presets.is_empty() {
                 let selected = matching_preset(
@@ -857,9 +866,7 @@ impl Workbench {
                         .h(px(32.))
                         .max_w_full()
                         .flex_grow(1.)
-                        .when(selected_p, |d| {
-                            d.bg(t.active).font_weight(FontWeight::SEMIBOLD)
-                        })
+                        .when(selected_p, selected_style)
                         .tooltip(tip(hint, t))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(l) = &mut this.chrome.launch {
@@ -891,7 +898,6 @@ impl Workbench {
                 fields = fields.child(field(title, pills));
             }
 
-            let selected_bg = mix_color(t.panel, t.accent, 0.15);
             let modes = available_modes(l.agent);
             if modes.len() > 1 {
                 let def_mode = self.agent_panel.permission_mode(l.agent);
@@ -911,11 +917,7 @@ impl Workbench {
                             d.child(div().text_color(t.yellow).child(symbol("warning", 15.)))
                         })
                         .child(mode_label(m))
-                        .when(selected_m, |d| {
-                            d.bg(selected_bg)
-                                .text_color(t.text)
-                                .font_weight(FontWeight::SEMIBOLD)
-                        })
+                        .when(selected_m, selected_style)
                         .tooltip(tip(hint, t));
                     strip = strip.child(seg.on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(l) = &mut this.chrome.launch {
@@ -968,12 +970,10 @@ impl Workbench {
                         ui::segment(t, ("launch-option", j), label, active && !overridden)
                             .flex_grow(1.)
                             .justify_center()
-                            .when(f.0 == "effort", |d| d.flex_1().min_w(px(48.)).px_0())
-                            .when(active && !overridden, |d| {
-                                d.bg(selected_bg)
-                                    .text_color(t.text)
-                                    .font_weight(FontWeight::SEMIBOLD)
+                            .when(f.0 == "effort", |d| {
+                                d.flex_1().min_w(px(48.)).px_0().text_size(px(tokens::TEXT_LABEL))
                             })
+                            .when(active && !overridden, selected_style)
                             .tooltip(tip(hint, t))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(l) = &mut this.chrome.launch {
@@ -1014,18 +1014,7 @@ impl Workbench {
                         .hover(move |s| s.text_color(t.text))
                         .child(symbol(if l.extra_open { "down" } else { "right" }, 16.))
                         .child(tr("extraArgsTitle"))
-                        .when(count > 0, |d| {
-                            d.child(
-                                ui::count_badge(t, count)
-                                    .relative()
-                                    .top_0()
-                                    .right_0()
-                                    .bg(t.app)
-                                    .text_color(t.muted)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_size(px(tokens::TEXT_LABEL)),
-                            )
-                        })
+                        .when(count > 0, |d| d.child(ui::inline_count_badge(t, count, false)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let opening =
                                 this.chrome.launch.as_ref().is_some_and(|l| !l.extra_open);

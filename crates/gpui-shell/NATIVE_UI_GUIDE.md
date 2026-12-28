@@ -27,7 +27,8 @@
 | `ui::tokens` | `TEXT_{TITLE,INPUT,BODY,LABEL,MICRO,BADGE}`、`RADIUS_{SEGMENT,CONTROL,OVERLAY,PANEL,DIALOG}`、`CONTROL_H`、`CONTROL_COMPACT_H`、`ICON_SM`、`MENU_ITEM_H`、`ROW_COMPACT_H`、`ROW_LIST_H`、`BACKDROP_ALPHA` | 对齐 `DESIGN.md` 的唯一语义尺寸常数 |
 | `ui::primitives` | `row()`、`row_gap()`、`col()`、`rect(Rect)`、`heading(String)`、`subheading(String)`、`muted(t, text)`、`mono(t, text)` | 基础排版与弹性布局（`row()` 无隐式间距，`row_gap()` 带 `gap_2`） |
 | `ui::button` | `button(t, id, ButtonVariant, ControlSize, label)`、`toggle_button(...)`、`icon_button(...)` | `ButtonVariant::{Primary, Secondary, Ghost, Danger}`，内部锁死成对对比度与 `6px` 圆角 |
-| `ui::surface` | `card(t)`、`panel(t)`、`count_badge(t, count)`、`keycap(t, label)`、`tooltip(label, t)` | 扁平卡片（`10px` 圆角 + `card_border`）、面板、计数角标、等宽键帽与 `shadow_md` 提示 |
+| `ui::surface` | `card(t)`、`panel(t)`、`keycap(t, label)`、`tooltip(label, t)` | 扁平卡片（`10px` 圆角 + `card_border`）、面板、等宽键帽与 `shadow_md` 提示 |
+| `ui::surface` 数量胶囊 | `rail_count_badge(t, count)`、`count_badge(t, count)`、`inline_count_badge(t, count, highlighted)`、`status_count_badge(t, color, count, unit)` | 依次用于导航叠放、拖拽实心计数、浅色行内计数和带单位的状态统计。只有导航使用绝对定位和 `999+` 上限。 |
 | `ui::overlay` | `modal_backdrop()`、`dismiss_backdrop()`、`modal_shell(t, width)`、`modal_header(t)`、`modal_footer(t)`、`popup_surface(t)`、`popup_menu(t, id, w, max_h)`、`menu_item(t, id)` | 统一 `0.36` 黑色遮罩、`14px`/`8px` 圆角、`1px` `card_border`、`shadow_lg`、`.occlude()` 以及**内嵌顶/底圆角** |
 | `ui::form` | `toggle(...)`、`segmented_strip(t)`、`segment(...)`、`section_block(t, title)`、`setting_row(...)`、`select_trigger_box(...)`、`select_trigger(...)`、`select_dropdown(...)`、`list_row(...)` | 设置页与表单受控组件 |
 

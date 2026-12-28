@@ -368,6 +368,7 @@ impl Workbench {
             );
         }
 
+        let underline = crate::ui::motion::Underline::default();
         let mut ranges = row().gap(px(20.));
         let active_underline = mix_color(t.accent, t.panel, if dark { 0.3 } else { 0.45 });
         for (range, key) in [
@@ -388,11 +389,8 @@ impl Workbench {
                     })
                     .text_color(if active { t.text } else { t.muted })
                     .border_b_2()
-                    .border_color(if active {
-                        active_underline
-                    } else {
-                        gpui::transparent_black().into()
-                    })
+                    .border_color(gpui::transparent_black())
+                    .when(active, |d| d.child(underline.mark()))
                     .hover(move |d| d.text_color(t.text))
                     .child(tr(key))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -414,7 +412,12 @@ impl Workbench {
             .bg(header_bg)
             .when(width < 420., |d| d.flex_col().items_start().gap_2())
             .child(title_group)
-            .child(ranges);
+            .child(ranges.child(underline.line(
+                "range-line",
+                self.model_range as usize,
+                active_underline,
+                150,
+            )));
 
         let mut card = ui_card(t)
             .flex_none()
@@ -494,6 +497,33 @@ impl Workbench {
             .h(px(PLOT_HEIGHT))
             .overflow_hidden();
 
+        let entry = self.chart_entry[1].frame();
+        let hovered = std::rc::Rc::new(std::cell::Cell::new(None));
+        let target = hovered.clone();
+        columns = columns.child(
+            canvas(
+                |b, w, _| w.insert_hitbox(b, gpui::HitboxBehavior::Normal),
+                move |bounds, hit, w, _| {
+                    let view = w.current_view();
+                    let hit_index = move |w: &Window| {
+                        hit.is_hovered(w).then(|| {
+                            ((f32::from(w.mouse_position().x - bounds.left()) / cell).floor()
+                                as usize)
+                                .min(count.saturating_sub(1))
+                        })
+                    };
+                    let index = hit_index(w);
+                    target.set(index);
+                    w.on_mouse_event(move |_: &gpui::MouseMoveEvent, phase, w, cx| {
+                        if phase == gpui::DispatchPhase::Capture && hit_index(w) != index {
+                            cx.notify(view);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
         for (i, bar) in data.iter().enumerate() {
             let start = stats.start + Duration::days(bar.offset as i64);
             let end = (start + Duration::days(step as i64 - 1)).min(stats.end);
@@ -530,9 +560,35 @@ impl Workbench {
                 .into_iter()
                 .map(|(index, y_top, y_bottom)| (colors[index], y_top, y_bottom))
                 .collect();
+            let hover = hovered.clone();
+            let entry = entry.clone();
             let stack = canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| paint_stacked_bar(bounds, &segments, window),
+                move |bounds, _, window, cx| {
+                    let dim = hover.get().is_some_and(|target| target != i);
+                    let alpha = crate::ui::motion::tween(
+                        "trend-alpha",
+                        window,
+                        cx,
+                        if dim { 0.65 } else { 1. },
+                        std::time::Duration::from_millis(150),
+                    );
+                    let p = entry(window, cx);
+                    if p >= 1. && alpha == 1. {
+                        paint_stacked_bar(bounds, &segments, window);
+                        return;
+                    }
+                    let mut scaled = segments;
+                    for (color, top, bottom) in &mut scaled {
+                        *color = color.opacity(alpha);
+                        *top *= p;
+                        *bottom *= p;
+                    }
+                    let mut rect = bounds;
+                    rect.origin.y += rect.size.height * (1. - p);
+                    rect.size.height = rect.size.height * p;
+                    paint_stacked_bar(rect, &scaled, window);
+                },
             )
             .w(px(bar_width))
             .h(px(bar_height))
@@ -550,7 +606,10 @@ impl Workbench {
                     .flex()
                     .items_end()
                     .justify_center()
-                    .tooltip(move |_, cx| cx.new(|_| detail.clone()).into())
+                    .map(|d| {
+                        self.chart_tips[1]
+                            .attach(d, i, move |_, cx| cx.new(|_| detail.clone()).into())
+                    })
                     .when(bar_height > 0., |d| d.child(stack)),
             );
         }
@@ -593,7 +652,7 @@ impl Workbench {
             .bg(plot_bg)
             .px(px(16.))
             .py(px(12.))
-            .child(plot.child(columns));
+            .child(plot.child(columns).child(self.chart_tips[1].exit_layer()));
 
         let legend_cols = if width < 540. {
             1
@@ -773,6 +832,7 @@ fn check_usage_tooltip(trend: bool) {
             move |w, cx| {
                 cx.new(move |cx| {
                     let mut this = Workbench::new(root, db, w, cx);
+                    this.onboarding.hydrate(true);
                     this.project.model.sidebar = false;
                     this.apply_theme_mode(if narrow { 0 } else { 2 }, w, cx);
                     this.usage_checked = Some(std::time::Instant::now());
@@ -818,6 +878,22 @@ fn check_usage_tooltip(trend: bool) {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(600))
                             .await;
+                        // 先移出图表，避免桌面原始指针已位于测试列，导致没有进入事件。
+                        window
+                            .update(cx, |_, w, cx| {
+                                w.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: point(px(8.), px(8.)),
+                                        pressed_button: None,
+                                        modifiers: Default::default(),
+                                    }),
+                                    cx,
+                                );
+                            })
+                            .expect("leave chart");
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(200))
+                            .await;
                         window
                             .update(cx, |_, w, cx| {
                                 w.dispatch_event(
@@ -835,7 +911,22 @@ fn check_usage_tooltip(trend: bool) {
                             })
                             .expect("move");
                         cx.background_executor()
-                            .timer(std::time::Duration::from_secs(3))
+                            .timer(std::time::Duration::from_millis(1500))
+                            .await;
+                        window
+                            .update(cx, |_, w, cx| {
+                                w.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: point(px(8.), px(8.)),
+                                        pressed_button: None,
+                                        modifiers: Default::default(),
+                                    }),
+                                    cx,
+                                );
+                            })
+                            .expect("leave tooltip");
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(400))
                             .await;
                         let _ = cx.update(|cx| cx.quit());
                     })

@@ -29,7 +29,10 @@ pub use overlay::{
 #[allow(unused_imports)]
 pub use primitives::{col, heading, mono, muted, rect, row, row_gap, subheading};
 #[allow(unused_imports)]
-pub use surface::{card, code_skeleton, count_badge, keycap, panel, session_status_indicator, tooltip};
+pub use surface::{
+    card, code_skeleton, count_badge, inline_count_badge, keycap, panel, rail_count_badge,
+    session_status_indicator, status_count_badge, tooltip,
+};
 
 /// 运行态指示环旋转动画；对齐原版 `global.css`，不受客户端区域动画开关影响停转。
 pub(crate) fn rotating_icon(icon: gpui::Svg) -> gpui::Svg {

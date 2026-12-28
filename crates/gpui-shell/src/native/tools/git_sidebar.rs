@@ -608,11 +608,6 @@ impl Workbench {
             .px(px(6.))
             .border_b_1()
             .border_color(t.sidebar_border);
-        let badge_idle_bg = Rgba { a: 0.12, ..t.muted };
-        let badge_active_bg = Rgba {
-            a: 0.14,
-            ..t.accent
-        };
         for (key, graph) in [("gitChangesPanel", false), ("gitGraphPanel", true)] {
             let active = state.graph == graph;
             let highlight_badge = active && repo.changed_files > 0;
@@ -635,24 +630,7 @@ impl Workbench {
                     .hover(move |s| s.text_color(t.text))
                     .child(self.t(key))
                     .when(!graph, |d| {
-                        d.child(
-                            ui::row()
-                                .justify_center()
-                                .min_w(px(18.))
-                                .h(px(16.))
-                                .px(px(5.))
-                                .rounded_full()
-                                .bg(if highlight_badge {
-                                    badge_active_bg
-                                } else {
-                                    badge_idle_bg
-                                })
-                                .font_family(mono)
-                                .text_size(px(tokens::TEXT_BADGE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if highlight_badge { t.accent } else { t.muted })
-                                .child(repo.changed_files.to_string()),
-                        )
+                        d.child(ui::inline_count_badge(t, repo.changed_files, highlight_badge))
                     })
                     .when(active, |d| {
                         d.child(
@@ -869,7 +847,6 @@ impl Workbench {
                         ),
                 )
             });
-        let section_badge_bg = Rgba { a: 0.10, ..t.muted };
         for (group, key) in ["gitStagedSection", "gitChangesSection", "gitUntrackedSection"]
             .into_iter()
             .enumerate()
@@ -929,20 +906,7 @@ impl Workbench {
                             })),
                         )
                     })
-                    .child(
-                        ui::row()
-                            .justify_center()
-                            .min_w(px(18.))
-                            .h(px(16.))
-                            .px(px(6.))
-                            .rounded_full()
-                            .bg(section_badge_bg)
-                            .font_family(mono)
-                            .text_size(px(tokens::TEXT_BADGE))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.muted)
-                            .child(count.to_string()),
-                    )
+                    .child(ui::inline_count_badge(t, count, false))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tools.folded[group] = !folded;
                         cx.notify()
@@ -1093,7 +1057,7 @@ impl Workbench {
                             .group_hover("git-change-row", |s| s.visible())
                             .hover(move |d| d.bg(t.active))
                             .tooltip(tip(self.t(toggle.label()), t))
-                            .child(symbol(if c.staged { "min" } else { "plus" }, 13.))
+                            .child(symbol(if c.staged { "min" } else { "check" }, 13.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.git_run(toggle.clone(), cx);

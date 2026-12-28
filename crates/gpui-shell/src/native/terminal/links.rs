@@ -28,7 +28,7 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 static QUOTED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""([^"]+)"|'([^']+)'|`([^`]+)`"#).expect("quoted"));
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:[\w@+().-]*\.[\w-]+|makefile|dockerfile|license|readme|justfile|gemfile|cargo\.lock)$").expect("file name")
+    Regex::new(r"(?i)^(?:[\w@+()（）.-]*\.[\w-]+|makefile|dockerfile|license|readme|justfile|gemfile|cargo\.lock)$").expect("file name")
 });
 
 fn parse(raw: &str, explicit: bool, range: (Position, Position)) -> Option<Link> {
@@ -464,6 +464,17 @@ mod tests {
         let mut p = vt100::Parser::new(16, width, 0);
         p.process(text.as_bytes());
         hit(p.screen(), pos, &Default::default(), 0)
+    }
+    #[test]
+    fn bare_filename_with_fullwidth_parentheses_is_clickable_across_cells() {
+        let name = "问题清单（15项）.docx";
+        let text = format!("  {name}。");
+        for col in 2..23 {
+            let link = pick(&text, 40, (0, col)).expect("document link");
+            assert_eq!(link.target, name);
+            assert_eq!(link.range, ((0, 2), (0, 22)));
+        }
+        assert!(pick(&text, 40, (0, 23)).is_none());
     }
     #[test]
     fn agent_pasted_image_references_survive_terminal_wrap() {

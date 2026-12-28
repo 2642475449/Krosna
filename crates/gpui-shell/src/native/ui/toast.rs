@@ -1,8 +1,6 @@
 use super::{col, icon_button, popup_surface, row, tokens, ControlSize};
 use crate::{layout::STATUS, shell::symbol, style::Theme, Workbench};
-use gpui::{
-    canvas, div, point, prelude::*, px, Context, MouseButton, PathBuilder, Rgba, Task, Window,
-};
+use gpui::{canvas, div, prelude::*, px, Context, MouseButton, Rgba, Task, Window};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +110,27 @@ impl Toasts {
 }
 
 impl Workbench {
+    pub(crate) fn copied(&self, key: &str) -> bool {
+        self.copy_feedback
+            .as_ref()
+            .is_some_and(|(active, _)| active == key)
+    }
+
+    // 后一次复制替换并取消前一次的复位任务。
+    pub(crate) fn confirm_copy(&mut self, key: String, cx: &mut Context<Self>) {
+        let reset = cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.copy_feedback = None;
+                cx.notify();
+            });
+        });
+        self.copy_feedback = Some((key, reset));
+        cx.notify();
+    }
+
     pub(crate) fn toast_copied(&self, cx: &mut Context<Self>) {
         if let Some(message) = self.labels["common"]["copied"].as_str() {
             self.toast(Toast::Success, message.to_owned(), cx);
@@ -168,19 +187,7 @@ fn countdown(color: Rgba, fraction: f32, glyph: &'static str) -> impl IntoElemen
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    let center = bounds.center();
-                    let mut ring = PathBuilder::stroke(px(1.6));
-                    ring.move_to(point(center.x, center.y - px(11.)));
-                    for i in 1..=48 {
-                        let angle = std::f32::consts::TAU * fraction * i as f32 / 48.;
-                        ring.line_to(point(
-                            center.x + px(11. * angle.sin()),
-                            center.y - px(11. * angle.cos()),
-                        ));
-                    }
-                    if let Ok(path) = ring.build() {
-                        window.paint_path(path, color);
-                    }
+                    super::motion::arc(bounds, window, fraction, 1.6, color);
                 },
             )
             .absolute()

@@ -5,7 +5,7 @@ use crate::{
     agent_panel::{configurable, ORDER},
     agent_updates::{UpgradeIntent, VersionCheck},
     agents::AGENT_DEFINITIONS as DEFS,
-    shell::{agent_icon, bitmap, sized_agent_icon, tip},
+    shell::{agent_icon, sized_agent_icon, tip},
 };
 use gpui::{relative, FontWeight, MouseButton, MouseDownEvent};
 
@@ -49,10 +49,6 @@ fn badge(t: Theme, s: String) -> Div {
         .child(s)
 }
 pub(crate) fn ring(t: Theme, v: u8) -> Div {
-    let arc = |value: u8, color: gpui::Rgba| {
-        let length = std::f32::consts::TAU * 11. * value as f32 / 100.;
-        div().absolute().top_0().left_0().text_color(color).child(bitmap(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 26 26"><circle cx="13" cy="13" r="11" fill="none" stroke="currentColor" stroke-width="2.5" stroke-dasharray="{length} 70" transform="rotate(-90 13 13)"/></svg>"#),26.))
-    };
     row()
         .relative()
         .size(px(26.))
@@ -60,19 +56,31 @@ pub(crate) fn ring(t: Theme, v: u8) -> Div {
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.muted)
-        .child(arc(100, t.sidebar_border))
-        .when(v > 0, |d| {
-            d.child(arc(
-                v,
-                if v <= 15 {
-                    t.remove
-                } else if v <= 35 {
-                    t.yellow
-                } else {
-                    t.green
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |b, _, w, cx| {
+                    let value = ui::motion::tween(
+                        "quota-progress",
+                        w,
+                        cx,
+                        v.min(100) as f32,
+                        std::time::Duration::from_millis(240),
+                    );
+                    let color = if value <= 15. {
+                        t.remove
+                    } else if value <= 35. {
+                        t.yellow
+                    } else {
+                        t.green
+                    };
+                    ui::motion::arc(b, w, 1., 2.5, t.sidebar_border);
+                    ui::motion::arc(b, w, value / 100., 2.5, color);
                 },
-            ))
-        })
+            )
+            .absolute()
+            .inset_0(),
+        )
         .child(v.to_string())
 }
 impl Workbench {
@@ -373,8 +381,14 @@ impl Workbench {
             };
             let mut meters = row().gap(px(9.));
             let mut hints = Vec::new();
-            for (title, v) in &p.quota[i] {
-                meters = meters.child(ring(t, *v));
+            for (index, (title, v)) in p.quota[i].iter().enumerate() {
+                meters = meters.child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "quota-{i}-{index}-{title}"
+                        )))
+                        .child(ring(t, *v)),
+                );
                 hints.push(format!(
                     "{} · {}",
                     title,
@@ -404,7 +418,6 @@ impl Workbench {
                 this.tools.pref_menu = None;
                 this.agent_panel.details = (!active).then_some(i);
                 this.agent_panel.show_commands = !installed;
-                this.agent_panel.copied = None;
                 if !active {
                     this.sync_agent_detail_inputs(i, cx);
                 }
@@ -886,7 +899,8 @@ impl Workbench {
                 })),
             );
         let copy = |key: &'static str, text: String, title: String| {
-            let copied = p.copied == Some(key);
+            let copy_key = format!("agent-{i}-{key}");
+            let copied = self.copied(&copy_key);
             row()
                 .flex_1()
                 .min_w_0()
@@ -905,7 +919,7 @@ impl Workbench {
                         t,
                         key,
                         ui::ControlSize::IconSm,
-                        symbol(if copied { "check" } else { "copy" }, 13.),
+                        ui::motion::copy_icon(t, copied, 13.),
                     )
                     .tooltip(tip(
                         if copied {
@@ -918,8 +932,7 @@ impl Workbench {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                         this.toast_copied(cx);
-                        this.agent_panel.copied = Some(key);
-                        cx.notify();
+                        this.confirm_copy(copy_key.clone(), cx);
                     })),
                 )
         };

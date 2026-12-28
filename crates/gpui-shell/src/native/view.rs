@@ -9,7 +9,7 @@ use super::{
 };
 use gpui::{
     div, prelude::*, px, uniform_list, Context, Div, FontWeight, MouseButton, MouseMoveEvent,
-    Rgba, Window,
+    Window,
 };
 use std::path::{Path, PathBuf};
 
@@ -293,7 +293,6 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        let section_badge_bg = Rgba { a: 0.10, ..t.muted };
         let button = || {
             row()
                 .h(px(32.))
@@ -321,7 +320,10 @@ impl Workbench {
                         .items_center()
                         .gap_3()
                         .text_color(t.muted)
-                        .child(div().text_color(t.accent).child(crate::shell::empty_art(t)))
+                        .child(crate::ui::motion::reveal(
+                            "empty-session",
+                            div().text_color(t.accent).child(crate::shell::empty_art(t)),
+                        ))
                         .child(self.t("emptySessions")),
                 );
             }
@@ -373,20 +375,7 @@ impl Workbench {
                         .hover(move |s| s.bg(t.hover).text_color(t.text))
                         .child(symbol(group.icon(), 12.))
                         .child(div().flex_1().truncate().child(self.t(group.label_key())))
-                        .child(
-                            row()
-                                .justify_center()
-                                .min_w(px(18.))
-                                .h(px(16.))
-                                .px(px(6.))
-                                .rounded_full()
-                                .bg(section_badge_bg)
-                                .font_family(CODE)
-                                .text_size(px(ui::tokens::TEXT_BADGE))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.muted)
-                                .child(sessions.len().to_string()),
-                        )
+                        .child(ui::inline_count_badge(t, sessions.len(), false))
                         .child(symbol(if expanded { "down" } else { "right" }, 11.))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             match group {
@@ -758,10 +747,15 @@ impl Workbench {
                                         .justify_center()
                                         .text_color(t.tertiary)
                                         .when(folder, |d| {
-                                            d.child(symbol(
-                                                if open { "down" } else { "right" },
-                                                11.,
-                                            ))
+                                            d.child(
+                                                div()
+                                                    .id(gpui::SharedString::from(
+                                                        path.to_string_lossy().into_owned(),
+                                                    ))
+                                                    .child(crate::shell::motion::disclosure(
+                                                        open, t.tertiary,
+                                                    )),
+                                            )
                                         }),
                                 )
                                 .child(row().w(px(18.)).justify_center().child(
@@ -866,6 +860,7 @@ impl Workbench {
         let id = p.id;
         let count = p.tabs.len();
         let markdown = matches!(p.tab().preview, Preview::Markdown(..));
+        let underline = crate::ui::motion::Underline::default();
         let mut tabs = row()
             .id("tabs")
             .drag_over::<TabDrag>(move |s, _, _, _| s.bg(t.active))
@@ -926,7 +921,8 @@ impl Workbench {
                 .px_2()
                 .cursor_pointer()
                 .border_b_2()
-                .border_color(if active { t.accent } else { t.panel })
+                .border_color(t.panel)
+                .when(active, |d| d.child(underline.mark()))
                 .hover(move |s| s.bg(t.hover));
             let mut tab_marker = None;
             if let Some(session) = session {
@@ -1049,25 +1045,29 @@ impl Workbench {
                 })),
             ));
         }
-        tabs = tabs.child(
-            row()
-                .id("add-tab")
-                .when(self.chrome.menu.is_none(), |d| {
-                    d.tooltip(crate::shell::tip(self.t("create"), t))
-                })
-                .size(px(30.))
-                .ml(px(6.))
-                .justify_center()
-                .rounded_md()
-                .bg(t.active)
-                .border_1()
-                .border_color(t.border)
-                .text_color(t.accent)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.hover))
-                .child(symbol("plus", 16.))
-                .map(|d| self.menu_button(d, crate::shell::MenuTrigger::New(id, r.y + 38.), cx)),
-        );
+        tabs = tabs
+            .child(underline.line(("tab-line", id), p.selected, t.accent, 150))
+            .child(
+                row()
+                    .id("add-tab")
+                    .when(self.chrome.menu.is_none(), |d| {
+                        d.tooltip(crate::shell::tip(self.t("create"), t))
+                    })
+                    .size(px(30.))
+                    .ml(px(6.))
+                    .justify_center()
+                    .rounded_md()
+                    .bg(t.active)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.hover))
+                    .child(symbol("plus", 16.))
+                    .map(|d| {
+                        self.menu_button(d, crate::shell::MenuTrigger::New(id, r.y + 38.), cx)
+                    }),
+            );
         let tab = p.tab();
         // Keep pane actions outside the scroll handle so drag slots only count tabs.
         let mut tab_bar = row()
@@ -1080,6 +1080,14 @@ impl Workbench {
             .child(tabs);
         if markdown {
             tab_bar = tab_bar.child(self.markdown_actions(tab, r.w < 460., cx).mx(px(4.)));
+        } else if let Some(path) = tab.path.as_ref().filter(|p| crate::documents::is_csv(p)) {
+            let path = path.clone();
+            tab_bar = tab_bar.child(
+                ui::icon_button(t, "csv-preview", ui::ControlSize::Compact, symbol("eye", 16.))
+                    .mx(px(4.))
+                    .tooltip(ui::tooltip(self.t("previewModePreview"), t))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_aux_file_path(path.clone(), true, cx))),
+            );
         }
         let mut content = div()
             .id(("content", tab.id))
@@ -1122,9 +1130,9 @@ impl Workbench {
             Preview::Markdown(text, blocks) => content
                 .overflow_hidden()
                 .child(self.markdown_body(tab, text, blocks, r.w, cx)),
-            Preview::Pdf(_) => content
+            Preview::Pdf(_) | Preview::Word(_) | Preview::Spreadsheet(_) | Preview::Slides(_) | Preview::Media(_) => content
                 .overflow_hidden()
-                .child(self.document_view(tab, r.w, cx)),
+                .child(self.document_view(tab, r, cx)),
             Preview::NativeText | Preview::Loading => content
                 .when_some(self.file_wait_label(tab.id), |d, text| d.child(text)),
             Preview::Image(image) => content.overflow_hidden()
@@ -1337,7 +1345,7 @@ impl Render for Workbench {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .font_family(UI)
+            .font(ui_font(w))
             .text_size(px(13.))
             .text_color(t.text)
             .bg(t.app)
@@ -1741,7 +1749,8 @@ impl Render for Workbench {
             };
             let has_dest = dest_label.is_some();
             let copy_mode = preview.copy && !preview.target_terminal;
-            let px_x = (preview.x + 14.).min((width - 260.).max(0.));
+            let max_width = width.min(260.);
+            let px_x = (preview.x + 14.).min(width - max_width);
             let px_y = (preview.y + 12.).min((height - 64.).max(0.));
             let copy_text = self.labels["copy"].as_str().unwrap_or("Copy");
             let header = row()
@@ -1754,6 +1763,7 @@ impl Render for Workbench {
                 ))
                 .child(
                     div()
+                        .min_w_0()
                         .max_w(px(180.))
                         .truncate()
                         .text_size(px(12.5))
@@ -1762,11 +1772,12 @@ impl Render for Workbench {
                         .child(label),
                 )
                 .when(preview.count > 1, |d| {
-                    d.child(crate::ui::count_badge(t, preview.count))
+                    d.child(ui::count_badge(t, preview.count))
                 })
                 .when(copy_mode, |d| {
                     d.child(
                         div()
+                            .flex_none()
                             .px(px(5.))
                             .py(px(1.))
                             .rounded_sm()
@@ -1781,6 +1792,7 @@ impl Render for Workbench {
                 .absolute()
                 .left(px(px_x))
                 .top(px(px_y))
+                .max_w(px(max_width))
                 .flex()
                 .flex_col()
                 .gap(px(4.))

@@ -80,7 +80,7 @@ fn parse() -> Artwork {
             .strip_prefix("const ")
             .and_then(|s| s.split_once(" = "))
         {
-            if name.starts_with("COLOR_") {
+            if name.starts_with("COLOR_") || name == "DEFAULT_FILE_COLOR" {
                 colors.insert(name, value.trim_end_matches(';'));
             }
         }
@@ -213,11 +213,33 @@ fn extracts_native_artwork() {
         false
     ));
     assert!(!excluded(Path::new("a/build"), Path::new("a"), false));
-    for ext in ["rs", "md", "ts", "json", "tsx", "png"] {
+    for ext in [
+        "rs", "md", "ts", "js", "json", "tsx", "png", "doc", "docx", "ppt", "pptx", "pdf", "xls",
+        "xlsx", "csv", "rb", "lua", "c", "cpp", "h", "hpp", "cc", "cs", "dart", "kt", "kts",
+        "graphql", "gql", "astro", "php", "svelte", "swift", "ini", "conf", "yaml", "yml", "xml",
+        "jsp", "zip", "tar", "vue", "html", "htm", "css", "scss", "less", "toml", "go", "java",
+        "sh", "ps1", "bat", "svg", "log", "woff", "woff2", "ttf", "otf",
+    ] {
         let (svg, tint) = &ART.extensions[ext];
         assert!(crate::icons::control_icon(svg, 21, *tint).is_some());
     }
     assert!(ART.exact.contains_key("package.json"));
+    for name in [
+        ".gitignore",
+        ".gitattributes",
+        ".gitmodules",
+        ".dockerignore",
+        "dockerfile",
+        "pnpm-lock.yaml",
+        "cargo.toml",
+        "tsconfig.json",
+        "jsconfig.json",
+        "license",
+        "copying",
+    ] {
+        let (svg, tint) = &ART.exact[name];
+        assert!(crate::icons::control_icon(svg, 21, *tint).is_some());
+    }
 }
 
 pub fn language(path: &Path) -> Option<&'static str> {
