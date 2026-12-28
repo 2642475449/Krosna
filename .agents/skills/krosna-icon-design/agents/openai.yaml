@@ -1,0 +1,4 @@
+interface:
+  display_name: Krosna 图标设计与原型
+  short_description: 迭代 16×16 SVG 图标、生成 Krosna 交互式 HTML 原型并经确认后替换源码
+  default_prompt: 请用 $krosna-icon-design 为当前不满意的图标设计多套方案并输出 Krosna 风格交互式 HTML 原型，等我选定后再写回源码。
