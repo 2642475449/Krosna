@@ -783,7 +783,7 @@ fn readme_html_survives_preview() -> std::io::Result<()> {
         .iter()
         .any(|p| matches!(p,Part::Text(_,spans) if spans.iter().any(|s| s.link.is_some()))));
     assert!(blocks[3].plain().contains('\n'));
-    assert!(blocks[4].plain().contains("React"));
+    assert!(blocks[4].plain().contains("Rust") && blocks[4].plain().contains("Windows"));
     assert!(matches!(blocks[5].parts.first(), Some(Part::Image(..))));
     let agents = blocks
         .iter()

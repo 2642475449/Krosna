@@ -36,7 +36,7 @@ pub enum Action {
     Show(String),
     ShowFile(git2::Oid, String, Option<String>),
     Toggle(Change),
-    Discard(Change),
+    Discard([u8; 32], Change),
     StageAll,
     UnstageAll,
     Commit {
@@ -73,8 +73,8 @@ impl Action {
                     "stage"
                 }
             }
-            Self::Discard(c) if !c.staged && c.code == 'D' => "gitRestoreFile",
-            Self::Discard(_) => "gitContextDiscardChanges",
+            Self::Discard(_, c) if !c.staged && c.code == 'D' => "gitRestoreFile",
+            Self::Discard(..) => "gitContextDiscardChanges",
             Self::StageAll => "gitStageAll",
             Self::UnstageAll => "gitUnstage",
             Self::Commit { mode, stage_all, .. } => match mode {
@@ -447,6 +447,18 @@ fn worktree_digest(root: &Path, changes: &[Change]) -> Result<[u8; 32], String> 
     }
     Ok(hash.finalize().into())
 }
+pub(super) fn discard_digest(root: &Path, change: &Change) -> Result<[u8; 32], String> {
+    let path = root.join(&change.path);
+    if crate::editor::dirty_file(&path) {
+        return Err("dirty".into());
+    }
+    // 目录可能包含未列出的文件，不能仅凭子模块 HEAD 判断内容未变。
+    if path.is_dir() {
+        return Err("stale".into());
+    }
+    worktree_digest(root, std::slice::from_ref(change))
+}
+
 fn is_push_rejected(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("non-fast-forward")
@@ -571,7 +583,7 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
                 return Err("stale".into());
             }
         }
-        if let Action::Discard(c) = action {
+        if let Action::Discard(_, c) = action {
             if c.code == 'U' {
                 return Err("conflicts".into());
             }
@@ -612,7 +624,10 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
                 run(dir, &["add", "--", &c.path])
             }
         }
-        Action::Discard(c) => {
+        Action::Discard(reviewed, c) => {
+            if discard_digest(dir, c)? != *reviewed {
+                return Err("stale".into());
+            }
             let target = utils::resolve_worktree_file_path(&repo, &c.path)?;
             if c.code == 'A' {
                 crate::explorer::core::delete_project_entry_blocking(

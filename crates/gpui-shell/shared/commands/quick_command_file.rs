@@ -4,7 +4,7 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommandDefinition {
     id: String,
-    label: String,
+    pub(crate) label: String,
     action: String,
     command: String,
     #[serde(default = "default_append_enter")]

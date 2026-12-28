@@ -184,7 +184,7 @@ fn parse_locale(index: usize) -> serde_json::Value {
     labels["notInstalled"] = json["newSessionMenu"]["notInstalled"].take();
     labels["detecting"] = json["newSession"]["detecting"].clone();
     for (group, keys) in [
-        ("tabBar", "restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
+        ("tabBar", "allTabs restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
         ("sidebar", "openSession copyProjectPath renameSession pinSession unpinSession pinnedSection sessionsSection archiveSession sessionArchived gitFileHistory"),
         ("common", "openInFileManager openInExplorer openInAssociatedApp"),
         ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut openFailed binaryUnsupported"),
@@ -386,6 +386,7 @@ fn resources_cover_every_theme_and_command() {
     for i in 0..LOCALES.len() {
         let l = locale(i);
         for key in [
+            "allTabs",
             "quickSearchPlaceholder",
             "quickSearchEmpty",
             "quickSearchRecentEmpty",
@@ -432,6 +433,53 @@ fn resources_cover_every_theme_and_command() {
         }
         for (_, key, _, _) in COMMANDS {
             assert!(l[key].is_string());
+        }
+    }
+}
+
+#[test]
+fn literal_translations_exist_in_all_locales() {
+    fn collect(
+        dir: &std::path::Path,
+        re: &regex::Regex,
+        keys: &mut std::collections::BTreeSet<String>,
+    ) {
+        for entry in std::fs::read_dir(dir).expect("native sources") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                collect(&path, re, keys);
+            } else if path.extension().is_some_and(|s| s == "rs") {
+                let src = std::fs::read_to_string(path).expect("Rust source");
+                keys.extend(re.captures_iter(&src).map(|c| c[1].to_owned()));
+            }
+        }
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    collect(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/native"),
+        &regex::Regex::new(r#"\.t\(\s*"([\w.]+)"\s*\)"#).expect("regex"),
+        &mut keys,
+    );
+    keys.extend(
+        [
+            "legacyNew",
+            "legacyMerge",
+            "legacyUndo",
+            "legacyImport",
+            "legacyScan",
+            "closeTab",
+            "closeOtherTabs",
+            "closeAllTabs",
+        ]
+        .map(String::from),
+    );
+    for i in 0..LOCALES.len() {
+        let labels = locale(i);
+        for key in &keys {
+            assert!(
+                labels[key].as_str().is_some_and(|s| !s.trim().is_empty()),
+                "{i} {key}"
+            );
         }
     }
 }

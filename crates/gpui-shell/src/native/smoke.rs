@@ -51,6 +51,100 @@ pub(crate) static ABOUT_PAINTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub fn run(w: &Window, view: Entity<Workbench>) {
+    if std::env::var_os("KROSNA_SMOKE_LAUNCH").is_some() {
+        w.on_next_frame(move |w, cx| {
+            view.update(cx, |this, cx| {
+                this.onboarding.hydrate(true);
+                this.open_launcher(cx);
+            });
+            check_select(w, cx, view.clone(), move |w, _| {
+                w.resize(gpui::size(px(820.), px(540.)));
+                w.on_next_frame(move |w, cx| check_launch_layout(w, cx, view, 0));
+            });
+        });
+        return;
+    }
+    if std::env::var_os("KROSNA_SMOKE_IMPORT").is_some() {
+        w.on_next_frame(move |w, cx| {
+            let window = w.window_handle();
+            cx.spawn(async move |cx| {
+                view.update(cx, |this, cx| {
+                    let monitor = this.chrome.docks.open_task_monitor();
+                    for _ in 0..2 {
+                        let id = this.project.model.register_session(
+                            crate::model::Agent::PowerShell,
+                            this.project.root.clone(),
+                        );
+                        this.chrome
+                            .docks
+                            .open_aux_session(id, crate::docks::AuxKind::Terminal);
+                    }
+                    this.chrome.docks.activate_aux_tab(monitor);
+                    assert!(this.chrome.docks.aux_has_overflow(300.));
+                    cx.notify();
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(650))
+                    .await;
+                view.update(cx, |this, cx| {
+                    this.popup(crate::shell::Popup::AuxOverflow, 320., 80., cx);
+                });
+                cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["end", "up", "home", "down", "enter"]);
+                    let docks = &view.read(cx).chrome.docks;
+                    assert_eq!(docks.aux_active, Some(docks.aux_tabs[1].id));
+                    assert!(view.read(cx).chrome.menu.is_none());
+                    println!("AUX_MENU_KEYS_OK");
+                }).expect("aux tab selection");
+                view.update(cx, |this, cx| {
+                    this.chrome.docks.open_task_monitor();
+                    this.action(crate::style::Command::Settings, cx);
+                    this.select_settings_section("dataPrivacy", cx);
+                });
+                for i in 0..crate::style::THEMES.len() {
+                    for j in 0..crate::style::LOCALES.len() {
+                        view.update(cx, |this, cx| {
+                            this.theme = crate::style::Theme::load(i);
+                            this.labels = crate::style::locale(j);
+                            this.preview_import_fixture(cx);
+                        });
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(350))
+                            .await;
+                        view.update(cx, |this, cx| {
+                            assert_eq!(this.current_settings_key(cx), "dataPrivacy");
+                            assert!(this.import_preview_visible());
+                            println!("IMPORT_VIEW_OK {i} {j}");
+                        });
+                    }
+                }
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["ctrl-f"]);
+                    let field = view.read(cx).tools.field().expect("search").clone();
+                    assert!(field.focus_handle(cx).is_focused(w));
+                    field.update(cx, |field,cx| field.set("Mono JetBrains",cx));
+                    assert_eq!(view.read(cx).current_settings_key(cx), "terminal");
+                    keys(w,cx,&["escape"]);
+                    assert!(field.read(cx).text().is_empty());
+                    assert!(field.focus_handle(cx).is_focused(w));
+                    keys(w,cx,&["down"]);
+                    assert_eq!(view.read(cx).current_settings_key(cx), "archived");
+                    keys(w,cx,&["up"]);
+                    assert_eq!(view.read(cx).current_settings_key(cx), "dataPrivacy");
+                    field.update(cx, |field,cx| field.set("JetBrains",cx));
+                    keys(w,cx,&["enter"]);
+                    assert_eq!(view.read(cx).current_settings_key(cx), "terminal");
+                    assert!(field.read(cx).text().is_empty());
+                    assert!(view.read(cx).focus.is_focused(w));
+                    println!("SETTINGS_KEYS_OK search escape arrows enter");
+                }).expect("settings keyboard");
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_DROPDOWNS").is_some() {
         w.on_next_frame(move |w, cx| {
             let window = w.window_handle();
@@ -615,12 +709,16 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                         if term.read(cx).status != crate::terminal::Status::Live {
                             return false;
                         }
+                        let pane = this.project.model.active;
+                        let tab = this.project.model.pane(pane).tab().id;
                         if restarted {
+                            this.tab_action(pane, tab, "closeTab", w, cx);
+                            assert!(this.chrome.confirm.is_none());
+                            assert!(this.terminal(id).is_none());
+                            assert!(!this.project.model.pane(pane).tabs.iter().any(|t| t.session == Some(id)));
                             return true;
                         }
                         let old = term.entity_id();
-                        let pane = this.project.model.active;
-                        let tab = this.project.model.pane(pane).tab().id;
                         this.tab_action(pane, tab, "restartSession", w, cx);
                         assert!(this.chrome.confirm.is_none());
                         let new = this.terminal(id).expect("replacement").entity_id();
@@ -639,6 +737,42 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                 eprintln!("restart timeout");
                 std::process::exit(1);
             }).detach();
+        });
+        return;
+    }
+    if std::env::var_os("KROSNA_SMOKE_STATUS_BRANCH").is_some() {
+        use crate::shell::{MenuTrigger, Popup};
+        w.on_next_frame(move |w, cx| {
+            view.update(cx, |this, cx| {
+                this.onboarding.hydrate(true);
+                this.tools.git = Some(crate::git::Snapshot {
+                    branch: "feature/long-branch-name-for-status-bar".into(),
+                    ahead: 12,
+                    behind: 3,
+                    ..Default::default()
+                });
+                assert!(this.git_branch_counts(cx).is_some());
+                // 打开菜单后可从实际绘制的触发区定位底栏入口。
+                this.popup(Popup::GitActions, 80., 80., cx);
+            });
+            w.on_next_frame(move |w, cx| {
+                let point = view.read(cx).chrome.menu_regions.borrow().iter()
+                    .find(|(_, trigger)| matches!(trigger, MenuTrigger::Branches(true)))
+                    .expect("status branch trigger").0.center();
+                drag(w, cx, point.x.into(), point.y.into(), 0., 0.);
+                assert!(matches!(view.read(cx).chrome.menu,
+                    Some((Popup::Branches { above_status: true }, ..))));
+                w.on_next_frame(move |w, cx| {
+                    keys(w, cx, &["escape"]);
+                    assert!(view.read(cx).chrome.menu.is_none());
+                    view.update(cx, |this, cx| {
+                        this.tools.git = Some(crate::git::Snapshot::default());
+                        assert!(this.git_branch_counts(cx).is_none());
+                    });
+                    println!("STATUS_BRANCH_OK");
+                    cx.quit();
+                });
+            });
         });
         return;
     }
@@ -761,7 +895,7 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
             drag(w, cx, 166., 20., 0., 0.);
             view.update(cx, |this, cx| {
                 // 同时渲染当前项目的编辑按钮和最近项目的移除按钮。
-                this.recent = vec![this.project.root.join("recent-project")];
+                this.recent = (0..20).map(|i| this.project.root.join(format!("recent-{i}"))).collect();
                 cx.notify();
             });
             w.on_next_frame(move |w, cx| {
@@ -769,7 +903,7 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                     view.read(cx).chrome.menu,
                     Some((crate::shell::Popup::Projects, ..))
                 ));
-                keys(w, cx, &["escape"]);
+                keys(w, cx, &["end", "home", "up", "down", "escape"]);
                 assert!(view.read(cx).chrome.menu.is_none());
                 w.on_next_frame(move |w, cx| {
                     drag(w, cx, 166., 20., 0., 0.);
@@ -1017,6 +1151,79 @@ fn check_menu_switch(w: &mut Window, cx: &mut App, view: Entity<Workbench>) {
     });
 }
 
+fn check_launch_layout(w: &mut Window, cx: &mut App, view: Entity<Workbench>, index: usize) {
+    let languages = crate::style::LOCALES.len();
+    let layouts = languages * crate::style::THEMES.len();
+    if index == layouts {
+        // 展开启动命令，再用相同的主题和语言组合检查长短命令。
+        let bounds = view.read(cx).chrome.launch.as_ref().expect("launcher").scroll.bounds();
+        drag(w, cx, f32::from(bounds.left()) + 60., f32::from(bounds.bottom()) - 23., 0., 0.);
+        w.on_next_frame(move |w, cx| {
+            let expanded = view.read(cx).chrome.launch.as_ref().expect("launcher").scroll.bounds();
+            assert!(expanded.size.height > bounds.size.height);
+            check_launch_layout(w, cx, view, index + 1);
+        });
+        return;
+    }
+    if index == layouts * 2 + 1 {
+        keys(w, cx, &["escape"]);
+        assert!(view.read(cx).chrome.launch.is_none());
+        keys(w, cx, &["ctrl-n"]);
+        assert!(view.read(cx).chrome.launch.is_some());
+        w.on_next_frame(move |w, cx| {
+            drag(w, cx, 20., 120., 0., 0.);
+            assert!(view.read(cx).chrome.launch.is_none());
+            println!("LAUNCH_OK {layouts} layouts collapsed expanded escape reopen outside");
+            cx.quit();
+        });
+        return;
+    }
+    view.update(cx, |this, cx| {
+        let layout = if index > layouts { index - layouts - 1 } else { index };
+        this.theme = crate::style::Theme::load(layout / languages);
+        this.labels = crate::style::locale(layout % languages);
+        cx.notify();
+    });
+    w.on_next_frame(move |w, cx| {
+        let scroll = &view.read(cx).chrome.launch.as_ref().expect("launcher").scroll;
+        let bounds = scroll.bounds();
+        assert!(bounds.size.height > px(0.) && bounds.bottom() < w.viewport_size().height);
+        assert_eq!(scroll.max_offset(), point(px(0.), px(0.)), "layout {index}");
+        // 展开时先选持久运行，再切换到完全访问，覆盖两行命令回到一行的情况。
+        let y = f32::from(bounds.top()) + 96.;
+        if index > layouts {
+            drag(w, cx, f32::from(bounds.right()) - 170., y, 0., 0.);
+            w.on_next_frame(move |w, cx| {
+                let launch = view.read(cx).chrome.launch.as_ref().expect("launcher");
+                assert_eq!(launch.mode_override(), Some(crate::agent_options::PermissionMode::Auto));
+                assert_eq!(launch.scroll.bounds(), bounds, "persistent layout {index}");
+                check_launch_modes(w, cx, view, index);
+            });
+        } else {
+            check_launch_modes(w, cx, view, index);
+        }
+    });
+}
+
+fn check_launch_modes(w: &mut Window, cx: &mut App, view: Entity<Workbench>, index: usize) {
+    let bounds = view.read(cx).chrome.launch.as_ref().expect("launcher").scroll.bounds();
+    let y = f32::from(bounds.top()) + 96.;
+    drag(w, cx, f32::from(bounds.right()) - 64., y, 0., 0.);
+    w.on_next_frame(move |w, cx| {
+        use crate::agent_options::PermissionMode;
+        let launch = view.read(cx).chrome.launch.as_ref().expect("launcher");
+        assert_eq!(launch.mode_override(), Some(PermissionMode::Yolo));
+        assert_eq!(launch.scroll.bounds(), bounds, "full access layout {index}");
+        drag(w, cx, f32::from(bounds.left()) + 180., y, 0., 0.);
+        w.on_next_frame(move |w, cx| {
+            let launch = view.read(cx).chrome.launch.as_ref().expect("launcher");
+            assert_eq!(launch.mode_override(), Some(PermissionMode::Manual));
+            assert_eq!(launch.scroll.bounds(), bounds, "manual layout {index}");
+            check_launch_layout(w, cx, view, index + 1);
+        });
+    });
+}
+
 fn check_select(
     w: &Window,
     cx: &mut App,
@@ -1031,7 +1238,9 @@ fn check_select(
     });
     w.on_next_frame(move |w, cx| {
         let x = f32::from(w.viewport_size().width) / 2.;
-        let y = f32::from(w.viewport_size().height) / 2. - 26.;
+        // 从正文顶端定位智能体选择器，不受预设换行影响。
+        let bounds = view.read(cx).chrome.launch.as_ref().expect("launcher").scroll.bounds();
+        let y = f32::from(bounds.top()) + 38.;
         drag(w, cx, x, y, 0., 0.);
         assert!(view.read(cx).chrome.launch.as_ref().expect("launcher").open);
         w.on_next_frame(move |w, cx| {
@@ -2081,7 +2290,8 @@ async fn check_settings(
                 this.set_option(1, "sandboxMode", "read-only", cx);
                 let restored = crate::agent_panel::Panel::load(&this.database);
                 let args = restored.options(Agent::Codex).args(Agent::Codex, false, 0);
-                assert!(args.contains(&"read-only") && args.contains(&"model_reasoning_effort=high"));
+                assert!(args.iter().any(|s| s == "read-only")
+                    && args.iter().any(|s| s == "model_reasoning_effort=high"));
                 // 只渲染计划，不执行安装器。
                 this.agent_panel.versions[1] = crate::agent_updates::VersionCheck::Ready(
                     "2.0.0".to_owned(),

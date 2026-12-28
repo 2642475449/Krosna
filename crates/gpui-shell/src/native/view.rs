@@ -1668,14 +1668,32 @@ impl Render for Workbench {
                 d.child(self.t("readOnly"))
             })
             .when_some(self.tools.git.as_ref(), |d, repo| {
+                let branch = self.git_branch_label(repo);
+                let open = matches!(
+                    self.chrome.menu,
+                    Some((Popup::Branches { above_status: true }, ..))
+                );
                 d.child(
                     row()
                         .id("branch")
+                        .h(px(22.))
+                        .px_1()
+                        .rounded_md()
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .gap_1()
+                        .when(open, |d| d.bg(t.active))
+                        .hover(move |d| d.bg(if open { t.active } else { t.hover }))
                         .child(symbol("git", 15.))
-                        .child(repo.branch.clone())
-                        .child(symbol("down", 11.))
+                        .child(
+                            div()
+                                .max_w(px((width * 0.18).min(220.)))
+                                .truncate()
+                                .child(branch.clone()),
+                        )
+                        .children(self.git_branch_counts(cx))
+                        .child(symbol(if open { "up" } else { "down" }, 11.))
+                        .tooltip(crate::shell::tip(branch, t))
                         .map(|d| self.menu_button(d, crate::shell::MenuTrigger::Branches(true), cx)),
                 )
             })

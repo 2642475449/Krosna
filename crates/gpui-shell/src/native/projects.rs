@@ -18,6 +18,7 @@ pub(super) struct Switcher {
     inspection: crate::recent::Inspection,
     generation: u64,
     selected: usize,
+    scroll: [gpui::ScrollHandle; 2],
 }
 #[derive(Default)]
 struct Images {
@@ -192,7 +193,14 @@ impl Workbench {
             let (report, logos) = fetch.await;
             let _ = this.update(cx, |this, cx| {
                 if this.epoch == epoch && this.projects.generation == batch {
+                    // 后台移除失效路径时，选择跟随项目，避免回车打开另一项。
+                    let selected = this.projects.selected.checked_sub(this.projects.open.len())
+                        .and_then(|i| this.recent.get(i)).cloned();
                     report.filter(&mut this.recent);
+                    if let Some(path) = selected {
+                        this.projects.selected = this.recent.iter().position(|p| *p == path)
+                            .map_or(0, |i| this.projects.open.len() + i);
+                    }
                     this.projects.inspection = report;
                     this.clamp_project_selection();
                     let mut cache = this.projects.cache.0.borrow_mut();
@@ -306,6 +314,11 @@ impl Workbench {
     fn launcher(&self, k: &str) -> String {
         self.project_label("projectLauncher", k)
     }
+    pub(super) fn reset_project_selection(&mut self) {
+        self.projects.selected = 0;
+        self.projects.scroll = Default::default();
+    }
+
     pub(super) fn project_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let total = self.projects.open.len() + self.recent.len();
         match key {
@@ -313,12 +326,20 @@ impl Workbench {
                 self.chrome.menu = None;
                 self.projects.selected = 0;
             }
-            "up" | "down" if total > 0 => {
-                self.projects.selected = if key == "up" {
-                    (self.projects.selected + total - 1) % total
-                } else {
-                    (self.projects.selected + 1) % total
+            "up" | "down" | "home" | "end" if total > 0 => {
+                let index = match key {
+                    "home" => 0,
+                    "end" => total - 1,
+                    "up" => (self.projects.selected + total - 1) % total,
+                    _ => (self.projects.selected + 1) % total,
                 };
+                self.projects.selected = index;
+                let open = self.projects.open.len();
+                if index < open {
+                    self.projects.scroll[0].scroll_to_item(index);
+                } else {
+                    self.projects.scroll[1].scroll_to_item(index - open);
+                }
             }
             "enter" if total > 0 => {
                 let target = self
@@ -458,6 +479,7 @@ impl Workbench {
                 .w_full()
                 .gap(px(2.))
                 .overflow_y_scroll()
+                .track_scroll(&self.projects.scroll[usize::from(!open)])
                 .max_h(px(if open { open_max_h } else { recent_max_h }));
             for (i, path) in paths.iter().enumerate() {
                 let current = open && i == 0;
@@ -466,7 +488,7 @@ impl Workbench {
                 } else {
                     self.projects.open.len() + i
                 };
-                let highlighted = current || self.projects.selected == id;
+                let highlighted = self.projects.selected == id;
                 let target = path.clone();
                 let edit = path.clone();
                 let hide = path.clone();
@@ -484,8 +506,8 @@ impl Workbench {
                         .w_full()
                         .h(px(46.))
                         .rounded(px(tokens::RADIUS_CONTROL))
-                        .when(current, |d| d.bg(t.active))
-                        .when(!current && highlighted, |d| d.bg(t.hover))
+                        .flex_none()
+                        .when(highlighted, |d| d.bg(t.active))
                         .hover(move |s| s.bg(hover_bg))
                         .child(
                             row()

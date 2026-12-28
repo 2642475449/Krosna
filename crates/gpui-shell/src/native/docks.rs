@@ -2,7 +2,7 @@ use super::{
     confirm::ConfirmTone,
     file_icons,
     layout::*,
-    model::{self, Agent, Preview, Tab},
+    model::{self, Preview, Tab},
     shell::{session_icon, symbol, tip, Popup},
     style::Command,
     ui::{self, col, row, tokens, ControlSize},
@@ -152,7 +152,7 @@ pub(crate) fn effective_aux_width(width: f32, window_width: f32) -> f32 {
 
 #[derive(Default)]
 pub(super) struct Docks {
-    pub shell: Option<Agent>,
+    pub monitor_filter: Option<crate::task_monitor::Filter>,
     pub jobs: Vec<super::quick_commands::Job>,
     pub serial: usize,
     pub resizing: bool,
@@ -684,7 +684,47 @@ impl Workbench {
         menu
     }
 
-    pub(crate) fn aux_overflow_menu(&self, mut menu: gpui::Stateful<Div>, cx: &Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn aux_overflow_key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) {
+        let tabs = &self.chrome.docks.aux_tabs;
+        if k.key == "escape" || tabs.is_empty() {
+            self.chrome.menu = None;
+            cx.notify();
+            return;
+        }
+        let current = self.chrome.aux_menu_tab.or(self.chrome.docks.aux_active);
+        let index = tabs.iter().position(|tab| Some(tab.id) == current);
+        let count = tabs.len();
+        let next = match k.key.as_str() {
+            "home" => 0,
+            "end" => count - 1,
+            "up" | "down" | "tab" => {
+                let back = k.key == "up" || (k.key == "tab" && k.modifiers.shift);
+                if back {
+                    (index.unwrap_or(0) + count - 1) % count
+                } else {
+                    index.map_or(0, |i| (i + 1) % count)
+                }
+            }
+            "enter" => {
+                if let Some(i) = index {
+                    self.chrome.docks.activate_aux_tab(tabs[i].id);
+                }
+                self.chrome.menu = None;
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        self.chrome.aux_menu_tab = Some(tabs[next].id);
+        self.chrome.menu_scroll.scroll_to_item(next);
+        cx.notify();
+    }
+
+    pub(crate) fn aux_overflow_menu(
+        &self,
+        mut menu: gpui::Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let t = self.theme;
         for (i, tab) in self.chrome.docks.aux_tabs.iter().enumerate() {
             let tab_id = tab.id;
@@ -706,7 +746,25 @@ impl Workbench {
             };
             menu = menu.child(
                 ui::menu_item(t, ("aux-overflow-item", i))
-                    .when(active, |d| d.bg(t.active))
+                    .when(
+                        self.chrome.aux_menu_tab.or(self.chrome.docks.aux_active) == Some(tab_id),
+                        |d| d.bg(t.active),
+                    )
+                    .when(active, |d| {
+                        d.text_color(t.accent)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .tooltip(tip(
+                        match &tab.content {
+                            AuxContent::File(f) => f
+                                .path
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| title.clone()),
+                            _ => title.clone(),
+                        },
+                        t,
+                    ))
                     .child(icon)
                     .child(
                         div()
@@ -1472,5 +1530,20 @@ mod tests {
         assert!(docks.aux_tabs.is_empty());
         assert!(!docks.open[0]);
         assert_eq!(docks.focus, None);
+    }
+}
+
+#[test]
+fn monitor_overflow_has_localized_menu() {
+    let mut docks = Docks::default();
+    let monitor = docks.open_task_monitor();
+    docks.open_aux_session(41, AuxKind::Terminal);
+    docks.open_aux_session(42, AuxKind::Terminal);
+    docks.activate_aux_tab(monitor);
+    assert!(docks.aux_has_overflow(docks.sizes(1600., 900.).0));
+    for i in 0..crate::style::LOCALES.len() {
+        assert!(crate::style::locale(i)["allTabs"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
     }
 }

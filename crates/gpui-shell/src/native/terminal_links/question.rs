@@ -399,13 +399,15 @@ mod tests {
         assert!(session
             .options
             .args(session.agent, session.yolo, session.effort)
-            .contains(&"read-only"));
+            .iter()
+            .any(|s| s == "read-only"));
     }
     #[test]
     fn question_permissions_and_translations() {
         assert!(options(Agent::Codex)
             .args(Agent::Codex, false, 0)
-            .contains(&"read-only"));
+            .iter()
+            .any(|s| s == "read-only"));
         assert_eq!(
             options(Agent::Antigravity).args(Agent::Antigravity, false, 0),
             ["--mode", "plan", "--sandbox"]

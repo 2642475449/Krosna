@@ -30,6 +30,45 @@ fn agent(c: &CommandDefinition) -> Option<Agent> {
         .map(|(_, a)| a)
 }
 
+// 标题优先，正文只作字面匹配，避免长脚本产生无关的模糊命中。
+fn ranked_commands(
+    commands: &[CommandDefinition],
+    query: &str,
+    usage: impl Fn(&CommandDefinition) -> u64,
+) -> Vec<CommandDefinition> {
+    let query = query.trim().to_lowercase();
+    let words: Vec<_> = query.split_whitespace().collect();
+    let mut matcher = crate::quick_find::EntryMatcher::default();
+    let mut matches = Vec::new();
+    'command: for c in commands {
+        let mut score = 0usize;
+        if !words.is_empty() && c.label.to_lowercase() != query {
+            let mut body = None;
+            for word in &words {
+                let title = matcher.label_tier(&c.label, word);
+                let tier = match title {
+                    Some(t @ 0..=2) => t,
+                    _ if body
+                        .get_or_insert_with(|| {
+                            format!("{} {}", c.agent_id.as_deref().unwrap_or(""), c.command)
+                                .to_lowercase()
+                        })
+                        .contains(*word) =>
+                    {
+                        3
+                    }
+                    Some(_) => 4,
+                    None => continue 'command,
+                };
+                score += usize::from(tier) + 1;
+            }
+        }
+        matches.push(((score, std::cmp::Reverse(usage(c))), c));
+    }
+    matches.sort_by_key(|(rank, _)| *rank);
+    matches.into_iter().map(|(_, c)| c.clone()).collect()
+}
+
 fn command_agents(mut found: Vec<Agent>) -> Vec<Agent> {
     found.sort_by_key(|a| *a != Agent::Codex);
     found
@@ -76,12 +115,12 @@ fn flatten(s: &str) -> String {
         .collect::<Vec<_>>()
         .join("; ")
 }
-fn script(root: &Path, path: &Path) -> String {
+fn script(root: &Path, path: &Path, shell: &str) -> String {
+    use crate::shells::ShellKind;
     let name = path
         .strip_prefix(root)
         .map(|p| format!(".\\{}", p.display()))
-        .unwrap_or_else(|_| path.display().to_string())
-        .replace('\'', "''");
+        .unwrap_or_else(|_| path.display().to_string());
     let program = match path
         .extension()
         .unwrap_or_default()
@@ -95,7 +134,40 @@ fn script(root: &Path, path: &Path) -> String {
         "ps1" => "powershell -ExecutionPolicy Bypass -File",
         _ => "&",
     };
-    format!("{program} '{name}'")
+    let kind = crate::shells::parse_id(shell);
+    let prefix = if program == "&" { "" } else { program };
+    match kind {
+        Some(ShellKind::Cmd) => format!(r#"{prefix} "{name}""#).trim_start().into(),
+        Some(ShellKind::GitBash | ShellKind::Wsl(_)) => {
+            let mut name = name.replace('\\', "/");
+            if name.as_bytes().get(1) == Some(&b':') {
+                let drive = name[..1].to_ascii_lowercase();
+                let mount = if matches!(kind, Some(ShellKind::Wsl(_))) {
+                    "/mnt"
+                } else {
+                    ""
+                };
+                name = format!("{mount}/{drive}{}", &name[2..]);
+            }
+            let prefix = if prefix.starts_with("powershell ") {
+                "pwsh -File"
+            } else {
+                prefix
+            };
+            format!("{prefix} '{}'", name.replace('\'', "'\\''"))
+                .trim_start()
+                .into()
+        }
+        Some(ShellKind::Nushell) => {
+            let path = serde_json::to_string(&name).unwrap_or_default();
+            if prefix.is_empty() {
+                format!("^{path}")
+            } else {
+                format!("^{prefix} {path}")
+            }
+        }
+        _ => format!("{program} '{}'", name.replace('\'', "''")),
+    }
 }
 fn load(root: &Path, legacy: &[String]) -> Result<Vec<CommandDefinition>, String> {
     let path = project_file(&root.to_string_lossy())?;
@@ -217,37 +289,13 @@ impl Workbench {
         self.command_results(q, cx)
     }
     fn command_results(&self, q: &Entity<Input>, cx: &Context<Self>) -> Vec<CommandDefinition> {
-        let mut v = self.filtered_commands(q, cx);
-        v.sort_by_key(|c| {
-            std::cmp::Reverse(
-                self.project
-                    .preferences
-                    .command_usage
-                    .get(&c.id)
-                    .copied()
-                    .unwrap_or(0),
-            )
-        });
-        v
+        ranked_commands(&self.chrome.commands.items, &q.read(cx).text(), |c| {
+            self.project.preferences.command_usage.get(&c.id).copied().unwrap_or(0)
+        })
     }
+
     fn filtered_commands(&self, q: &Entity<Input>, cx: &Context<Self>) -> Vec<CommandDefinition> {
-        let query = q.read(cx).text().to_lowercase();
-        self.chrome
-            .commands
-            .items
-            .iter()
-            .filter(|c| {
-                let text = format!(
-                    "{} {} {}",
-                    c.label,
-                    c.command,
-                    c.agent_id.as_deref().unwrap_or("")
-                )
-                .to_lowercase();
-                query.split_whitespace().all(|part| text.contains(part))
-            })
-            .cloned()
-            .collect()
+        ranked_commands(&self.chrome.commands.items, &q.read(cx).text(), |_| 0)
     }
     pub(super) fn show_commands(&mut self, cx: &mut Context<Self>) {
         self.chrome.menu = None;
@@ -265,6 +313,7 @@ impl Workbench {
             let text = query.read(cx).text();
             if text != previous {
                 previous = text;
+                this.chrome.commands.scroll.scroll_to_item(0);
                 this.chrome.commands.index = 0;
                 cx.notify();
             }
@@ -453,6 +502,42 @@ impl Workbench {
         self.chrome.commands.popup = None;
         self.changed(cx)
     }
+    pub(crate) fn review_import_command(
+        &mut self,
+        mut command: CommandDefinition,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_commands();
+        if let Some(error) = self.chrome.commands.error.clone() {
+            self.toast(crate::ui::Toast::Error, error, cx);
+            return;
+        }
+        if self.chrome.commands.items.iter().any(|v| {
+            v.command == command.command
+                && v.agent_id == command.agent_id
+                && v.action == command.action
+                && v.append_enter == command.append_enter
+        }) {
+            self.toast(crate::ui::Toast::Info, self.t("legacyDuplicate"), cx);
+            return;
+        }
+        let stem = command.label.chars().take(74).collect::<String>();
+        let mut index = 1;
+        while self
+            .chrome
+            .commands
+            .items
+            .iter()
+            .any(|v| v.label == command.label)
+        {
+            index += 1;
+            command.label = format!("{stem} ({index})");
+        }
+        command.id = format!("cmd-{}", crate::model::new_uuid());
+        self.tools.page = None;
+        self.edit_command(Some(command), cx);
+    }
+
     fn edit_command(&mut self, item: Option<CommandDefinition>, cx: &mut Context<Self>) {
         let draft = item.unwrap_or_else(|| CommandDefinition {
             id: format!(
@@ -698,7 +783,16 @@ impl Workbench {
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.first() {
-                            body.update(cx, |v, cx| v.set(&script(&this.project.root, path), cx));
+                            body.update(cx, |v, cx| {
+                                v.set(
+                                    &script(
+                                        &this.project.root,
+                                        path,
+                                        &this.project.preferences.display.shell_id(),
+                                    ),
+                                    cx,
+                                )
+                            });
                             if label.read(cx).text().is_empty() {
                                 label.update(cx, |v, cx| {
                                     v.set(
@@ -772,7 +866,13 @@ impl Workbench {
                 "up" => self.chrome.commands.index = (i + len - 1) % len,
                 "enter" => {
                     if let Some(v) = items.get(i) {
-                        self.select_command(v.id.clone(), cx)
+                        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
+                            if !e.is_held {
+                                self.run_command(v.clone(), cx);
+                            }
+                        } else {
+                            self.select_command(v.id.clone(), cx);
+                        }
                     }
                 }
                 _ => return,
@@ -893,7 +993,7 @@ impl Workbench {
                             .text_color(t.tertiary)
                             .flex()
                             .justify_center()
-                            .child(self.qc("noCommands"))
+                            .child(self.qc(if q.read(cx).text().trim().is_empty() { "noCommands" } else { "noMatches" }))
                     });
                 let danger_hover = gpui::Rgba {
                     a: 0.12,
@@ -913,6 +1013,7 @@ impl Workbench {
                     let highlighted = i == self.chrome.commands.index;
                     let id = c.id.clone();
                     let edit = c.clone();
+                    let run = c.clone();
                     let kind_prefix = if c.action == "agent-prompt" {
                         match agent(&c) {
                             Some(a) => format!("{} · {} · ", self.qc("actionAgent"), a.name()),
@@ -982,6 +1083,15 @@ impl Workbench {
                             .child(
                                 super::ui::row()
                                     .gap(px(2.))
+                                    .child(
+                                        ui::icon_button(t, ("run-command", i), ControlSize::IconSm, symbol("play", 13.))
+                                            .when(!highlighted, |d| d.invisible())
+                                            .tooltip(tip(format!("{} · Ctrl+Enter", self.t("runCommand")), t))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.run_command(run.clone(), cx);
+                                            })),
+                                    )
                                     .child(
                                         super::ui::row()
                                             .id(("edit-command", i))
@@ -1463,6 +1573,20 @@ impl Workbench {
             self.edit_command(Some(c), cx);
             return;
         }
+        if c.action == "terminal-command" {
+            let id = self.project.preferences.display.shell_id();
+            if !crate::shells::detected()
+                .iter()
+                .any(|s| s.id == id && s.installed)
+            {
+                self.toast(
+                    crate::ui::Toast::Error,
+                    format!("{id} · {}", self.t("notInstalled")),
+                    cx,
+                );
+                return;
+            }
+        }
         self.chrome.commands.last = Some(Instant::now());
         self.tools.page = None;
         self.tools.inline_diff = false;
@@ -1479,8 +1603,14 @@ impl Workbench {
             if let Some(session) = self.project.model.sessions.iter_mut().find(|v| v.id == id) {
                 session.title = c.label.clone();
                 session.titles.manual = true;
-                session.yolo = self.agent_panel.yolo(a);
+                let mode = self.agent_panel.permission_mode(a);
+                let raw = self.agent_panel.extra_args(a).to_owned();
+                session.permission_mode = Some(mode);
+                session.yolo = mode == crate::agent_options::PermissionMode::Yolo;
                 session.options = self.agent_panel.options(a);
+                session.extra_args =
+                    crate::agent_options::tokenize_extra_args(&raw).unwrap_or_default();
+                session.extra_args_raw = raw;
             }
             self.chrome.docks.focus = None;
             let text = c.command.trim().to_owned();
@@ -1529,7 +1659,7 @@ impl Workbench {
             }
             self.chrome.docks.serial += 1;
             let id = usize::MAX - self.chrome.docks.serial;
-            let shell = self.chrome.docks.shell.unwrap_or(Agent::PowerShell);
+            let shell = self.project.preferences.display.shell();
             let body = if shell == Agent::Cmd {
                 c.command
                     .lines()
@@ -1538,7 +1668,7 @@ impl Workbench {
                     .collect::<Vec<_>>()
                     .join(" & ")
             } else {
-                flatten(&c.command)
+                c.command.replace("\r\n", "\n")
             };
             self.launch_term(
                 id,
@@ -1864,7 +1994,6 @@ pub(super) async fn smoke(
     let pause = || Duration::from_millis(160);
     view.update(cx, |this, cx| {
         this.switch(root.clone(), cx);
-        this.chrome.docks.shell = Some(Agent::PowerShell);
         this.action(crate::style::Command::Settings, cx);
         this.select_settings_section("quickCommands", cx);
     });
@@ -1952,7 +2081,10 @@ pub(super) async fn smoke(
     {
         return Err("selection ran command".into());
     }
-    view.update(cx, |this, cx| this.run_command(items[0].clone(), cx));
+    view.update(cx, |this, cx| this.show_commands(cx));
+    cx.background_executor().timer(pause()).await;
+    window.update(cx, |_, w, cx| crate::smoke::keys(w, cx, &["ctrl-enter"]))
+        .map_err(|e| e.to_string())?;
     for _ in 0..200 {
         cx.background_executor()
             .timer(Duration::from_millis(50))
@@ -1983,7 +2115,6 @@ pub(super) async fn smoke(
         this.switch(root.clone(), cx);
         assert_eq!(this.chrome.docks.jobs.len(), 1);
         assert_eq!(this.project.preferences.selected_command, items[0].id);
-        this.chrome.docks.shell = Some(Agent::PowerShell);
         this.run_command(items[0].clone(), cx);
         assert_eq!(this.chrome.docks.jobs.len(), 1);
         assert_eq!(this.chrome.docks.serial, 2);
@@ -2295,10 +2426,90 @@ mod tests {
     }
     #[test]
     fn script_and_lines() {
+        let root = Path::new("root");
+        let file = Path::new("root/脚本 a'b.py");
+        assert_eq!(script(root, file, "cmd"), r#"python ".\脚本 a'b.py""#);
+        assert_eq!(script(root, file, "git-bash"), r"python './脚本 a'\''b.py'");
+        assert_eq!(
+            script(root, file, "wsl:Ubuntu"),
+            r"python './脚本 a'\''b.py'"
+        );
+        assert_eq!(script(root, file, "nushell"), r#"^python ".\\脚本 a'b.py""#);
         assert_eq!(flatten(" a \r\n  \nb \rc   "), "a; b; c");
         assert_eq!(
-            script(Path::new("root"), Path::new("root/a b'c.py")),
+            script(Path::new("root"), Path::new("root/a b'c.py"), "powershell"),
             r"python '.\a b''c.py'"
         );
     }
+}
+
+pub(crate) fn legacy_commands() -> Result<Vec<CommandDefinition>, String> {
+    let base = dirs_next::data_dir()
+        .ok_or("APPDATA")?
+        .join("com.krosna.desktop");
+    let mut items =
+        read_project_file(&base.join("global-quick-commands.json"))?.unwrap_or_default();
+    let db = base.join("krosna.db");
+    if db.try_exists().map_err(|e| e.to_string())? {
+        use rusqlite::OptionalExtension;
+        let conn =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| e.to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='quickCommands.terminalCommands'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(raw) = raw {
+            for mut v in
+                serde_json::from_str::<Vec<serde_json::Value>>(&raw).map_err(|e| e.to_string())?
+            {
+                if v["scope"]["type"] != "global" {
+                    continue;
+                }
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("scope");
+                }
+                if let Ok(c) = serde_json::from_value::<CommandDefinition>(v) {
+                    if validate(std::slice::from_ref(&c)).is_ok() && !items.contains(&c) {
+                        items.push(c)
+                    }
+                }
+            }
+        }
+    }
+    Ok(items)
+}
+
+#[test]
+fn picker_ranks_titles_and_abbreviations_without_fuzzy_script_matches() {
+    let command = |label: &str, body: &str| CommandDefinition {
+        id: label.into(),
+        label: label.into(),
+        command: body.into(),
+        agent_id: None,
+        action: "terminal-command".into(),
+        append_enter: true,
+    };
+    let items = [
+        command("Build frontend", "pnpm run build"),
+        command("Build", "cargo build"),
+        command("Run", "build from release"),
+        command("测试后端", "cargo test"),
+    ];
+    let recent = |c: &CommandDefinition| if c.id == "Run" { 20 } else { 0 };
+    assert_eq!(ranked_commands(&items, " ", recent)[0].id, "Run");
+    assert_eq!(ranked_commands(&items, "BUILD", recent)[0].id, "Build");
+    assert_eq!(
+        ranked_commands(&items, "bfe", recent),
+        vec![items[0].clone()]
+    );
+    assert_eq!(
+        ranked_commands(&items, "测端 cargo", recent),
+        vec![items[3].clone()]
+    );
+    assert!(ranked_commands(&items, "cgts", recent).is_empty());
 }

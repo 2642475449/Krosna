@@ -29,6 +29,8 @@ pub(crate) struct FileAdmin {
     entries: Vec<Entry>,
     library: library::Library,
     usage: Option<data_privacy::Usage>,
+    imports: data_privacy::Imports,
+    pub(crate) privacy_scroll: gpui::ScrollHandle,
     busy: bool,
     generation: u64,
     error: String,

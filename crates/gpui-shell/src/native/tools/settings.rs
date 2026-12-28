@@ -335,7 +335,7 @@ impl Workbench {
             .to_owned();
         self.tools.fields[4].update(cx, |input, cx| {
             input.search_icon = true;
-            input.placeholder = text;
+            input.placeholder = format!("{text}  Ctrl+F");
             cx.notify()
         });
     }
@@ -465,6 +465,12 @@ impl Workbench {
                 label(&self.labels["prefs"]["agents"]["details"]["quota"]),
                 label(&self.labels["prefs"]["agents"]["permissions"]["globalLabel"]),
                 label(&self.labels["prefs"]["agents"]["permissions"]["yolo"]),
+                label(&self.labels["options"]["extraArgsTitle"]),
+                label(&self.labels["options"]["presetsTitle"]),
+                label(&self.labels["options"]["presetsBuiltin"]["auto"]),
+                label(&self.labels["options"]["presetsBuiltin"]["persistent"]),
+                label(&self.labels["options"]["presetsBuiltin"]["yolo"]),
+                "extra_args custom persistent".into(),
                 crate::agent_panel::ORDER
                     .iter()
                     .map(|a| a.name())
@@ -494,6 +500,7 @@ impl Workbench {
                 .collect(),
             "dataPrivacy" => vec![
                 self.t("localWorkspace"),
+                self.t("legacyTitle"),
                 label(&self.labels["prefs"]["fileAdmin"]["cache"]),
             ],
             "skills" => vec![
@@ -537,11 +544,14 @@ impl Workbench {
             ],
             _ => vec![],
         };
-        std::iter::once(section_title(&self.labels, key))
+        let words = std::iter::once(section_title(&self.labels, key))
             .chain(extra)
-            .any(|s| s.to_lowercase().contains(query))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        query.split_whitespace().all(|word| words.contains(word))
     }
-    pub(crate) fn current_settings_key(&self, cx: &Context<Self>) -> &'static str {
+    pub(crate) fn current_settings_key(&self, cx: &gpui::App) -> &'static str {
         let query = self.tools.fields[4].read(cx).text().trim().to_lowercase();
         if self.pref_matches(self.tools.prefs, &query) {
             return self.tools.prefs;
@@ -577,6 +587,75 @@ impl Workbench {
         cx.notify()
     }
 
+    pub(super) fn settings_search_key(
+        &mut self,
+        k: &gpui::Keystroke,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let search = self.tools.fields[4].clone();
+        let focus = search.focus_handle(cx);
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift && k.key == "f" {
+            focus.focus(w, cx);
+            search.update(cx, |v, cx| v.select_all(cx));
+            return true;
+        }
+        if !focus.is_focused(w) || k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            return false;
+        }
+        let text = search.read(cx).text();
+        let query = text.trim().to_lowercase();
+        let current = self.current_settings_key(cx);
+        match k.key.as_str() {
+            "escape" if !text.is_empty() => {
+                search.update(cx, |v, cx| v.set("", cx));
+                self.reveal_setting(self.tools.prefs);
+            }
+            "enter" if !current.is_empty() => {
+                search.update(cx, |v, cx| v.set("", cx));
+                self.select_settings_section(current, cx);
+                self.reveal_setting(current);
+                self.focus.focus(w, cx);
+            }
+            "up" | "down" => {
+                let visible: Vec<_> = SECTIONS
+                    .iter()
+                    .filter(|(_, key, _)| self.pref_matches(key, &query))
+                    .collect();
+                let Some(index) = visible.iter().position(|s| s.1 == current) else {
+                    return true;
+                };
+                let next = if k.key == "up" {
+                    index + visible.len() - 1
+                } else {
+                    index + 1
+                } % visible.len();
+                let key = visible[next].1;
+                self.select_settings_section(key, cx);
+                if query.is_empty() {
+                    self.reveal_setting(key);
+                } else {
+                    self.tools.pref_nav.scroll_to_item(next);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn reveal_setting(&self, target: &str) {
+        let mut index = 0;
+        for &(group, key, _) in SECTIONS {
+            index += usize::from(!group.is_empty());
+            if key == target {
+                self.tools.pref_nav.scroll_to_item(index);
+                break;
+            }
+            index += 1;
+        }
+    }
+
     pub(super) fn settings_view(&self, height: f32, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let menu = &self.labels["prefs"]["menu"];
@@ -589,6 +668,7 @@ impl Workbench {
         let section = self.current_settings_key(cx);
         let mut nav = column()
             .id("prefs-nav")
+            .track_scroll(&self.tools.pref_nav)
             .flex_1()
             .overflow_y_scroll()
             .pb_4();
@@ -608,6 +688,7 @@ impl Workbench {
             nav = nav.child(
                 row()
                     .id(key)
+                    .flex_none()
                     .cursor_pointer()
                     .h(px(36.))
                     .px_2()
@@ -734,6 +815,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .overflow_scroll()
+                    .when(section == "dataPrivacy", |d| d.track_scroll(&self.tools.files_admin.privacy_scroll))
                     .child(
                         div()
                             .flex()

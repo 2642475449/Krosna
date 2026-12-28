@@ -87,6 +87,7 @@ pub(super) struct Chrome {
     pub confirm: Option<crate::confirm::ConfirmDialog>,
     pub project_open: Option<crate::project_windows::OpenPrompt>,
     pub menu_key: Option<&'static str>,
+    pub aux_menu_tab: Option<usize>,
     pub menu_scroll: gpui::ScrollHandle,
     pub new_agents: Option<Vec<Agent>>,
     pub new_probe: Option<gpui::Task<()>>,
@@ -104,12 +105,19 @@ pub(super) static LOGO: LazyLock<String> = LazyLock::new(|| {
 
 pub(crate) fn bitmap(source: impl Into<String>, side: f32) -> impl IntoElement {
     let source = source.into();
+    paint_bitmap(side, move |pixels, color| icons::control_icon(&source, pixels, color))
+}
+
+fn paint_bitmap(
+    side: f32,
+    image: impl Fn(u32, u32) -> Option<std::sync::Arc<gpui::RenderImage>> + 'static,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |rect, _, window, _| {
             let pixels = (side * window.scale_factor()).round() as u32;
             let color: u32 = window.text_style().color.to_rgb().into();
-            if let Some(icon) = icons::control_icon(&source, pixels, color) {
+            if let Some(icon) = image(pixels, color) {
                 let _ = window.paint_image(rect, rect, px(0.).into(), icon, 0, false);
             }
         },
@@ -138,6 +146,24 @@ pub(super) fn empty_art(t: Theme) -> impl IntoElement {
     )
 }
 pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
+    let key = key.to_owned();
+    paint_bitmap(side, move |pixels, color| {
+        icons::control_icon(&symbol_svg(&key, side, pixels), pixels, color)
+    })
+}
+
+fn symbol_svg(key: &str, side: f32, pixels: u32) -> String {
+    // 24 单位画布。大图与细节较多的图案保留更多留白，短线条略加重。
+    let stroke = match key {
+        _ if side > 18. => 1.8,
+        "open-session" | "check" | "left" | "right" | "up" | "down" => 2.25,
+        _ => 2.,
+    };
+    // 按实际像素对齐直线中心：奇数像素描边落在半像素，偶数落在整数。
+    let scale = pixels.max(1) as f32 / 24.;
+    let phase = (stroke * scale).round() % 2. * 0.5;
+    let snap = |v: f32| ((v * scale - phase).round() + phase) / scale;
+    let aligned;
     let artwork = match key {
         "back" => r#"<path d="M20 12H4m7-7-7 7 7 7"/>"#,
         "warning" => r#"<path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.5"/>"#,
@@ -157,7 +183,16 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         }
         "paste" => r#"<rect x="8" y="2" width="8" height="5" rx="1.5"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M8 12h8m-8 4h5"/>"#,
         "selectViewport" => r#"<path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M7 9h10M7 13h10M7 17h6"/>"#,
-        "copy" => r#"<rect x="8" y="8" width="12" height="14" rx="1"/><path d="M5 17H3V2h12v3"/>"#,
+        "copy" => {
+            let start = snap(3.);
+            let front = snap(8.);
+            let size = 24. - start - front;
+            let end = 24. - front;
+            aligned = format!(
+                r#"<rect x="{front}" y="{front}" width="{size}" height="{size}" rx="2"/><path d="M5 {end}H{start}V{start}H{end}V5"/>"#
+            );
+            &aligned
+        }
         "users" => r#"<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0m0-17a4 4 0 0 1 0 8m2 2a7 7 0 0 1 4 7"/>"#,
         "shop" => r#"<path d="M4 10v10h16V10M3 9l2-5h14l2 5M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0ZM9 20v-5h6v5"/>"#,
         "grid" => r#"<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>"#,
@@ -199,7 +234,15 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
             r#"<circle cx="12" cy="12" r="3.3"/><path d="m10 2-.7 2.5-2 1.2-2.5-.6-2.1 3.6 1.8 2v2.6l-1.8 2 2.1 3.6 2.5-.6 2 1.2L10 22h4l.7-2.5 2-1.2 2.5.6 2.1-3.6-1.8-2v-2.6l1.8-2-2.1-3.6-2.5.6-2-1.2L14 2Z"/>"#
         }
         "create-folder" => r#"<path d="M2 20V5h8l3 3h9v12zM12 11v6m-3-3h6"/>"#,
-        "open-session" => r#"<path d="M20 5v9H4m5-5-5 5 5 5"/>"#,
+        "open-session" => {
+            let right = snap(20.);
+            let left = 24. - right;
+            let baseline = snap(14.5);
+            aligned = format!(
+                r#"<path d="M{right} 5V{baseline}H{left}m5-5-5 5 5 5"/>"#
+            );
+            &aligned
+        }
         "open-folder" => r#"<path d="M3 18V5h7l3 3h7v3M3 19l3-8h16l-3 8z"/>"#,
         "edit-icon" => r#"<path d="M3 21h18M5 16l1-4L17 1l4 4L10 16l-5 1zM14 4l4 4"/>"#,
         "left" => r#"<path d="m15 5-7 7 7 7"/>"#,
@@ -250,13 +293,11 @@ pub(super) fn symbol(key: &str, side: f32) -> impl IntoElement {
         }
         _ => r#"<path d="M12 4v16M4 12h16"/>"#,
     };
-    bitmap(
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{artwork}</svg>"#
-        ),
-        side,
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{artwork}</svg>"#
     )
 }
+
 pub(super) fn shell_icon(kind: &crate::shells::ShellKind) -> impl IntoElement {
     sized_shell_icon(kind, 16.)
 }
@@ -433,11 +474,20 @@ impl Workbench {
 
     pub(super) fn popup(&mut self, menu: Popup, x: f32, y: f32, cx: &mut Context<Self>) {
         if menu == Popup::Projects {
+            self.reset_project_selection();
             self.flush();
             self.refresh_recent(cx);
         }
         self.chrome.menu_key = None;
         self.chrome.menu_scroll = Default::default();
+        self.chrome.aux_menu_tab = None;
+        if menu == Popup::AuxOverflow {
+            if let Some(i) = self.chrome.docks.aux_tabs.iter()
+                .position(|tab| Some(tab.id) == self.chrome.docks.aux_active)
+            {
+                self.chrome.menu_scroll.scroll_to_item(i);
+            }
+        }
         self.chrome.new_probe = None;
         if menu == Popup::New {
             self.chrome.new_agents = None;
@@ -963,6 +1013,7 @@ impl Workbench {
             None => y.min(h - height - 6.).max(4.),
         };
         let mut menu = ui::popup_menu(t, "panel-menu", width, height)
+            .when(kind == Popup::AuxOverflow, |menu| menu.track_scroll(&self.chrome.menu_scroll))
             .when(matches!(kind, Popup::Tab(..) | Popup::File | Popup::GitFile | Popup::Session(_) | Popup::AuxTab(_)), |menu| {
                 menu.track_scroll(&self.chrome.menu_scroll)
                     .on_mouse_move(cx.listener(|this, _, _, cx| {
@@ -1554,6 +1605,40 @@ fn file_copy_submenu_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_and_copy_strokes_align_at_display_scales() {
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            for (key, side) in [("open-session", 18.), ("copy", 16.)] {
+                let pixels = (side * scale).round() as u32;
+                let svg = symbol_svg(key, side, pixels);
+                let icon = icons::control_icon(&svg, pixels, 0xffffffff).expect("icon");
+                let bytes = icon.as_bytes(0).expect("pixels");
+                let alpha = |x: u32, y: u32| bytes[((y * pixels + x) * 4 + 3) as usize];
+                // 避开圆角、箭头和交叉点，比较横竖线段在像素网格上的切面。
+                let (x, y) = if key == "copy" {
+                    (pixels * 3 / 5, pixels * 3 / 5)
+                } else {
+                    (pixels / 2, pixels * 3 / 8)
+                };
+                let profile = |vertical: bool| {
+                    (pixels / 2..pixels)
+                        .map(|i| if vertical { alpha(i, y) } else { alpha(x, i) })
+                        .filter(|&a| a > 0)
+                        .collect::<Vec<_>>()
+                };
+                let horizontal = profile(false);
+                let vertical = profile(true);
+                // 抗锯齿计算存在 8 位透明度舍入误差。
+                assert_eq!(horizontal.len(), vertical.len(), "{key} at {pixels}px");
+                assert!(
+                    horizontal.iter().zip(&vertical).all(|(a, b)| a.abs_diff(*b) <= 2),
+                    "{key} at {pixels}px: {horizontal:?} vs {vertical:?}"
+                );
+                assert!(horizontal.iter().any(|&a| a >= 180), "{key} at {pixels}px");
+            }
+        }
+    }
 
     #[test]
     fn menu_navigation_skips_disabled_and_dividers_and_wraps() {

@@ -186,7 +186,7 @@ impl Terminal {
         palette: usize,
         labels: std::sync::Arc<serde_json::Value>,
         script: Option<String>,
-        flags: Vec<&'static str>,
+        flags: Vec<String>,
         session_args: Vec<String>,
         hook_env: Option<HookEnv>,
         shell_id: Option<String>,

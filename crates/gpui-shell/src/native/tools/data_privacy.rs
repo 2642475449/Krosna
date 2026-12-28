@@ -117,6 +117,7 @@ impl Workbench {
     pub(super) fn privacy_view(&self, page: Div, cx: &Context<Self>) -> Div {
         let t = self.theme;
         let l = &self.labels["prefs"]["fileAdmin"];
+        let page = page.child(self.import_view(cx));
         let Some(u) = &self.tools.files_admin.usage else {
             return page;
         };
@@ -213,16 +214,224 @@ fn cleanup_protects_referenced_images() -> Result<(), Box<dyn std::error::Error>
 }
 
 #[test]
-fn native_screenshot_survives_cleanup_until_last_session_deleted() -> Result<(),Box<dyn std::error::Error>> {
+fn native_screenshot_survives_cleanup_until_last_session_deleted(
+) -> Result<(), Box<dyn std::error::Error>> {
     use crate::database::clipboard::{index, release, save};
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let file = save(root,"first",b"sample","png")?;
-    assert_eq!(save(root,"second",b"sample","png")?,file);
-    release(root,&["first".into()])?;
-    assert_eq!(cache_stats(root,Some(0),&index(root))?,(1,6));
+    let file = save(root, "first", b"sample", "png")?;
+    assert_eq!(save(root, "second", b"sample", "png")?, file);
+    release(root, &["first".into()])?;
+    assert_eq!(cache_stats(root, Some(0), &index(root))?, (1, 6));
     assert!(file.is_file());
-    release(root,&["second".into()])?;
-    assert_eq!(cache_stats(root,Some(0),&index(root))?,(0,0));
+    release(root, &["second".into()])?;
+    assert_eq!(cache_stats(root, Some(0), &index(root))?, (0, 0));
     Ok(())
+}
+
+use crate::{database::migration, quick_commands::CommandDefinition};
+#[derive(Default)]
+pub(super) struct Imports {
+    loading: bool,
+    rows: Option<(Vec<migration::Candidate>, usize)>,
+    commands: Vec<CommandDefinition>,
+}
+
+impl Workbench {
+    fn scan_imports(&mut self, cx: &mut Context<Self>) {
+        if self.tools.files_admin.imports.loading {
+            return;
+        }
+        self.tools.files_admin.imports.loading = true;
+        let epoch = self.epoch;
+        cx.notify();
+        let task = cx.background_spawn(async {
+            (migration::scan(), crate::quick_commands::legacy_commands())
+        });
+        cx.spawn(async move |this, cx| {
+            let (rows, commands) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                let state = &mut this.tools.files_admin.imports;
+                state.loading = false;
+                state.rows = rows.as_ref().ok().cloned();
+                state.commands = commands.as_ref().ok().cloned().unwrap_or_default();
+                if let Some(e) = rows.err().or_else(|| commands.err()) {
+                    this.toast(crate::ui::Toast::Error, e, cx);
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    fn confirm_import(&mut self, c: migration::Candidate, summary: String, cx: &mut Context<Self>) {
+        let action = self.t(if c.undo { "legacyUndo" } else { "legacyImport" });
+        let detail = format!(
+            "{}\n{}\n{}",
+            c.root.display(),
+            summary,
+            self.t(if c.undo {
+                "legacyUndoHint"
+            } else {
+                "legacyHint"
+            })
+        );
+        let epoch = self.epoch;
+        self.show_confirm(
+            self.t("legacyTitle"),
+            Some(detail),
+            self.t("cancel"),
+            action,
+            if c.undo {
+                crate::confirm::ConfirmTone::Danger
+            } else {
+                crate::confirm::ConfirmTone::Primary
+            },
+            move |this, _, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                if this.owns(&c.root)
+                    || crate::project_windows::opening(cx)
+                    || crate::project_windows::views(cx)
+                        .iter()
+                        .any(|v| v.entity_id() != this.view_id && v.read(cx).owns(&c.root))
+                {
+                    this.toast(crate::ui::Toast::Info, this.t("legacyOpen"), cx);
+                    return;
+                }
+                match this.database.apply_import(&c) {
+                    Ok(()) => {
+                        this.refresh_recent(cx);
+                        this.toast(
+                            crate::ui::Toast::Success,
+                            if c.undo {
+                                this.t("legacyRestored")
+                            } else {
+                                format!("{} · {}", this.t("legacyDone"), summary)
+                            },
+                            cx,
+                        );
+                    }
+                    Err(e) => this.toast(
+                        crate::ui::Toast::Error,
+                        if e == "WORKSPACE_CONFLICT" {
+                            this.t("legacyConflict")
+                        } else {
+                            e
+                        },
+                        cx,
+                    ),
+                }
+                this.scan_imports(cx)
+            },
+            cx,
+        );
+    }
+    fn import_view(&self, cx: &Context<Self>) -> Div {
+        let state = &self.tools.files_admin.imports;
+        let t = self.theme;
+        let mut page = crate::ui::section_with_action(
+            t,
+            crate::ui::subheading(self.t("legacyTitle")),
+            button(
+                t,
+                "scan-legacy",
+                self.t(if state.loading {
+                    "loading"
+                } else {
+                    "legacyScan"
+                }),
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.scan_imports(cx))),
+        )
+        .child(crate::ui::muted(t, self.t("legacyHint")));
+        if state.loading {
+            return page;
+        }
+        if let Some((rows, skipped)) = &state.rows {
+            if rows.is_empty() {
+                page = page.child(crate::ui::muted(t, self.t("legacyEmpty")));
+            }
+            if *skipped > 0 {
+                page = page.child(crate::ui::muted(
+                    t,
+                    self.t("legacySkipped").replace("{n}", &skipped.to_string()),
+                ));
+            }
+            for (i, c) in rows.iter().enumerate() {
+                let summary = if c.undo {
+                    self.t("legacyUndoHint")
+                } else {
+                    self.t(if c.merge { "legacyMerge" } else { "legacyNew" })
+                        .replace("{n}", &c.count.to_string())
+                        .replace("{t}", &c.tabs.to_string())
+                        .replace("{s}", &c.skipped.to_string())
+                };
+                let mut control = row();
+                if c.undo || c.count + c.tabs > 0 {
+                    let entry = c.clone();
+                    let report = summary.clone();
+                    control = control.child(
+                        button(
+                            t,
+                            ("legacy-row", i),
+                            self.t(if c.undo { "legacyUndo" } else { "legacyImport" }),
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_import(entry.clone(), report.clone(), cx)
+                        })),
+                    );
+                }
+                page = page.child(item(
+                    t,
+                    c.root
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    format!("{}\n{}", summary, c.root.display()),
+                    control,
+                ));
+            }
+        }
+        for (i, cmd) in state.commands.iter().enumerate() {
+            let command = cmd.clone();
+            page = page.child(item(
+                t,
+                cmd.label.clone(),
+                self.t("legacyCommand"),
+                button(t, ("legacy-command", i), self.t("legacyReview"), false).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.review_import_command(command.clone(), cx)
+                    }),
+                ),
+            ));
+        }
+        page
+    }
+}
+
+impl Workbench {
+    pub(crate) fn import_preview_visible(&self) -> bool {
+        let state = &self.tools.files_admin;
+        !state.busy && state.section == "dataPrivacy" && state.privacy_scroll.bounds().size.height > px(0.)
+    }
+
+    pub(crate) fn preview_import_fixture(&mut self, cx: &mut Context<Self>) {
+        let root = self.project.root.clone();
+        let candidate = migration::plan(
+            crate::database::Project::new(root.clone()),
+            &serde_json::json!({
+                "version":1, "projectPath":root, "sessions":[{"id":"demo","agentId":"codex"}]
+            }),
+        )
+        .expect("preview");
+        self.tools.files_admin.imports.rows = Some((vec![candidate], 0));
+        cx.notify();
+    }
 }

@@ -154,7 +154,7 @@ impl Workbench {
                 );
                 self.changed(cx);
             }
-            "closeTab" => self.close_menu_tabs(pane, vec![id], w, cx),
+            "closeTab" => self.close_menu_tabs(pane, vec![id], cx),
             "closeOtherTabs" | "closeAllTabs" => {
                 let keep = key == "closeOtherTabs";
                 let ids = m
@@ -168,7 +168,7 @@ impl Workbench {
                 if keep {
                     m.select(pane, index);
                 }
-                self.close_menu_tabs(pane, ids, w, cx);
+                self.close_menu_tabs(pane, ids, cx);
                 self.changed(cx);
             }
             "renameSession" | "pinSession" | "unpinSession" | "archiveSession"
@@ -217,7 +217,6 @@ impl Workbench {
         &mut self,
         pane: usize,
         mut ids: Vec<usize>,
-        _w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         while let Some(id) = ids.pop() {
@@ -227,39 +226,6 @@ impl Workbench {
             let path = tab.path.clone();
             if let Some(s) = tab.session {
                 if !self.session_shared(s, id) {
-                    if let Some(term) = self.terminal(s).filter(|v| v.read(cx).status.running()) {
-                        let identity = term.entity_id();
-                        let name = self.project.model.session(s).map(|s| s.label());
-                        let title = self.t("confirmStop");
-                        let cancel = self.t("cancel");
-                        let confirm = self.t("closeTab");
-                        self.show_confirm(
-                            title,
-                            name,
-                            cancel,
-                            confirm,
-                            crate::confirm::ConfirmTone::Danger,
-                            move |this, w, cx| {
-                                if this.terminal(s).map(|v| v.entity_id()) != Some(identity) {
-                                    return;
-                                }
-                                let Some((i, tab, _)) = target(&this.project.model, pane, id)
-                                else {
-                                    return;
-                                };
-                                if tab.session != Some(s) {
-                                    return;
-                                }
-                                if !this.session_shared(s, id) {
-                                    this.remove_process(s, false, cx);
-                                }
-                                this.close_tab(pane, i, cx);
-                                this.close_menu_tabs(pane, ids, w, cx);
-                            },
-                            cx,
-                        );
-                        return;
-                    }
                     self.remove_process(s, false, cx);
                 }
             }

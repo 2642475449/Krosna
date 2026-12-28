@@ -3,7 +3,7 @@
   Krosna
 </h1>
 
-> **Termflow** は **Krosna** に名称を変更しました。新版は GitHub Releases から更新し、旧更新ドメインは互換用として維持します。初回起動時に旧アプリのデータ、ブラウザーの保存キー、プロジェクト設定を移行し、元のデータは保持します。更新前に旧アプリを終了し、フォルダー名を変更したプロジェクトは新しいパスから開き直してください。
+> **Termflow** は **Krosna** に名称を変更しました。別のプロジェクトから「設定 → データとプライバシー → 旧版データの移行」で検索し、プロジェクト単位で取り込みます。旧データは保持され、次回の保存前まで取り消せます。
 
 <p align="center">
   <a href="README.md">简体中文</a> | <a href="README.en-US.md">English</a> | 日本語
@@ -15,12 +15,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Tauri_2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2">
-  <img src="https://img.shields.io/badge/React_19-61DAFB?style=flat-square&logo=react&logoColor=white" alt="React 19">
   <img src="https://img.shields.io/badge/Rust-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows">
-  <img src="https://img.shields.io/badge/v1.8.22-blue?style=flat-square" alt="バージョン">
 </p>
 
 ![Krosna の概要](.github/assets/krosna-overview.png)
@@ -42,7 +38,7 @@ Krosna は次の CLI エージェントをネイティブにサポートしま�
 
 ## 概要
 
-**Krosna** は、Tauri 2 で構築されたターミナル向け CLI エージェントのデスクトップワークスペースです。複数の CLI エージェントのコマンドライン体験を一つのローカル GUI にまとめ、プロジェクト、セッション、ターミナル、Git 作業を同じコンテキストで扱えます。
+**Krosna** は、GPUI で構築されたターミナル向け CLI エージェントのデスクトップワークスペースです。複数の CLI エージェントのコマンドライン体験を一つのローカル GUI にまとめ、プロジェクト、セッション、ターミナル、Git 作業を同じコンテキストで扱えます。
 
 主な特長：
 
@@ -73,29 +69,17 @@ Krosna は、日常的に使いたいワークフローに合わせて作り始�
 
 そのほか、セッションの永続化、カスタムタイトルバーとフレームレスウィンドウ操作、明暗・システム連動テーマ、簡体字中国語・英語・日本語の UI を提供します。
 
-## 技術スタック
+## ローカル開発
 
-| レイヤー | 技術 | 用途 |
-| :--- | :--- | :--- |
-| フレームワーク | Tauri 2 | クロスプラットフォームのデスクトップアプリケーションフレームワーク |
-| バックエンド | Rust + portable-pty | PTY 端末エミュレーションとプロセス管理 |
-| フロントエンド | React 19 + TypeScript 5.8 | ユーザーインターフェース |
-| ターミナル | xterm.js | ブラウザー側ターミナルエミュレーター |
-| 状態管理 | Zustand + persist | グローバル状態とローカル永続化 |
-| UI | Ant Design 5 | ボタン、ダイアログ、タグなどのコンポーネント |
-| スタイル | TailwindCSS 3 + CSS 変数 | ユーティリティスタイルとテーマ |
-| ビルド | Vite 6 | フロントエンドのビルドツール |
-| 国際化 | i18next | 実行時の言語切替 |
-| エディター | Monaco Editor | コードの閲覧と編集 |
-| 図表 | Mermaid | Git 履歴図 |
-| データベース | sql.js / rusqlite | フロントエンドとバックエンドのデータ保存 |
-| 音声認識 | MiMo + DashScope ASR | 音声からテキストへの入力 |
-| Git | libgit2 (git2-rs) | リポジトリ操作 |
-| HTTP | reqwest | バックエンドのネットワーク要求 |
+Windows x64 · Rust 1.100.1 · [GPUI](https://www.gpui.rs/) · portable-pty · vt100 · SQLite · git2
 
-## 謝辞
+リポジトリのルートで実行
 
-Krosna は [Tauri](https://tauri.app/)、[React](https://react.dev/)、[xterm.js](https://xtermjs.org/)、[Ant Design](https://ant.design/)、[Zustand](https://zustand-demo.pmnd.rs/)、[Vite](https://vitejs.dev/)、[i18next](https://www.i18next.com/)、[Monaco Editor](https://microsoft.github.io/monaco-editor/)、[Mermaid](https://mermaid.js.org/)、[Geist Mono](https://vercel.com/font)、[reqwest](https://github.com/seanmonstar/reqwest) などの優れたオープンソースプロジェクトを利用しています。
+```sh
+pnpm preview:gpui-native
+pnpm test
+pnpm build
+```
 
 ## ライセンス
 

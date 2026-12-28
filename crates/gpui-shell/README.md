@@ -1,8 +1,21 @@
-# GPUI 工作台
+# GPUI 原生工作台
 
-**日常预览使用 `pnpm preview:gpui`。** 预览与试用包均使用 `krosna-gpui-workspace`，保留现有页面、主题和操作路径。GPUI 承载工作区并绘制部分控件，其余页面仍使用 React 和 WebView2。预览数据独立，正式版正在运行的会话不会自动出现在预览中。
+入口为 `src/native/main.rs`，Windows 版使用 Rust 1.100.1。以下命令从仓库根目录执行。
 
-迁移时以正式版在相同窗口尺寸、缩放、主题和页面状态下的效果为准。核对项目切换、搜索、左侧工具栏、侧栏收起与展开、标签、终端、Git、设置、弹窗和状态栏，保留原有快捷键与焦点行为。独立实验中的功能测试不能替代这些对照检查。
+```sh
+pnpm preview:gpui-native
+cargo +1.100.1 test --locked --manifest-path crates/gpui-shell/Cargo.toml --no-default-features --bin krosna-native
+cargo +1.100.1 build --locked --manifest-path crates/gpui-shell/Cargo.toml --no-default-features --bin krosna-native
+```
+
+## 工作区迁移
+
+原生工作区位于 `%LOCALAPPDATA%/com.krosna.gpui.native/workspace.sqlite3`。导入器只读访问 `%APPDATA%/com.krosna.desktop/krosna.db`。先关闭目标项目及后台会话，在其他项目的「设置 → 数据与隐私」中扫描旧数据。新项目会尝试恢复文件、分屏及可准确绑定的会话标签。已有项目只合并缺失会话，保留原生布局。工作区下一次保存前可以撤销导入。
+
+旧版全局命令需逐条检查并保存到当前项目。项目配置可能被 Git 跟踪。
+
+<details>
+<summary>历史迁移记录（以下过渡入口和命令已停用）</summary>
 
 ## 完整工作台的 GPUI 过渡入口
 
@@ -133,7 +146,7 @@ GPUI 的 `Workbench` 实体持有当前项目状态，`src/native/persistence.rs
 
 从会话面板启动 PowerShell、CMD 或已安装的 CLI。原生入口通过 portable-pty 连接 Windows ConPTY，使用 Rust vt100 处理流式输出，GPUI 负责绘制、键盘、鼠标和输入法。每个进程有自己的网格和 4096 行滚动历史。终端模块位于 `src/native/terminal.rs` 和 `src/native/terminal/`，进程与会话的关联由 `src/native/terminal_sessions.rs` 管理。四套主题的 ANSI 色板共用 `src/lib/terminalAnsi.json`。
 
-- 关闭标签或切换项目保留运行中的进程。回到原项目，在会话列表点击带圆点的记录即可重新打开。结束进程、归档活跃会话或退出有活跃终端的窗口会请求确认。终端输出不写入工作区快照。
+- 点击主工作区标签上的 ×、使用关闭标签快捷键或切换项目时，终端进程继续运行，可从会话列表重新打开。通过主工作区标签右键菜单单独或批量关闭时，如果没有其他分屏或辅助区仍在使用该终端，就直接结束其中的任务，无需再次确认。终端输出不写入工作区快照。
 - 终端获得焦点时，工作台快捷键额外按 Shift，例如 Ctrl+Shift+N 打开会话，Ctrl+Shift+R 向右分屏。Ctrl+Tab 仍可切换标签。使用新分屏启动另一个会话，两边可独立调整大小。
 - 拖选后 Ctrl+C 复制，没有选区时发送中断。Ctrl+V 粘贴，未开启括号粘贴模式时多行粘贴需确认。TUI 启用 SGR 鼠标后，按住 Shift 拖动仍可选择文本。
 - Ctrl+F 搜索当前屏幕和滚动历史，Enter 和 Shift+Enter 切换结果，Esc 退出搜索。按住 Ctrl 点击 HTTP(S) 地址或项目内文件路径可打开链接。相对路径按终端启动目录解析。
@@ -168,6 +181,8 @@ Git 使用 libgit2 读取仓库，通过本机 Git 执行操作。打开子目�
 - GPUI 管理窗口与工具栏，代码区复用 `crates/native-editor` 的 Windows 子窗口和 Tree-sitter 语法高亮。每次编辑一个文件，Ctrl+S 保存，Ctrl+W 返回。关闭有修改的文件时可选择保存、放弃或取消。返回后刷新文件预览和当前搜索。磁盘版本已发生变化时保存会失败，保留编辑器中的内容。未保存的编辑不写入工作区快照。即使启动时使用了 `--temporary`，保存仍会写入实际文件。
 - 在 Git 面板选择变更或提交，切换「并排」和「统一」。并排模式按差异块对齐行号和增删行。长行可切换统一模式横向滚动，预览最多显示 1500 行，每行最多 1500 个字符。
 - 选择标记为 U 的标准文本或 diff3 冲突，对每一块选择当前版本、传入版本或两者。全部选完后确认写回并暂存该文件。先核对工作区文件与 Git 索引，写入和暂存分两步执行，暂存失败时请检查工作区。所有冲突解决后，普通合并可提交暂存区。二进制、删除、非标准冲突和变基的后续步骤请使用终端。
+
+</details>
 
 ## 原生 UI 共享原语（`src/native/ui/`）
 

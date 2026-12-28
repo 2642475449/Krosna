@@ -178,13 +178,21 @@ struct Alignment {
 }
 
 #[derive(Default)]
-struct EntryMatcher {
+pub(super) struct EntryMatcher {
     chars: Vec<char>,
     folded: Vec<char>,
     alignment: Vec<Alignment>,
 }
 
 impl EntryMatcher {
+    pub(super) fn label_tier(&mut self, value: &str, word: &str) -> Option<u8> {
+        let keyword: Vec<_> = word.chars().map(fold).collect();
+        if keyword.is_empty() {
+            return Some(0);
+        }
+        self.match_text(value, &keyword).map(|(tier, _, _)| tier)
+    }
+
     fn match_text(&mut self, value: &str, keyword: &[char]) -> Option<(u8, i64, Vec<usize>)> {
         self.chars.clear();
         self.chars.extend(value.chars());

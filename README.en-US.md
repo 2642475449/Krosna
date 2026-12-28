@@ -3,7 +3,7 @@
   Krosna
 </h1>
 
-> **Krosna** is the new name of **Termflow**. New builds update through GitHub Releases; the old update domain remains a compatibility bridge. First launch copies legacy app data and migrates browser storage keys and project configuration while preserving the originals. Close the old app before upgrading, and reopen a renamed project from its new path.
+> **Termflow** is now **Krosna**. From another project, open Settings → Data & Privacy → Import legacy data. Scan and import individual projects. The original database stays intact. You can undo an import until the next workspace save.
 
 <p align="center">
   <a href="README.md">简体中文</a> | English | <a href="README.ja-JP.md">日本語</a>
@@ -15,12 +15,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Tauri_2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2">
-  <img src="https://img.shields.io/badge/React_19-61DAFB?style=flat-square&logo=react&logoColor=white" alt="React 19">
   <img src="https://img.shields.io/badge/Rust-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows">
-  <img src="https://img.shields.io/badge/v1.8.22-blue?style=flat-square" alt="Version">
 </p>
 
 ![Krosna overview](.github/assets/krosna-overview.png)
@@ -42,7 +38,7 @@ Krosna natively supports the following CLI agents:
 
 ## Overview
 
-**Krosna** is a Tauri 2 desktop workspace for terminal-based CLI agents. It brings the command-line experience of multiple agents into one local graphical application, keeping projects, sessions, terminals, and Git work in the same context.
+**Krosna** is a native GPUI desktop workspace for terminal-based CLI agents. It brings the command-line experience of multiple agents into one local graphical application, keeping projects, sessions, terminals, and Git work in the same context.
 
 Key capabilities:
 
@@ -73,29 +69,17 @@ Krosna started as an application built around the workflow I wanted to use every
 
 Additional capabilities include persistent sessions, a custom title bar and borderless window controls, dark/light/system themes, and Simplified Chinese, English, and Japanese interfaces.
 
-## Technology stack
+## Local development
 
-| Layer | Technology | Purpose |
-| :--- | :--- | :--- |
-| Framework | Tauri 2 | Cross-platform desktop application framework |
-| Backend | Rust + portable-pty | PTY emulation and process management |
-| Frontend | React 19 + TypeScript 5.8 | User interface |
-| Terminal | xterm.js | Browser-side terminal emulator |
-| State | Zustand + persist | Global state and local persistence |
-| UI | Ant Design 5 | Components such as buttons, dialogs, and tags |
-| Styling | TailwindCSS 3 + CSS variables | Utility styles and themes |
-| Build | Vite 6 | Frontend build tooling |
-| Localization | i18next | Runtime language switching |
-| Editor | Monaco Editor | Code viewing and editing |
-| Charts | Mermaid | Git history diagrams |
-| Database | sql.js / rusqlite | Frontend and backend storage |
-| Speech recognition | MiMo + DashScope ASR | Speech-to-text input |
-| Git | libgit2 (git2-rs) | Repository operations |
-| HTTP | reqwest | Backend network requests |
+Windows x64 · Rust 1.100.1 · [GPUI](https://www.gpui.rs/) · portable-pty · vt100 · SQLite · git2
 
-## Acknowledgements
+Run from the repository root
 
-Krosna is built with excellent open-source projects including [Tauri](https://tauri.app/), [React](https://react.dev/), [xterm.js](https://xtermjs.org/), [Ant Design](https://ant.design/), [Zustand](https://zustand-demo.pmnd.rs/), [Vite](https://vitejs.dev/), [i18next](https://www.i18next.com/), [Monaco Editor](https://microsoft.github.io/monaco-editor/), [Mermaid](https://mermaid.js.org/), [Geist Mono](https://vercel.com/font), and [reqwest](https://github.com/seanmonstar/reqwest).
+```sh
+pnpm preview:gpui-native
+pnpm test
+pnpm build
+```
 
 ## License
 

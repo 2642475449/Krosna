@@ -248,11 +248,11 @@ fn recent_files_persist_dedupe_cap_and_prune_per_project() {
 }
 
 // 与正式版共存时仅只读打开其设置，不覆盖另一窗口正在使用的 SQLite 快照。
-pub(crate) fn runner_settings(
+pub(crate) fn import_settings(
     root: &Path,
     prefs: &mut super::Preferences,
-) -> super::super::model::Agent {
-    use super::super::model::Agent;
+    first_open: bool,
+) {
     let Some(db) = dirs_next::data_dir().and_then(|d| {
         Connection::open_with_flags(
             d.join("com.krosna.desktop/krosna.db"),
@@ -260,7 +260,7 @@ pub(crate) fn runner_settings(
         )
         .ok()
     }) else {
-        return Agent::PowerShell;
+        return;
     };
     let _ = db.busy_timeout(std::time::Duration::from_millis(50));
     let setting = |name: &str| {
@@ -285,13 +285,11 @@ pub(crate) fn runner_settings(
             }
         }
     }
-    if setting("terminal.defaultShell")
+    if first_open && prefs.display.shell.is_empty() && setting("terminal.defaultShell")
         .as_ref()
         .and_then(|v| v.as_str())
         == Some("cmd")
     {
-        Agent::Cmd
-    } else {
-        Agent::PowerShell
+        prefs.display.set_shell_id("cmd".into());
     }
 }

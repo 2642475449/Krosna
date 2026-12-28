@@ -307,6 +307,40 @@ fn npm_question_uses_direct_argv_for_js_and_exe() -> std::io::Result<()> {
     Ok(())
 }
 
+fn powershell_agent_command(
+    version: bool,
+    prompt: bool,
+    bridge: bool,
+    has_args: bool,
+    safe_session: &str,
+) -> String {
+    let mut prefix = String::new();
+    let mut invocation = String::from("& $env:KROSNA_AGENT_ENTRY");
+    if has_args && !version {
+        prefix.push_str(
+            "$krosnaArgs=@(); if($env:KROSNA_AGENT_ARGS){ $krosnaArgs=@(ConvertFrom-Json -InputObject $env:KROSNA_AGENT_ARGS | ForEach-Object { $_ }); Remove-Item Env:KROSNA_AGENT_ARGS }; ",
+        );
+        invocation.push_str(" @krosnaArgs");
+    }
+    if version {
+        return format!("{invocation} --version; exit $LASTEXITCODE");
+    }
+    if bridge {
+        invocation.push_str(" --settings $env:KROSNA_CLAUDE_SETTINGS");
+    }
+    if !safe_session.is_empty() {
+        invocation.push(' ');
+        invocation.push_str(safe_session);
+    }
+    if prompt {
+        format!(
+            "{prefix}$p=$env:KROSNA_INITIAL_PROMPT; Remove-Item Env:KROSNA_INITIAL_PROMPT; if($env:KROSNA_PROMPT_FLAG){{ {invocation} $env:KROSNA_PROMPT_FLAG $p }}else{{ {invocation} $p }}; exit $LASTEXITCODE"
+        )
+    } else {
+        format!("{prefix}{invocation}; exit $LASTEXITCODE")
+    }
+}
+
 fn command(
     agent: Agent,
     cwd: &Path,
@@ -314,7 +348,7 @@ fn command(
     version: bool,
     effort: usize,
     prompt: Option<&str>,
-    flags: Vec<&'static str>,
+    flags: Vec<String>,
     session_args: Vec<String>,
     shell_kind: &crate::shells::ShellKind,
 ) -> Result<CommandBuilder, String> {
@@ -348,7 +382,7 @@ fn command(
                 _ => None,
             };
             if let Some(mut cmd) = direct {
-                cmd.args(flags.iter().copied());
+                cmd.args(flags.iter());
                 if version {
                     cmd.arg("--version");
                 }
@@ -373,20 +407,24 @@ fn command(
                 if let Some(file) = &bridge {
                     cmd.env("KROSNA_CLAUDE_SETTINGS", file);
                 }
-                let start = if version {
-                    "& $env:KROSNA_AGENT_ENTRY --version; exit $LASTEXITCODE"
-                } else if let Some(text) = prompt {
-                    cmd.env("KROSNA_INITIAL_PROMPT", text);
-                    if let Some(flag) = prompt_flag {
-                        cmd.env("KROSNA_PROMPT_FLAG", flag);
-                    } else {
-                        cmd.env_remove("KROSNA_PROMPT_FLAG");
-                    }
-                    "$p=$env:KROSNA_INITIAL_PROMPT; Remove-Item Env:KROSNA_INITIAL_PROMPT; if($env:KROSNA_PROMPT_FLAG){ & $env:KROSNA_AGENT_ENTRY $env:KROSNA_PROMPT_FLAG $p }else{ & $env:KROSNA_AGENT_ENTRY $p }; exit $LASTEXITCODE"
+                let has_args = !version && !flags.is_empty();
+                if has_args {
+                    let encoded = serde_json::to_string(&flags).map_err(err)?;
+                    cmd.env("KROSNA_AGENT_ARGS", encoded);
                 } else {
-                    "& $env:KROSNA_AGENT_ENTRY; exit $LASTEXITCODE"
-                };
-                // 仅插入静态白名单与经字符白名单校验的会话参数，提示词始终通过环境传递。
+                    cmd.env_remove("KROSNA_AGENT_ARGS");
+                }
+                if !version {
+                    if let Some(text) = prompt {
+                        cmd.env("KROSNA_INITIAL_PROMPT", text);
+                        if let Some(flag) = prompt_flag {
+                            cmd.env("KROSNA_PROMPT_FLAG", flag);
+                        } else {
+                            cmd.env_remove("KROSNA_PROMPT_FLAG");
+                        }
+                    }
+                }
+                // 仅插入经字符白名单校验的会话参数；动态 CLI 参数与提示词均通过环境变量传递，杜绝命令拼接注入。
                 let safe_session = if version {
                     String::new()
                 } else {
@@ -402,18 +440,12 @@ fn command(
                         .collect::<Vec<_>>()
                         .join(" ")
                 };
-                let start = start.replace(
-                    "& $env:KROSNA_AGENT_ENTRY",
-                    &format!(
-                        "& $env:KROSNA_AGENT_ENTRY {} {} {}",
-                        flags.join(" "),
-                        if bridge.is_some() {
-                            "--settings $env:KROSNA_CLAUDE_SETTINGS"
-                        } else {
-                            ""
-                        },
-                        safe_session
-                    ),
+                let start = powershell_agent_command(
+                    version,
+                    prompt.is_some(),
+                    bridge.is_some(),
+                    has_args,
+                    &safe_session,
                 );
                 cmd.args(["-NoLogo", "-NoProfile", "-Command", &start]);
                 cmd
@@ -508,7 +540,7 @@ impl Process {
         script: Option<String>,
         scrollback: usize,
         proxy: crate::network_proxy::NetworkProxySettings,
-        flags: Vec<&'static str>,
+        flags: Vec<String>,
         session_args: Vec<String>,
         hook_env: Option<HookEnv>,
         shell_id: Option<String>,
@@ -988,6 +1020,18 @@ mod tests {
         let state = p.status.clone();
         drop(p);
         assert!(!state.lock().expect("status").running());
+    }
+    #[test]
+    fn powershell_wrapper_splats_args_from_json_env() {
+        let script = powershell_agent_command(false, false, false, true, "resume abc-123");
+        assert!(script.contains("KROSNA_AGENT_ARGS"));
+        assert!(script.contains("ConvertFrom-Json -InputObject $env:KROSNA_AGENT_ARGS | ForEach-Object { $_ }"));
+        assert!(script.contains("Remove-Item Env:KROSNA_AGENT_ARGS"));
+        assert!(script.contains("& $env:KROSNA_AGENT_ENTRY @krosnaArgs resume abc-123"));
+        let prompt_script = powershell_agent_command(false, true, true, true, "");
+        assert!(prompt_script.contains("@krosnaArgs --settings $env:KROSNA_CLAUDE_SETTINGS"));
+        let version_script = powershell_agent_command(true, false, false, true, "resume abc");
+        assert_eq!(version_script, "& $env:KROSNA_AGENT_ENTRY --version; exit $LASTEXITCODE");
     }
     #[test]
     #[ignore = "requires locally installed agent CLIs"]

@@ -340,7 +340,14 @@ impl Workbench {
     }
 
     fn t(&self, key: &str) -> String {
-        self.labels[key].as_str().expect("translation").to_owned()
+        self.labels[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                eprintln!("Missing native translation: {key}");
+                style::locale(1)[key].as_str().unwrap_or(key).to_owned()
+            })
     }
     fn navigate(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !path.starts_with(&self.project.root) {
@@ -648,7 +655,7 @@ impl Workbench {
             return;
         }
         if self.chrome.launch.is_some() {
-            if self.launcher_key(k, cx) {
+            if self.launcher_key(k, w, cx) {
                 cx.stop_propagation();
                 w.prevent_default();
             }
@@ -737,6 +744,8 @@ impl Workbench {
             if !w.has_active_prompt() {
                 if matches!(kind, shell::Popup::Session(_) | shell::Popup::Tab(..) | shell::Popup::File | shell::Popup::GitFile | shell::Popup::AuxTab(_)) {
                     self.context_menu_key(kind, k, w, cx);
+                } else if kind == shell::Popup::AuxOverflow {
+                    self.aux_overflow_key(k, cx);
                 } else if kind == shell::Popup::Projects {
                     self.project_menu_key(&k.key, cx);
                 } else if k.key == "escape" {
@@ -860,7 +869,9 @@ fn main() -> std::io::Result<()> {
                     }
                     if smoke {
                         // 临时库的首次引导会拦截快捷命令和语音测试的键鼠事件。
-                        if std::env::var_os("KROSNA_SMOKE_COMMANDS").is_some()
+                        if std::env::var_os("KROSNA_SMOKE_PROJECT_MENU").is_some()
+                            || std::env::var_os("KROSNA_SMOKE_IMPORT").is_some()
+                            || std::env::var_os("KROSNA_SMOKE_COMMANDS").is_some()
                             || std::env::var_os("KROSNA_SMOKE_VOICE").is_some()
                         {
                             this.onboarding.hydrate(true);

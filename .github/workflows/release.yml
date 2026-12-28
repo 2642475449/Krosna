@@ -38,6 +38,9 @@ jobs:
             throw "Tag ${{ github.ref_name }} does not match package.json ($packageVersion) and crates/gpui-shell/Cargo.toml ($cargoVersion)."
           }
 
+      - name: Test native workspace and localized resources
+        run: cargo +1.100.1 test --locked --manifest-path crates/gpui-shell/Cargo.toml --no-default-features --bin krosna-native
+
       - name: Install NSIS
         shell: pwsh
         run: choco install nsis --no-progress -y

@@ -90,8 +90,36 @@ fn sort_projects(projects: &mut [MonitoredProject]) {
     });
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Filter {
+    Waiting,
+    Error,
+    Running,
+    Completed,
+}
+
+impl Filter {
+    fn of(activity: CliActivity) -> Self {
+        match activity {
+            CliActivity::WaitingInput | CliActivity::Permission => Self::Waiting,
+            CliActivity::Error => Self::Error,
+            CliActivity::Starting | CliActivity::Running => Self::Running,
+            CliActivity::Completed { .. } => Self::Completed,
+        }
+    }
+
+    fn apply(self, projects: &mut Vec<MonitoredProject>) {
+        projects.retain_mut(|project| {
+            project.tasks.retain(|task| {
+                task.feedback.is_some_and(|f| Self::of(f.activity) == self)
+            });
+            !project.tasks.is_empty()
+        });
+    }
+}
+
 fn stat_pill(t: crate::style::Theme, color: Option<Rgba>, count: usize, unit: String) -> Div {
-    let (bg, border, fg) = match color {
+    let (bg, border, dot) = match color {
         Some(c) => (Rgba { a: 0.12, ..c }, Rgba { a: 0.28, ..c }, c),
         None => (t.hover, t.border, t.muted),
     };
@@ -105,7 +133,8 @@ fn stat_pill(t: crate::style::Theme, color: Option<Rgba>, count: usize, unit: St
         .border_color(border)
         .text_size(px(11.))
         .line_height(px(16.))
-        .text_color(fg)
+        .text_color(t.text)
+        .when(color.is_some(), |d| d.child(div().size(px(6.)).rounded_full().bg(dot)))
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -306,60 +335,79 @@ impl Workbench {
 
     pub(super) fn task_monitor_body(&self, embedded: bool, cx: &Context<Self>) -> Div {
         let t = self.theme;
-        let projects = self.collect_monitored_projects(cx);
+        let mut projects = self.collect_monitored_projects(cx);
         let summary = summarize(&projects);
-
+        let filter = self.chrome.docks.monitor_filter;
         let mut summary_bar = row()
             .flex_wrap()
+            .flex_none()
             .gap(px(6.))
             .px_3()
             .py_2()
-            .when(!embedded, |d| d.border_b_1().border_color(t.card_border))
-            .child(stat_pill(
-                t,
-                None,
-                summary.projects,
-                self.tm_label("projectsUnit"),
-            ));
-        if summary.running > 0 {
-            summary_bar = summary_bar.child(stat_pill(
-                t,
-                Some(t.accent),
-                summary.running,
-                self.tm_label("runningUnit"),
-            ));
-        }
-        if summary.waiting > 0 {
-            summary_bar = summary_bar.child(stat_pill(
-                t,
-                Some(t.yellow),
+            .when(!embedded, |d| d.border_b_1().border_color(t.card_border));
+        for (kind, count, unit, color) in [
+            (None, summary.projects, "projectsUnit", None),
+            (
+                Some(Filter::Waiting),
                 summary.waiting,
-                self.tm_label("waitingUnit"),
-            ));
-        }
-        if summary.error > 0 {
-            summary_bar = summary_bar.child(stat_pill(
-                t,
-                Some(t.remove),
+                "waitingUnit",
+                Some(t.yellow),
+            ),
+            (
+                Some(Filter::Error),
                 summary.error,
-                self.tm_label("errorUnit"),
-            ));
-        }
-        if summary.completed > 0 {
-            summary_bar = summary_bar.child(stat_pill(
-                t,
-                Some(t.green),
+                "errorUnit",
+                Some(t.remove),
+            ),
+            (
+                Some(Filter::Running),
+                summary.running,
+                "runningUnit",
+                Some(t.accent),
+            ),
+            (
+                Some(Filter::Completed),
                 summary.completed,
-                self.tm_label("completedUnit"),
-            ));
+                "completedUnit",
+                Some(t.green),
+            ),
+        ] {
+            if count == 0 && kind.is_some() && filter != kind {
+                continue;
+            }
+            let selected = filter == kind;
+            let hint = if kind.is_none() || selected {
+                self.tm_label("showAll")
+            } else {
+                self.tm_label("filterBy")
+                    .replace("{{status}}", &self.tm_label(unit))
+            };
+            summary_bar = summary_bar.child(
+                stat_pill(t, color, count, self.tm_label(unit))
+                    .id(unit)
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(t.active).border_color(t.accent))
+                    .hover(move |s| s.border_color(t.accent))
+                    .tooltip(tip(hint, t))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.chrome.docks.monitor_filter = if selected { None } else { kind };
+                        cx.notify();
+                    })),
+            );
+        }
+        if let Some(filter) = filter {
+            filter.apply(&mut projects);
         }
 
         let mut body = col()
-            .id(if embedded {
-                "aux-task-monitor-projects"
-            } else {
-                "task-monitor-projects"
-            })
+            .id((
+                if embedded {
+                    "aux-task-monitor-projects"
+                } else {
+                    "task-monitor-projects"
+                },
+                filter.map_or(0, |f| f as usize + 1),
+            ))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -367,7 +415,21 @@ impl Workbench {
             .py_2()
             .gap_3();
 
-        if projects.is_empty() {
+        if projects.is_empty() && filter.is_some() {
+            body = body.child(
+                col()
+                    .gap_2()
+                    .p_2()
+                    .child(ui::muted(t, self.tm_label("noMatches")))
+                    .child(
+                        ui::toggle_button(t, "monitor-reset", self.tm_label("showAll"), false)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.chrome.docks.monitor_filter = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        } else if projects.is_empty() {
             body = body.child(
                 div()
                     .px_2()
@@ -379,8 +441,10 @@ impl Workbench {
         }
 
         for (pi, project) in projects.into_iter().enumerate() {
-            let mut section = col();
+            let mut section = col().flex_none();
             let mut header = row()
+                .id(("monitor-project", pi))
+                .tooltip(tip(project.root.display().to_string(), t))
                 .h(px(28.))
                 .px_2()
                 .gap_2()
@@ -863,6 +927,14 @@ mod tests {
         assert_eq!(projects[0].name, "Alpha");
         assert_eq!(projects[1].name, "zeta");
 
+        for filter in [Filter::Running, Filter::Waiting, Filter::Completed, Filter::Error] {
+            let mut visible = projects.clone();
+            filter.apply(&mut visible);
+            assert_eq!(visible.len(), 1);
+            assert_eq!(visible[0].tasks.len(), 1);
+            assert_eq!(Filter::of(visible[0].tasks[0].feedback.expect("feedback").activity), filter);
+        }
+        assert_eq!(Filter::of(CliActivity::Permission), Filter::Waiting);
         let summary = summarize(&projects);
         assert_eq!(
             summary,

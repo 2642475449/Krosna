@@ -142,7 +142,11 @@ fn local_upstream_uses_only_the_tracked_branch() {
     )
     .expect("config");
     run(&root, &["commit", "--allow-empty", "-m", "next"]).expect("next");
+    let pending = inspect(&root).expect("status bar before push");
+    assert_eq!((pending.ahead, pending.behind), (1, 0));
     apply(&root, Action::Push);
+    let pushed = inspect(&root).expect("status bar after push");
+    assert_eq!((pushed.ahead, pushed.behind), (0, 0));
     apply(&root, Action::Fetch);
     apply(&root, Action::Pull);
     assert_eq!(
@@ -488,7 +492,11 @@ fn discard_restores_modified_and_deleted_files_and_preserves_staged_index() -> R
         .find(|c| !c.staged && c.path == "other.txt" && c.code == 'M')
         .cloned()
         .expect("modified change");
-    execute(&root, &Action::Discard(mod_change), &s.stamp)?;
+    execute(
+        &root,
+        &Action::Discard(discard_digest(&root, &mod_change)?, mod_change),
+        &s.stamp,
+    )?;
     assert_eq!(fs::read_to_string(&tracked).map_err(error)?, "base\n");
     assert!(inspect(&root)?.changes.is_empty());
 
@@ -502,8 +510,8 @@ fn discard_restores_modified_and_deleted_files_and_preserves_staged_index() -> R
         .cloned()
         .expect("deleted change");
     assert_eq!(del_change.code, 'D');
-    assert_eq!(Action::Discard(del_change.clone()).label(), "gitRestoreFile");
-    execute(&root, &Action::Discard(del_change), &s.stamp)?;
+    assert_eq!(Action::Discard(discard_digest(&root, &del_change)?, del_change.clone()).label(), "gitRestoreFile");
+    execute(&root, &Action::Discard(discard_digest(&root, &del_change)?, del_change), &s.stamp)?;
     assert_eq!(fs::read_to_string(&deleted_file).map_err(error)?, "original\n");
     assert!(inspect(&root)?.changes.is_empty());
 
@@ -525,14 +533,25 @@ fn discard_restores_modified_and_deleted_files_and_preserves_staged_index() -> R
         .cloned()
         .expect("unstaged change");
     assert_eq!(
-        execute(&root, &Action::Discard(staged_change), &s.stamp),
+        execute(&root, &Action::Discard([0; 32], staged_change), &s.stamp),
         Err("stale".into())
     );
     assert_eq!(
-        execute(&root, &Action::Discard(unstaged_change.clone()), "bad-stamp"),
+        execute(
+            &root,
+            &Action::Discard(
+                discard_digest(&root, &unstaged_change)?,
+                unstaged_change.clone()
+            ),
+            "bad-stamp"
+        ),
         Err("stale".into())
     );
-    execute(&root, &Action::Discard(unstaged_change), &s.stamp)?;
+    execute(
+        &root,
+        &Action::Discard(discard_digest(&root, &unstaged_change)?, unstaged_change),
+        &s.stamp,
+    )?;
     assert_eq!(fs::read_to_string(&tracked).map_err(error)?, "staged\n");
     let after = inspect(&root)?;
     assert_eq!(after.changes.len(), 1);
@@ -556,7 +575,11 @@ fn discard_restores_deleted_file_on_unborn_branch_from_index() -> Result<(), Str
         .find(|c| !c.staged && c.path == "sub/item.txt" && c.code == 'D')
         .cloned()
         .expect("deleted change");
-    execute(&root, &Action::Discard(del_change), &s.stamp)?;
+    execute(
+        &root,
+        &Action::Discard(discard_digest(&root, &del_change)?, del_change),
+        &s.stamp,
+    )?;
     assert_eq!(fs::read_to_string(&file).map_err(error)?, "idx\n");
     Ok(())
 }
@@ -582,7 +605,7 @@ fn discard_rejects_conflict_and_untracked_escape() -> Result<(), String> {
     let conflict_change = s.changes[0].clone();
     assert_eq!(conflict_change.code, 'U');
     assert_eq!(
-        execute(&root, &Action::Discard(conflict_change), &s.stamp),
+        execute(&root, &Action::Discard([0; 32], conflict_change), &s.stamp),
         Err("conflicts".into())
     );
     Ok(())
@@ -601,7 +624,34 @@ fn discard_untracked_file_moves_to_trash() -> Result<(), String> {
         .find(|c| !c.staged && c.path == "temp-untracked.txt" && c.code == 'A')
         .cloned()
         .expect("untracked change");
-    execute(&root, &Action::Discard(untracked), &s.stamp)?;
+    execute(
+        &root,
+        &Action::Discard(discard_digest(&root, &untracked)?, untracked),
+        &s.stamp,
+    )?;
     assert!(!file.exists());
+    Ok(())
+}
+
+#[test]
+fn discard_rejects_later_edits_in_nested_project() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let project = root.join("sub");
+    fs::create_dir(&project).map_err(error)?;
+    let file = project.join("audit.txt");
+    fs::write(&file, "base").map_err(error)?;
+    run(&root, &["add", "sub/audit.txt"])?;
+    run(&root, &["commit", "-m", "base"])?;
+    fs::write(&file, "first edit").map_err(error)?;
+    let s = inspect(&project)?;
+    let c = s.changes[0].clone();
+    let action = Action::Discard(discard_digest(&s.root, &c)?, c.clone());
+    fs::write(&file, "newer edit").map_err(error)?;
+    assert_eq!(execute(&project, &action, &s.stamp), Err("stale".into()));
+    assert_eq!(fs::read_to_string(&file).map_err(error)?, "newer edit");
+    assert_eq!(
+        crate::tools::git_panel::repo_entry_path(&s.root, &c.path),
+        file
+    );
     Ok(())
 }

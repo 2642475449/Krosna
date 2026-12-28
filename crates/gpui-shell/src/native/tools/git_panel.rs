@@ -354,11 +354,11 @@ impl Workbench {
                                     | Action::Sync
                                     | Action::Commit { mode: CommitMode::Sync, .. }
                                     | Action::Resolve(..)
-                                    | Action::Discard(_)
+                                    | Action::Discard(..)
                             ) {
                                 this.refresh_project_files(cx);
                             }
-                            if let Action::Discard(ref change) = action {
+                            if let Action::Discard(_, ref change) = action {
                                 let path = repo_entry_path(&root, &change.path);
                                 if let Some(ed) = this.editors.open.get_mut(&path) {
                                     ed.refresh();
@@ -648,6 +648,43 @@ impl Workbench {
             self.toast(crate::ui::Toast::Error, msg, cx);
             return;
         }
+        let root = repo.root.clone();
+        let stamp = repo.stamp.clone();
+        let epoch = self.epoch;
+        let target = change.clone();
+        self.tools.git_busy = true;
+        cx.notify();
+        let task = cx.background_spawn(async move { git::discard_digest(&root, &target) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                this.tools.git_busy = false;
+                cx.notify();
+                if this.chrome.confirm.is_some()
+                    || this.chrome.close_dialog.is_some()
+                    || !this.tools.git.as_ref().is_some_and(|r| r.stamp == stamp)
+                {
+                    return;
+                }
+                match result {
+                    Ok(digest) => this.show_discard_dialog(change, digest, stamp, cx),
+                    Err(e) => this.toast(crate::ui::Toast::Error, this.translated_error(&e), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_discard_dialog(
+        &mut self,
+        change: git::Change,
+        digest: [u8; 32],
+        stamp: String,
+        cx: &mut Context<Self>,
+    ) {
         let (title_key, body_key, ok_key, tone) = match change.code {
             'D' => (
                 "gitRestoreFile",
@@ -673,7 +710,6 @@ impl Workbench {
         let cancel = self.t("cancel");
         let ok = self.t(ok_key);
         let epoch = self.epoch;
-        let stamp = repo.stamp.clone();
         self.show_confirm(
             title,
             Some(detail),
@@ -684,8 +720,9 @@ impl Workbench {
                 if this.epoch != epoch || this.tools.git_busy {
                     return;
                 }
-                if this.tools.git.as_ref().is_some_and(|s| s.stamp == stamp) {
-                    this.git_run(Action::Discard(change), cx);
+                if let Some(repo) = this.tools.git.as_ref().filter(|s| s.stamp == stamp) {
+                    let root = repo.root.clone();
+                    this.git_run_at(root, Action::Discard(digest, change), cx);
                 } else {
                     this.toast(crate::ui::Toast::Info, this.translated_error("stale"), cx);
                 }

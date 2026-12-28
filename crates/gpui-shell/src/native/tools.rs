@@ -56,6 +56,7 @@ pub(super) struct Tools {
     pub(crate) search_index: settings::SearchIndexState,
     fetch_timer: Option<gpui::Task<()>>,
     pub(super) pref_scroll: gpui::ScrollHandle,
+    pref_nav: gpui::ScrollHandle,
     pub(super) pref_viewport: gpui::Size<gpui::Pixels>,
     pub(crate) pref_menu: Option<&'static str>,
     pub(crate) prefs: &'static str,
@@ -202,6 +203,7 @@ impl Tools {
             search_index: settings::SearchIndexState::new(theme, cx),
             fetch_timer: None,
             pref_scroll: Default::default(),
+            pref_nav: Default::default(),
             pref_viewport: Default::default(),
             pref_menu: None,
             prefs: "general",
@@ -407,6 +409,8 @@ impl Workbench {
         ]
         .into_iter()
         .chain(&self.voice.fields)
+        .chain(self.agent_panel.extra_input.as_ref())
+        .chain(self.agent_panel.preset_name_input.as_ref())
         .find(|field| field.focus_handle(cx).is_focused(w))
     }
 
@@ -465,6 +469,13 @@ impl Workbench {
                 }
                 _ => return false,
             }
+        }
+        if self.tools.page == Some(Command::Settings)
+            && self.tools.pref_menu.is_none()
+            && !self.settings_modal_open()
+            && self.settings_search_key(k, w, cx)
+        {
+            return true;
         }
         if k.key == "escape" {
             if self.tools.page == Some(Command::Settings) && self.tools.pref_menu.take().is_some() {

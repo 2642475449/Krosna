@@ -523,7 +523,7 @@ impl Workbench {
                         m.close(pane, i);
                         this.changed(cx);
                         if this.editors.exit.is_none() && !ed.pending_tabs.is_empty() {
-                            this.close_menu_tabs(pane, std::mem::take(&mut ed.pending_tabs), w, cx);
+                            this.close_menu_tabs(pane, std::mem::take(&mut ed.pending_tabs), cx);
                         }
                     }
                 }

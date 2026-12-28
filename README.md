@@ -3,7 +3,7 @@
   Krosna
 </h1>
 
-> 项目已由 **Termflow** 更名为 **Krosna**。新版使用 GitHub Releases 自动更新；旧更新域名仅作为兼容入口。首次启动会复制旧版应用数据、迁移前端缓存键和旧项目配置，保留原始数据供回退。升级前请关闭旧版应用；本地项目目录更名后，请从新路径重新打开项目。
+> 项目已由 **Termflow** 更名为 **Krosna**。在其他项目中打开「设置 → 数据与隐私 → 旧版数据迁移」，扫描并按项目导入。旧版数据库只读，工作区再次保存前可撤销导入。
 
 <p align="center">
   简体中文 | <a href="README.en-US.md">English</a> | <a href="README.ja-JP.md">日本語</a>
@@ -15,12 +15,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Tauri_2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2">
-  <img src="https://img.shields.io/badge/React_19-61DAFB?style=flat-square&logo=react&logoColor=white" alt="React 19">
   <img src="https://img.shields.io/badge/Rust-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows">
-  <img src="https://img.shields.io/badge/v1.8.22-blue?style=flat-square" alt="Version">
 </p>
 
 <p align="center">
@@ -44,7 +40,7 @@ Krosna 原生支持以下 CLI 智能体：
 
 ## 简介
 
-**Krosna** 是一款基于 Tauri 2 构建、面向终端的 CLI 智能体工作台。它将多种 CLI 智能体的命令行体验组织到统一的本地图形界面中，让项目、会话、终端与 Git 工作流保持在同一个上下文里。
+**Krosna** 是一款基于 GPUI 构建、面向终端的 CLI 智能体工作台。它将多种 CLI 智能体的命令行体验组织到统一的本地图形界面中，让项目、会话、终端与 Git 工作流保持在同一个上下文里。
 
 核心特性：
 - 🤖 **多智能体与多会话**：按项目组织不同智能体的多个会话
@@ -60,33 +56,9 @@ Krosna 原生支持以下 CLI 智能体：
 
 ## 项目快捷命令
 
-项目级快捷命令保存在项目根目录的 `.krosna/quick-commands.json`，终端命令和智能体提示都使用这个文件。首次打开项目时，已有的本机项目命令会自动迁移；全局命令仍保存在本机。
+项目级快捷命令保存在项目根目录的 `.krosna/quick-commands.json`，终端命令和智能体提示都使用这个文件。在「旧版数据迁移」中选择旧版全局命令，检查内容后保存到当前项目。文件可能被 Git 跟踪，请勿写入密钥。
 
-将该文件随项目一起复制到其他电脑，或提交到 Git，即可恢复项目快捷命令，无需保持相同的项目路径。终端命令以当前项目目录为工作目录，建议使用相对路径。打开项目或重新聚焦窗口时会读取配置；编辑、删除命令也会更新文件。
-
-## 项目启动组合
-
-标题栏的“项目启动组合”支持编辑、保存和运行 `.krosna/launchers.json`，一次打开多个普通终端。先选择组合查看目录与命令，再点击运行；打开项目或保存配置不会执行命令。终端使用本机默认 Shell，配置里的命令需与该 Shell 兼容。
-
-```json
-{
-  "version": 1,
-  "launchers": [
-    {
-      "id": "dev",
-      "name": "开发环境",
-      "terminals": [
-        { "title": "前端", "directory": ".", "command": "pnpm dev" },
-        { "title": "Rust 检查", "directory": "src-tauri", "command": "cargo check" }
-      ]
-    }
-  ]
-}
-```
-
-`directory` 必须是项目内已存在的相对目录，根目录用 `.`；`command` 留空则只打开终端。配置版本为 1，最多 40 个组合，每组 1–12 个终端，组合 ID 必须唯一。运行前会检查整组目录；启动失败时会关闭本次创建的终端，已执行命令的外部效果无法回滚。
-
-`.krosna/quick-commands.json` 与 `.krosna/launchers.json` 可以提交 Git；个人本机文件约定放在 `.krosna/local/` 并加入各项目的 `.gitignore`（本仓库已配置）。标签页与分屏状态继续保存在本机，不提供 `workspaces.json`，也不在这里配置项目默认智能体或智能体启动参数。`AGENTS.md`、`CLAUDE.md` 保留原位置。
+将该文件随项目一起复制到其他电脑，或提交到 Git，即可恢复项目快捷命令，无需保持相同的项目路径。终端命令以当前项目目录为工作目录，建议使用相对路径。打开项目或快捷命令列表时会读取配置；编辑、删除命令也会更新文件。
 
 ## 为什么开源
 
@@ -105,41 +77,17 @@ Krosna 最初是为了做一款符合自己使用习惯的应用。在功能与�
 
 其他基础能力包括会话持久化、自定义标题栏与无边框窗口控制、深色/浅色/跟随系统主题，以及简体中文、英文和日语界面。
 
-## 技术栈
+## 本地开发
 
-| 层级 | 技术 | 用途 |
-|------|------|------|
-| 框架 | Tauri 2 | 跨平台桌面应用框架 |
-| 后端 | Rust + portable-pty | PTY 终端模拟、进程管理 |
-| 前端 | React 19 + TypeScript 7 | UI 渲染 |
-| 终端 | xterm.js | 浏览器端终端模拟器 |
-| 状态管理 | Zustand + persist | 全局状态 + 本地持久化 |
-| UI 组件 | Ant Design 6 | 按钮、弹窗、标签等 |
-| 样式 | Tailwind CSS 4 + CSS 变量 | Vite 插件、原子化样式 + 主题系统 |
-| 构建 | Vite 6 | 前端构建工具 |
-| 国际化 | i18next | 多语言支持（简体中文/英文/日语） |
-| 代码编辑器 | Monaco Editor | 代码查看与编辑（Geist Mono 字体） |
-| 图表渲染 | Mermaid | Git 提交历史图表 |
-| 数据库 | sql.js / rusqlite | 前后端数据存储 |
-| 语音识别 | MiMo + DashScope ASR | 语音输入转文字 |
-| Git 操作 | libgit2 (git2-rs) | Git 仓库操作 |
-| HTTP 客户端 | reqwest | 后端网络请求 |
+Windows x64 · Rust 1.100.1 · [GPUI](https://www.gpui.rs/) · portable-pty · vt100 · SQLite · git2
 
-## 致谢
+在仓库根目录运行
 
-Krosna 使用了以下优秀的开源项目：
-
-- [Tauri](https://tauri.app/) - 跨平台桌面应用框架
-- [React](https://react.dev/) - UI 渲染库
-- [xterm.js](https://xtermjs.org/) - 浏览器端终端模拟器
-- [Ant Design](https://ant.design/) - UI 组件库
-- [Zustand](https://zustand-demo.pmnd.rs/) - 状态管理库
-- [Vite](https://vitejs.dev/) - 前端构建工具
-- [i18next](https://www.i18next.com/) - 国际化框架
-- [Monaco Editor](https://microsoft.github.io/monaco-editor/) - 代码编辑器
-- [Mermaid](https://mermaid-js.github.io/) - 图表渲染库
-- [Geist Mono](https://vercel.com/font) - 等宽字体
-- [reqwest](https://github.com/seanmonstar/reqwest) - Rust HTTP 客户端
+```sh
+pnpm preview:gpui-native
+pnpm test
+pnpm build
+```
 
 ## 许可证
 

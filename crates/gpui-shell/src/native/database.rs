@@ -13,6 +13,7 @@ use std::{
 
 pub(crate) mod clipboard;
 pub(crate) mod general;
+pub(crate) mod migration;
 pub(crate) mod archives;
 pub(crate) mod search_index;
 pub(super) mod projects;
@@ -356,6 +357,7 @@ impl Database {
             project TEXT PRIMARY KEY, value TEXT NOT NULL
         )").map_err(error)?;
         let database = Self(db);
+        database.journal()?;
         database.init_attention(crate::hook_ingest_core::now_ms())?;
         Ok(database)
     }
@@ -473,6 +475,21 @@ impl Database {
         // 同项目的旧窗口不得覆盖其他实例已写入的新快照。
         let tx = rusqlite::Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)
             .map_err(error)?;
+        let revision = Self::write_revision(&tx, key, json, project.revision)?;
+        // 新版本已写入，撤销不再安全。不要长期保留已删除会话的副本。
+        tx.execute("DELETE FROM native_imports WHERE project=?1", [key])
+            .map_err(error)?;
+        tx.commit().map_err(error)?;
+        project.revision = Some(revision);
+        Ok(())
+    }
+
+    fn write_revision(
+        tx: &Connection,
+        key: &str,
+        json: &str,
+        expected: Option<i64>,
+    ) -> Result<i64, String> {
         let current: Option<i64> = tx
             .query_row(
                 "SELECT updated_at_ms FROM workspace_recovery WHERE project_path=?1",
@@ -481,7 +498,7 @@ impl Database {
             )
             .optional()
             .map_err(error)?;
-        if current != project.revision {
+        if current != expected {
             return Err("WORKSPACE_CONFLICT".into());
         }
         let latest: i64 = tx
@@ -496,10 +513,8 @@ impl Database {
             .map_err(error)?
             .as_millis() as i64;
         let revision = now.max(latest.checked_add(1).ok_or("INVALID_REVISION")?);
-        store::write(&tx, key, json, revision).map_err(error)?;
-        tx.commit().map_err(error)?;
-        project.revision = Some(revision);
-        Ok(())
+        store::write(tx, key, json, revision).map_err(error)?;
+        Ok(revision)
     }
 }
 

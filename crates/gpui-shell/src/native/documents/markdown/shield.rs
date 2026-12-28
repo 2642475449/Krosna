@@ -176,7 +176,7 @@ fn static_badge_decodes_segments_and_ignores_unknown_icons() {
 }
 
 #[test]
-fn readme_badges_have_local_icons_and_version() {
+fn native_readme_badges_and_legacy_icons() {
     let root = std::path::Path::new(".");
     let doc = super::markdown(include_str!("../../../../../../README.md"), root, root);
     let badges: Vec<_> = doc
@@ -187,11 +187,19 @@ fn readme_badges_have_local_icons_and_version() {
             _ => None,
         })
         .collect();
-    assert!(badges.len() >= 6);
-    assert!(badges[..5].iter().all(|s| s.square && s.logo.is_some()));
-    assert_eq!(badges[0].text.as_ref(), "Tauri 2");
-    assert_eq!(badges[1].color, 0x61dafb);
-    assert!(badges[5].text.starts_with('v'));
+    assert!(badges.len() >= 2);
+    assert!(badges[..2].iter().all(|s| s.square && s.logo.is_some()));
+    assert_eq!(badges[0].text.as_ref(), "Rust");
+    assert_eq!(badges[1].color, 0x0078d6);
+
+    // 保留旧技术栈徽章的离线渲染覆盖，不要求当前说明文档继续使用旧徽章。
+    let legacy = ["Tauri_2-24C8DB?style=flat-square&logo=tauri",
+        "React_19-61DAFB?style=flat-square&logo=react",
+        "TypeScript-3178C6?style=flat-square&logo=typescript"];
+    for badge in legacy {
+        let shield = Shield::parse(&format!("https://img.shields.io/badge/{badge}")).expect("legacy badge");
+        assert!(shield.square && shield.logo.is_some());
+    }
     let md = super::markdown(
         "![Version](https://img.shields.io/badge/v2.0-blue)",
         root,

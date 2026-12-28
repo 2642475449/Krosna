@@ -266,6 +266,33 @@ fn loading_icon(size: f32, color: Rgba) -> impl IntoElement {
 }
 
 impl Workbench {
+    pub(crate) fn git_branch_label(&self, repo: &git::Snapshot) -> String {
+        if repo.branch.is_empty() {
+            self.t("gitDetached")
+        } else {
+            repo.branch.clone()
+        }
+    }
+
+    pub(crate) fn git_branch_counts(&self, cx: &gpui::App) -> Option<Div> {
+        let repo = self.tools.git.as_ref()?;
+        let (ahead, behind) = (repo.ahead, repo.behind);
+        let t = self.theme;
+        (ahead > 0 || behind > 0).then(|| {
+            ui::row()
+                .flex_shrink_0()
+                .gap(px(3.))
+                .font_family(sidebar_mono(cx))
+                .text_size(px(tokens::TEXT_MICRO))
+                .when(ahead > 0, |d| {
+                    d.child(div().text_color(t.add).child(format!("↑{ahead}")))
+                })
+                .when(behind > 0, |d| {
+                    d.child(div().text_color(t.remove).child(format!("↓{behind}")))
+                })
+        })
+    }
+
     pub(crate) fn branch_manager(&mut self, cx: &mut Context<Self>) {
         self.tools.section = Section::Branches;
         self.tools.page = None;
@@ -444,20 +471,10 @@ impl Workbench {
                     }
                 }),
             );
-        let branch = state.git.as_ref().map_or_else(
-            || self.t("git"),
-            |repo| {
-                if repo.branch.is_empty() {
-                    self.t("gitDetached")
-                } else {
-                    repo.branch.clone()
-                }
-            },
-        );
-        let (ahead, behind) = state
+        let branch = state
             .git
             .as_ref()
-            .map_or((0, 0), |repo| (repo.ahead, repo.behind));
+            .map_or_else(|| self.t("git"), |repo| self.git_branch_label(repo));
         let branch_open = matches!(
             self.chrome.menu,
             Some((crate::shell::Popup::Branches { above_status: false }, ..))
@@ -497,21 +514,7 @@ impl Workbench {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(branch),
                         )
-                        .when(ahead > 0 || behind > 0, |d| {
-                            d.child(
-                                ui::row()
-                                    .flex_shrink_0()
-                                    .gap(px(3.))
-                                    .font_family(mono)
-                                    .text_size(px(tokens::TEXT_MICRO))
-                                    .when(ahead > 0, |d| {
-                                        d.child(div().text_color(t.add).child(format!("↑{ahead}")))
-                                    })
-                                    .when(behind > 0, |d| {
-                                        d.child(div().text_color(t.remove).child(format!("↓{behind}")))
-                                    }),
-                            )
-                        })
+                        .children(self.git_branch_counts(cx))
                         .child(div().flex_shrink_0().text_color(t.muted).child(
                             symbol(if branch_open { "up" } else { "down" }, CHEVRON)
                         ))
@@ -679,6 +682,7 @@ impl Workbench {
         }
         let staged_count = repo.changes.iter().filter(|c| c.staged).count();
         let total_count = repo.changes.len();
+        let (ahead, behind) = (repo.ahead, repo.behind);
         let choice = Choice::primary(repo);
         let draft = self.commit_input().read(cx).text();
         let enabled = choice.action(repo, state.git_busy, &draft).is_some();

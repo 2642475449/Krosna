@@ -363,6 +363,9 @@ impl Workbench {
                 this.tools.pref_menu = None;
                 this.agent_panel.details = (!update_visible).then_some(i);
                 this.agent_panel.show_commands = false;
+                if !update_visible {
+                    this.sync_agent_detail_inputs(i, cx);
+                }
                 if !update_visible && task_label.is_none() {
                     this.prepare_update(i, UpgradeIntent::Preview, cx);
                 }
@@ -402,6 +405,9 @@ impl Workbench {
                 this.agent_panel.details = (!active).then_some(i);
                 this.agent_panel.show_commands = !installed;
                 this.agent_panel.copied = None;
+                if !active {
+                    this.sync_agent_detail_inputs(i, cx);
+                }
                 cx.notify();
             };
             let line = row_base()
@@ -639,9 +645,9 @@ impl Workbench {
                     gpui::Bounds::new(gpui::point(px(-78.), px(-6.)), gpui::size(px(78.), px(64.)));
                 let popup = ui::popup_surface(t)
                     .relative()
-                    .w(px(468.))
+                    .w(px(500.))
                     .rounded(px(10.))
-                    .max_h(px((height - 96.).clamp(140., 560.)))
+                    .max_h(px((height - 96.).clamp(140., 620.)))
                     .id(("agent-details", i))
                     .overflow_y_scroll()
                     .when((active && self.tools.pref_menu.is_none()) || choosing, |d| {
@@ -702,6 +708,12 @@ impl Workbench {
         let key = f.0;
         let opts = &self.labels["options"];
         let name = |v: &str| {
+            if f.0 == "effort" && v == "persistent" {
+                return opts["effortPersistent"]
+                    .as_str()
+                    .unwrap_or("∞ Persistent")
+                    .to_owned();
+            }
             let suffix = match v {
                 "inherit" => "Inherit",
                 "accept-edits" | "accept_edits" | "acceptEdits" => "AcceptEdits",
@@ -778,7 +790,49 @@ impl Workbench {
         let agent = ORDER[i];
         let p = &self.agent_panel;
         let opts = p.options(agent);
-        let yolo = p.yolo(agent);
+        let mode = p.permission_mode(agent);
+        let live_extra = p
+            .extra_input
+            .as_ref()
+            .filter(|_| p.extra_input_index == Some(i))
+            .map(|inp| inp.read(cx).text())
+            .unwrap_or_else(|| p.extra_args(agent).to_owned());
+        let resolved = crate::agent_options::resolve_launch(agent, mode, &opts, &live_extra, 0);
+        let opt_labels = &self.labels["options"];
+        let tr_opt = |k: &str| opt_labels[k].as_str().unwrap_or(k).to_owned();
+        let mode_label = |m: crate::agent_options::PermissionMode| -> String {
+            opt_labels["permissionModes"][m.key()]
+                .as_str()
+                .unwrap_or(m.key())
+                .to_owned()
+        };
+        let preset_name = |pr: &crate::agent_options::LaunchPreset| -> String {
+            if pr.builtin {
+                opt_labels["presetsBuiltin"][pr.name.as_str()]
+                    .as_str()
+                    .unwrap_or(&pr.name)
+                    .to_owned()
+            } else {
+                pr.name.clone()
+            }
+        };
+        let notice_text = |n: &crate::agent_options::ArgNotice| -> String {
+            let raw = opt_labels["notices"][n.key]
+                .as_str()
+                .unwrap_or(n.key)
+                .replace("{{detail}}", &n.detail);
+            if let Some(prev) = &n.previous {
+                raw.replace("{{previous}}", prev)
+            } else {
+                raw
+            }
+        };
+        let source_label = |s: crate::agent_options::ArgSource| -> String {
+            opt_labels["argSources"][s.key()]
+                .as_str()
+                .unwrap_or(s.key())
+                .to_owned()
+        };
         let subtitle = if r.installed {
             format!(
                 "{} · {}",
@@ -910,41 +964,308 @@ impl Workbench {
                     ),
                 ),
             );
-            if configurable(agent) {
-                let permission = match agent {
-                    Agent::Antigravity => {
-                        label(&self.labels["options"]["antigravitySkipPermissions"])
+            let presets = p.all_presets(agent);
+            let active_preset_id = p.active_preset(agent);
+            let dirty = p.is_preset_dirty(agent, mode, &opts, &live_extra);
+            let active_is_custom = active_preset_id
+                .is_some_and(|id| p.custom_preset(agent, id).is_some());
+            if !presets.is_empty() {
+                let mut preset_actions = row().gap_1().flex_none();
+                if dirty && active_is_custom {
+                    preset_actions = preset_actions.child(
+                        ui::button(
+                            t,
+                            "cli-update-preset",
+                            ui::ButtonVariant::Secondary,
+                            ui::ControlSize::Compact,
+                            tr_opt("presetUpdate"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_custom_preset(i, cx);
+                        })),
+                    );
+                }
+                if !p.adding_preset {
+                    preset_actions = preset_actions.child(
+                        ui::button(
+                            t,
+                            "cli-new-preset",
+                            ui::ButtonVariant::Ghost,
+                            ui::ControlSize::Compact,
+                            tr_opt("presetNew"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let theme = this.theme;
+                            let ph = this.labels["options"]["presetNamePlaceholder"]
+                                .as_str()
+                                .unwrap_or("Preset name")
+                                .to_owned();
+                            let inp = cx.new(|cx| {
+                                let mut v = crate::input::Input::new(theme, "", cx);
+                                v.font_size = 12.;
+                                v.height = Some(28.);
+                                v.set_max_len(Some(40));
+                                v.placeholder = ph;
+                                v
+                            });
+                            this.agent_panel.preset_name_input = Some(inp);
+                            this.agent_panel.adding_preset = true;
+                            cx.notify();
+                        })),
+                    );
+                }
+                let mut pills = row().flex_wrap().gap(px(6.));
+                for (j, pr) in presets.iter().enumerate() {
+                    let selected_p = active_preset_id == Some(pr.id.as_str());
+                    let id_apply = pr.id.clone();
+                    let id_del = pr.id.clone();
+                    let mut group = row().gap(px(2.)).flex_none();
+                    group = group.child(
+                        row()
+                            .id(("cli-preset", j))
+                            .h(px(26.))
+                            .px(px(9.))
+                            .rounded(px(ui::tokens::RADIUS_CONTROL))
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(if selected_p { t.accent } else { t.card_border })
+                            .bg(if selected_p { t.active } else { t.app })
+                            .text_color(if selected_p { t.accent } else { t.muted })
+                            .hover(move |s| {
+                                if selected_p {
+                                    s
+                                } else {
+                                    s.bg(t.hover).text_color(t.text)
+                                }
+                            })
+                            .child(preset_name(pr))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.apply_agent_preset(i, &id_apply, cx);
+                            })),
+                    );
+                    if !pr.builtin {
+                        group = group.child(
+                            ui::icon_button(
+                                t,
+                                ("cli-del-preset", j),
+                                ui::ControlSize::IconSm,
+                                symbol("close", 11.),
+                            )
+                            .tooltip(tip(tr_opt("presetDelete"), t))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.delete_custom_preset(i, &id_del, cx);
+                            })),
+                        );
                     }
-                    Agent::Grok => label(&self.labels["options"]["grokAlwaysApprove"]),
-                    Agent::Claude => label(&self.labels["options"]["skipPermissions"]),
-                    _ => label(&a["permissions"]["yolo"]),
-                };
-                let mut settings = section().child(
-                    row()
-                        .justify_between()
-                        .min_h(px(28.))
-                        .child(permission)
-                        .child(
-                            ui::toggle(t, "cli-yolo", yolo)
-                                .tooltip(tip(label(&a["permissions"]["description"]), t))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_permissions(Some(agent), !yolo, cx)
-                                })),
-                        ),
-                );
+                    pills = pills.child(group);
+                }
+                let mut preset_sec = section()
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .child(tr_opt("presetsTitle"))
+                                    .when(dirty, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(ui::tokens::RADIUS_SEGMENT))
+                                                .bg(ui::mix_color(t.panel, t.yellow, 0.14))
+                                                .text_color(t.yellow)
+                                                .text_size(px(10.))
+                                                .child(tr_opt("presetDirty")),
+                                        )
+                                    }),
+                            )
+                            .child(preset_actions),
+                    )
+                    .child(pills);
+                if p.adding_preset {
+                    if let Some(name_input) = &p.preset_name_input {
+                        let name_entity = name_input.clone();
+                        let save_disabled = !resolved.ok();
+                        preset_sec = preset_sec.child(
+                            row()
+                                .gap(px(6.))
+                                .child(div().flex_1().min_w_0().child(name_input.clone()))
+                                .child(
+                                    ui::button_state(
+                                        t,
+                                        "cli-save-preset",
+                                        ui::ButtonVariant::Primary,
+                                        ui::ControlSize::Compact,
+                                        save_disabled,
+                                        self.t("save"),
+                                    )
+                                    .when(!save_disabled, |d| {
+                                        d.on_click(cx.listener(move |this, _, _, cx| {
+                                            let title = name_entity.read(cx).text();
+                                            this.save_custom_preset(i, title, cx);
+                                        }))
+                                    }),
+                                )
+                                .child(
+                                    ui::button(
+                                        t,
+                                        "cli-cancel-preset",
+                                        ui::ButtonVariant::Ghost,
+                                        ui::ControlSize::Compact,
+                                        self.t("cancel"),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.agent_panel.adding_preset = false;
+                                        this.agent_panel.preset_name_input = None;
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
+                }
+                card = card.child(preset_sec);
+            }
+            if configurable(agent) {
+                let modes = crate::agent_options::available_modes(agent);
+                let mut mode_strip = strip(t);
+                for (j, &m) in modes.iter().enumerate() {
+                    let selected_m = mode == m;
+                    let mut seg = segment(t, ("cli-mode", j), mode_label(m), selected_m);
+                    if selected_m && m == crate::agent_options::PermissionMode::Yolo {
+                        seg = seg.text_color(t.yellow);
+                    }
+                    mode_strip = mode_strip.child(seg.on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.set_permission_mode(Some(agent), m, cx);
+                        },
+                    )));
+                }
+                let mode_hint = self.launch_permission_hint(agent, mode);
+                let mut settings = section()
+                    .child(
+                        row()
+                            .justify_between()
+                            .min_h(px(28.))
+                            .child(tr_opt("permissionModeLabel"))
+                            .child(mode_strip),
+                    )
+                    .when(!mode_hint.is_empty(), |d| {
+                        d.child(div().text_size(px(11.)).text_color(t.tertiary).child(mode_hint))
+                    });
+                let managed_perm = mode != crate::agent_options::PermissionMode::Manual;
                 let fields = crate::agent_options::fields(agent);
                 for f in fields
                     .iter()
                     .filter(|f| f.2 == ["false", "true"])
                     .chain(fields.iter().filter(|f| f.2 != ["false", "true"]))
                 {
-                    if yolo && matches!(f.0, "approvalMode" | "sandboxMode" | "permissionMode") {
+                    if managed_perm && matches!(f.0, "approvalMode" | "sandboxMode" | "permissionMode") {
                         continue;
                     }
-                    settings = settings.child(self.agent_option(i, f, opts.value(f), cx));
+                    let field_row = self.agent_option(i, f, opts.value(f), cx);
+                    settings = settings.child(if resolved.overridden.contains(f.0) {
+                        field_row.opacity(0.6)
+                    } else {
+                        field_row
+                    });
                 }
                 card = card.child(settings);
             }
+            let chips = crate::agent_options::quick_chips(agent);
+            let parsed_tokens =
+                crate::agent_options::tokenize_extra_args(&live_extra).unwrap_or_default();
+            let mut extra_sec = section()
+                .child(
+                    row()
+                        .justify_between()
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .child(tr_opt("extraArgsTitle"))
+                                .child(
+                                    div()
+                                        .font_family(style::CODE)
+                                        .text_size(px(11.))
+                                        .text_color(t.tertiary)
+                                        .child("extra_args"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(t.tertiary)
+                                .child(tr_opt("extraArgsStackHint")),
+                        ),
+                );
+            if let Some(inp) = &p.extra_input {
+                if p.extra_input_index == Some(i) {
+                    extra_sec = extra_sec.child(inp.clone());
+                }
+            }
+            if !chips.is_empty() {
+                let mut chip_row = row().flex_wrap().gap(px(6.));
+                for ch in chips {
+                    let active_chip =
+                        crate::agent_options::token_seq_index(&parsed_tokens, ch.tokens).is_some();
+                    let chip_text = ch
+                        .label_key
+                        .and_then(|k| opt_labels[k].as_str())
+                        .unwrap_or(ch.label_literal);
+                    let seq = ch.tokens;
+                    chip_row = chip_row.child(
+                        row()
+                            .id(gpui::SharedString::from(format!("cli-chip-{}", ch.id)))
+                            .h(px(23.))
+                            .px(px(7.))
+                            .gap(px(4.))
+                            .rounded(px(ui::tokens::RADIUS_SEGMENT))
+                            .border_1()
+                            .border_color(if active_chip { t.accent } else { t.card_border })
+                            .bg(if active_chip { t.active } else { t.panel })
+                            .text_color(if active_chip { t.accent } else { t.muted })
+                            .font_family(style::CODE)
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                if active_chip {
+                                    s
+                                } else {
+                                    s.bg(t.hover).text_color(t.text)
+                                }
+                            })
+                            .child(format!("{} {chip_text}", if active_chip { "✓" } else { "+" }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_agent_chip(i, seq, cx);
+                            })),
+                    );
+                }
+                extra_sec = extra_sec.child(chip_row);
+            }
+            for notice in &resolved.notices {
+                let (fg, bg) = match notice.level {
+                    crate::agent_options::NoticeLevel::Error => {
+                        (t.remove, ui::mix_color(t.panel, t.remove, 0.12))
+                    }
+                    crate::agent_options::NoticeLevel::Warn => {
+                        (t.yellow, ui::mix_color(t.panel, t.yellow, 0.12))
+                    }
+                    crate::agent_options::NoticeLevel::Info => {
+                        (t.muted, ui::mix_color(t.panel, t.accent, 0.08))
+                    }
+                };
+                extra_sec = extra_sec.child(
+                    div()
+                        .px(px(9.))
+                        .py(px(6.))
+                        .rounded(px(ui::tokens::RADIUS_CONTROL))
+                        .bg(bg)
+                        .text_color(fg)
+                        .text_size(px(11.5))
+                        .child(notice_text(notice)),
+                );
+            }
+            card = card.child(extra_sec);
         }
         let expanded = p.show_commands || !r.installed;
         let mut commands = section();
@@ -977,13 +1298,64 @@ impl Workbench {
         }
         if expanded {
             if r.installed {
-                let cmd = std::iter::once(r.command)
-                    .chain(opts.args(agent, yolo, 0))
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let cmd = resolved.command_preview(r.command);
                 commands = commands
-                    .child(label(&pop["launchCommandLabel"]))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(label(&pop["launchCommandLabel"]))
+                            .child(
+                                ui::button(
+                                    t,
+                                    "cli-toggle-breakdown",
+                                    ui::ButtonVariant::Ghost,
+                                    ui::ControlSize::Compact,
+                                    tr_opt(if p.show_breakdown {
+                                        "collapseBreakdown"
+                                    } else {
+                                        "expandBreakdown"
+                                    }),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.agent_panel.show_breakdown =
+                                        !this.agent_panel.show_breakdown;
+                                    cx.notify();
+                                })),
+                            ),
+                    )
                     .child(copy("cli-launch", cmd, self.t("copy")));
+                if p.show_breakdown {
+                    let mut tags = row().flex_wrap().gap(px(5.));
+                    for tok in resolved.tokens_with_binary(r.command) {
+                        let tag_color = match tok.source {
+                            crate::agent_options::ArgSource::Binary => t.tertiary,
+                            crate::agent_options::ArgSource::System => t.accent,
+                            crate::agent_options::ArgSource::Permission => t.yellow,
+                            crate::agent_options::ArgSource::Option => t.muted,
+                            crate::agent_options::ArgSource::Extra => t.green,
+                        };
+                        tags = tags.child(
+                            row()
+                                .gap(px(4.))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(ui::tokens::RADIUS_SEGMENT))
+                                .border_1()
+                                .border_color(t.card_border)
+                                .bg(t.app)
+                                .font_family(style::CODE)
+                                .text_size(px(11.))
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(tag_color)
+                                        .child(source_label(tok.source)),
+                                )
+                                .child(div().text_color(t.text).child(tok.text)),
+                        );
+                    }
+                    commands = commands.child(tags);
+                }
             }
             commands = commands
                 .child(label(&a["installCommand"]))
@@ -1077,6 +1449,7 @@ impl Workbench {
                                 u.choice = Some(j);
                                 this.tools.pref_menu = None;
                                 this.agent_panel.details = Some(i);
+                                this.sync_agent_detail_inputs(i, cx);
                                 this.agent_panel.show_commands = false;
                                 cx.notify();
                             }

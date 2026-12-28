@@ -205,8 +205,14 @@ pub struct Session {
     pub effort: usize,
     #[serde(default)]
     pub yolo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<crate::agent_options::PermissionMode>,
     #[serde(default)]
     pub options: crate::agent_options::Options,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra_args_raw: String,
     #[serde(default)]
     pub session_uuid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,7 +442,10 @@ impl Model {
             titles: Default::default(),
             effort: 0,
             yolo: false,
+            permission_mode: None,
             options: Default::default(),
+            extra_args: Vec::new(),
+            extra_args_raw: String::new(),
             session_uuid: new_uuid(),
             agent_session_id: None,
             shell_id: None,

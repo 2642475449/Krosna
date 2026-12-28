@@ -113,8 +113,13 @@ pub(super) type Registry = HashMap<PathBuf, HashMap<usize, Entity<Terminal>>>;
 impl Workbench {
     pub(super) fn launch_new(&mut self, id: usize, cx: &mut Context<Self>) {
         if let Some(s) = self.project.model.sessions.iter_mut().find(|s| s.id == id) {
-            s.yolo = self.agent_panel.yolo(s.agent);
+            let mode = self.agent_panel.permission_mode(s.agent);
+            let raw = self.agent_panel.extra_args(s.agent).to_owned();
+            s.permission_mode = Some(mode);
+            s.yolo = mode == crate::agent_options::PermissionMode::Yolo;
             s.options = self.agent_panel.options(s.agent);
+            s.extra_args = crate::agent_options::tokenize_extra_args(&raw).unwrap_or_default();
+            s.extra_args_raw = raw;
         }
         self.launch(id, cx);
     }
@@ -230,7 +235,32 @@ impl Workbench {
                 .model
                 .session(id)
                 .filter(|s| s.agent == agent)
-                .map(|s| s.options.args(agent, s.yolo, effort))
+                .map(|s| {
+                    let mode = s.permission_mode.unwrap_or(if s.yolo {
+                        crate::agent_options::PermissionMode::Yolo
+                    } else {
+                        crate::agent_options::PermissionMode::Manual
+                    });
+                    if !s.extra_args.is_empty() {
+                        crate::agent_options::resolve_launch_tokens(
+                            agent,
+                            mode,
+                            &s.options,
+                            &s.extra_args,
+                            effort,
+                        )
+                        .args
+                    } else {
+                        crate::agent_options::resolve_launch(
+                            agent,
+                            mode,
+                            &s.options,
+                            &s.extra_args_raw,
+                            effort,
+                        )
+                        .args
+                    }
+                })
                 .unwrap_or_default(),
             session_args,
             hook_env,
@@ -1637,7 +1667,10 @@ mod tests {
             titles: Default::default(),
             effort: 0,
             yolo: false,
+            permission_mode: None,
             options: Default::default(),
+            extra_args: Vec::new(),
+            extra_args_raw: String::new(),
             session_uuid: "11111111-2222-4333-8444-555555555555".to_owned(),
             agent_session_id: None,
             shell_id: None,

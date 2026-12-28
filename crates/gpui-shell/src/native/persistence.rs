@@ -164,10 +164,12 @@ impl Workbench {
         self.chrome.docks = self.runners.remove(&self.project.root).unwrap_or_default();
         self.chrome.docks.height = self.project.preferences.runner_height;
         self.chrome.docks.aux_widths = self.project.preferences.aux_widths.clone();
-        self.chrome.docks.shell = Some(super::database::projects::runner_settings(
+        let first_open = self.project.is_new();
+        super::database::projects::import_settings(
             &self.project.root,
             &mut self.project.preferences,
-        ));
+            first_open,
+        );
         if let Err(e) = self
             .database
             .load_notifications(&mut self.project.preferences)

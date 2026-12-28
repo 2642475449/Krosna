@@ -1,10 +1,14 @@
 use crate::{
+    agent_options::{
+        self, builtin_presets, tokenize_extra_args, LaunchPreset, Options, PermissionMode,
+    },
     agents::{self, AgentCliInfo, AGENT_DEFINITIONS},
     database::Database,
+    input::Input,
     model::Agent,
     Workbench,
 };
-use gpui::Context;
+use gpui::{AppContext, Context, Entity, Subscription};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const ORDER: [Agent; 7] = [
@@ -28,21 +32,16 @@ pub(crate) fn available(found: &[Agent]) -> Vec<Agent> {
     ORDER.into_iter().filter(|a| found.contains(a)).collect()
 }
 
+#[cfg(test)]
 pub(crate) fn permission_args(a: Agent, enabled: bool) -> &'static [&'static str] {
     if !enabled {
         return &[];
     }
-    match a {
-        Agent::Claude | Agent::Antigravity => &["--dangerously-skip-permissions"],
-        Agent::Codex => &["--dangerously-bypass-approvals-and-sandbox"],
-        Agent::Qoder => &["--permission-mode", "bypass_permissions"],
-        Agent::Grok => &["--always-approve"],
-        _ => &[],
-    }
+    agent_options::permission_mode_args(a, PermissionMode::Yolo)
 }
 
 pub(crate) fn configurable(a: Agent) -> bool {
-    !permission_args(a, true).is_empty()
+    agent_options::supports_yolo(a)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -50,7 +49,15 @@ struct Defaults {
     agent: Option<Agent>,
     enabled: Vec<Agent>,
     #[serde(default)]
-    options: [crate::agent_options::Options; 7],
+    options: [Options; 7],
+    #[serde(default)]
+    permission_modes: [Option<PermissionMode>; 7],
+    #[serde(default)]
+    extra_args: [String; 7],
+    #[serde(default)]
+    active_preset: [Option<String>; 7],
+    #[serde(default)]
+    custom_presets: [Vec<LaunchPreset>; 7],
 }
 
 #[derive(Default)]
@@ -67,9 +74,19 @@ pub(crate) struct Panel {
     pub details: Option<usize>,
     pub popup_fade: crate::ui::motion::MenuFade<(usize, bool)>,
     pub show_commands: bool,
+    pub show_breakdown: bool,
+    pub adding_preset: bool,
+    pub extra_input: Option<Entity<Input>>,
+    pub extra_input_index: Option<usize>,
+    pub extra_input_sub: Option<Subscription>,
+    pub preset_name_input: Option<Entity<Input>>,
     pub update: Option<crate::agent_updates::Update>,
     pub copied: Option<&'static str>,
     pub error: Option<String>,
+}
+
+fn agent_index(a: Agent) -> Option<usize> {
+    ORDER.iter().position(|v| *v == a)
 }
 
 impl Panel {
@@ -93,34 +110,95 @@ impl Panel {
         }
         panel
     }
+
     pub fn default_agent(&self) -> Option<Agent> {
         self.defaults.agent.filter(|a| ORDER.contains(a))
     }
+
     pub fn effective_cli(&self, project: Agent) -> Option<usize> {
         // 显式选择优先，避免检测结果变化时把提交内容转给其他智能体。
         if let Some(agent) = self.default_agent() {
-            return ORDER.iter().position(|a| *a == agent);
+            return agent_index(agent);
         }
         let available = |i: &usize| self.rows[*i].as_ref().is_none_or(|row| row.installed);
         [project, Agent::Codex]
             .into_iter()
-            .find_map(|agent| ORDER.iter().position(|a| *a == agent).filter(available))
+            .find_map(|agent| agent_index(agent).filter(available))
             .or_else(|| {
                 self.rows
                     .iter()
                     .position(|row| row.as_ref().is_some_and(|r| r.installed))
             })
     }
-    pub fn yolo(&self, a: Agent) -> bool {
-        configurable(a) && self.defaults.enabled.contains(&a)
+
+    pub fn permission_mode(&self, a: Agent) -> PermissionMode {
+        let modes = agent_options::available_modes(a);
+        if let Some(i) = agent_index(a) {
+            if let Some(mode) = self.defaults.permission_modes[i] {
+                if modes.contains(&mode) {
+                    return mode;
+                }
+            }
+        }
+        if configurable(a) {
+            if self.defaults.enabled.contains(&a) {
+                PermissionMode::Yolo
+            } else {
+                PermissionMode::Manual
+            }
+        } else {
+            PermissionMode::Custom
+        }
     }
-    pub fn options(&self, a: Agent) -> crate::agent_options::Options {
-        ORDER
-            .iter()
-            .position(|v| *v == a)
+
+    pub fn yolo(&self, a: Agent) -> bool {
+        configurable(a) && self.permission_mode(a) == PermissionMode::Yolo
+    }
+
+    pub fn options(&self, a: Agent) -> Options {
+        agent_index(a)
             .map(|i| self.defaults.options[i].clone())
             .unwrap_or_default()
     }
+
+    pub fn extra_args(&self, a: Agent) -> &str {
+        agent_index(a)
+            .map(|i| self.defaults.extra_args[i].as_str())
+            .unwrap_or("")
+    }
+
+    pub fn active_preset(&self, a: Agent) -> Option<&str> {
+        agent_index(a).and_then(|i| self.defaults.active_preset[i].as_deref())
+    }
+
+    pub fn all_presets(&self, a: Agent) -> Vec<LaunchPreset> {
+        let mut list = builtin_presets(a);
+        if let Some(i) = agent_index(a) {
+            list.extend(self.defaults.custom_presets[i].iter().cloned());
+        }
+        list
+    }
+
+    pub fn custom_preset(&self, a: Agent, id: &str) -> Option<&LaunchPreset> {
+        agent_index(a).and_then(|i| {
+            self.defaults.custom_presets[i]
+                .iter()
+                .find(|p| p.id == id && !p.builtin)
+        })
+    }
+
+    pub fn is_preset_dirty(&self, a: Agent, mode: PermissionMode, opts: &Options, extra_raw: &str) -> bool {
+        let Some(id) = self.active_preset(a) else {
+            return false;
+        };
+        let Some(p) = self.all_presets(a).into_iter().find(|p| p.id == id) else {
+            return false;
+        };
+        p.permission != mode
+            || p.options != *opts
+            || p.extra_args_raw.trim() != extra_raw.trim()
+    }
+
     pub fn preset(&self) -> Option<bool> {
         let mut active = ORDER
             .iter()
@@ -128,14 +206,28 @@ impl Panel {
             .filter(|(i, a)| {
                 configurable(**a) && self.rows[*i].as_ref().is_some_and(|r| r.installed)
             })
-            .map(|(_, a)| self.yolo(*a));
+            .map(|(_, a)| self.permission_mode(*a));
         let first = active.next().unwrap_or_else(|| {
-            ORDER
+            let mut all = ORDER
                 .into_iter()
                 .filter(|a| configurable(*a))
-                .all(|a| self.yolo(a))
+                .map(|a| self.permission_mode(a));
+            let head = all.next().unwrap_or(PermissionMode::Manual);
+            if all.all(|m| m == head) {
+                head
+            } else {
+                PermissionMode::Custom
+            }
         });
-        active.all(|v| v == first).then_some(first)
+        let uniform = active.all(|v| v == first);
+        if !uniform {
+            return None;
+        }
+        match first {
+            PermissionMode::Yolo => Some(true),
+            PermissionMode::Manual => Some(false),
+            PermissionMode::Auto | PermissionMode::Custom => None,
+        }
     }
 }
 
@@ -160,7 +252,10 @@ impl Workbench {
             Ok(()) => {
                 self.agent_panel.defaults = next;
                 self.share(cx, |other, _| {
-                    other.agent_panel.defaults.clone_from(&self.agent_panel.defaults);
+                    other
+                        .agent_panel
+                        .defaults
+                        .clone_from(&self.agent_panel.defaults);
                 });
                 self.agent_panel.error = None;
             }
@@ -168,6 +263,52 @@ impl Workbench {
         }
         self.agent_panel.copied = None;
         cx.notify();
+    }
+    pub(crate) fn sync_agent_detail_inputs(&mut self, i: usize, cx: &mut Context<Self>) {
+        let text = self.agent_panel.defaults.extra_args[i].clone();
+        let theme = self.theme;
+        if let Some(input) = &self.agent_panel.extra_input {
+            if self.agent_panel.extra_input_index == Some(i) {
+                input.update(cx, |inp, cx| {
+                    inp.theme = theme;
+                    if inp.text() != text {
+                        inp.set(&text, cx);
+                    }
+                });
+                return;
+            }
+        }
+        let placeholder = self.labels["options"]["extraArgsPlaceholder"]
+            .as_str()
+            .unwrap_or("-c model_reasoning_effort=persistent --enable prevent_idle_sleep")
+            .to_owned();
+        let input = cx.new(|cx| {
+            let mut inp = Input::multiline(theme, &text, cx);
+            inp.monospace = true;
+            inp.font_size = 12.;
+            inp.auto_rows = Some((2, 4));
+            inp.set_max_len(Some(1024));
+            inp.placeholder = placeholder;
+            inp
+        });
+        let sub = cx.observe(&input, move |this, entity, cx| {
+            if this.agent_panel.extra_input_index != Some(i) {
+                return;
+            }
+            let raw = entity.read(cx).text();
+            if tokenize_extra_args(&raw).is_ok() && this.agent_panel.defaults.extra_args[i] != raw {
+                let mut next = this.agent_panel.defaults.clone();
+                next.extra_args[i] = raw;
+                this.store_defaults(next, cx);
+            } else {
+                cx.notify();
+            }
+        });
+        self.agent_panel.extra_input = Some(input);
+        self.agent_panel.extra_input_index = Some(i);
+        self.agent_panel.extra_input_sub = Some(sub);
+        self.agent_panel.adding_preset = false;
+        self.agent_panel.preset_name_input = None;
     }
     pub(crate) fn set_option(
         &mut self,
@@ -178,6 +319,147 @@ impl Workbench {
     ) {
         let mut next = self.agent_panel.defaults.clone();
         next.options[i].0.insert(key.into(), value.into());
+        self.store_defaults(next, cx);
+    }
+    pub(crate) fn set_extra_args(&mut self, i: usize, raw: String, cx: &mut Context<Self>) {
+        if let Some(input) = self
+            .agent_panel
+            .extra_input
+            .clone()
+            .filter(|_| self.agent_panel.extra_input_index == Some(i))
+        {
+            input.update(cx, |inp, cx| inp.set(&raw, cx));
+        }
+        if tokenize_extra_args(&raw).is_ok() {
+            let mut next = self.agent_panel.defaults.clone();
+            next.extra_args[i] = raw;
+            self.store_defaults(next, cx);
+        } else {
+            cx.notify();
+        }
+    }
+    pub(crate) fn toggle_agent_chip(&mut self, i: usize, seq: &'static [&'static str], cx: &mut Context<Self>) {
+        let current = self
+            .agent_panel
+            .extra_input
+            .as_ref()
+            .filter(|_| self.agent_panel.extra_input_index == Some(i))
+            .map(|inp| inp.read(cx).text())
+            .unwrap_or_else(|| self.agent_panel.defaults.extra_args[i].clone());
+        match agent_options::toggle_chip_raw(&current, seq) {
+            Ok(updated) => self.set_extra_args(i, updated, cx),
+            Err(_) => {
+                self.agent_panel.error = Some(
+                    self.labels["options"]["extraArgsFixQuoteFirst"]
+                        .as_str()
+                        .unwrap_or("Fix unclosed quotes before using quick chips")
+                        .to_owned(),
+                );
+                cx.notify();
+            }
+        }
+    }
+    pub(crate) fn apply_agent_preset(&mut self, i: usize, preset_id: &str, cx: &mut Context<Self>) {
+        let agent = ORDER[i];
+        let Some(p) = self
+            .agent_panel
+            .all_presets(agent)
+            .into_iter()
+            .find(|p| p.id == preset_id)
+        else {
+            return;
+        };
+        let mut next = self.agent_panel.defaults.clone();
+        next.permission_modes[i] = Some(p.permission);
+        next.enabled.retain(|v| *v != agent);
+        if p.permission == PermissionMode::Yolo {
+            next.enabled.push(agent);
+        }
+        next.options[i] = p.options;
+        next.extra_args[i] = p.extra_args_raw.clone();
+        next.active_preset[i] = Some(p.id);
+        self.store_defaults(next, cx);
+        if let Some(input) = self
+            .agent_panel
+            .extra_input
+            .clone()
+            .filter(|_| self.agent_panel.extra_input_index == Some(i))
+        {
+            input.update(cx, |inp, cx| inp.set(&p.extra_args_raw, cx));
+        }
+    }
+    pub(crate) fn save_custom_preset(&mut self, i: usize, name: String, cx: &mut Context<Self>) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let agent = ORDER[i];
+        let raw = self
+            .agent_panel
+            .extra_input
+            .as_ref()
+            .filter(|_| self.agent_panel.extra_input_index == Some(i))
+            .map(|inp| inp.read(cx).text())
+            .unwrap_or_else(|| self.agent_panel.defaults.extra_args[i].clone());
+        if tokenize_extra_args(&raw).is_err() {
+            return;
+        }
+        let id = format!("custom:{}", crate::usage_cache::now_ms());
+        let preset = LaunchPreset {
+            id: id.clone(),
+            name: trimmed.to_owned(),
+            builtin: false,
+            permission: self.agent_panel.permission_mode(agent),
+            options: self.agent_panel.defaults.options[i].clone(),
+            extra_args_raw: raw.clone(),
+        };
+        let mut next = self.agent_panel.defaults.clone();
+        next.extra_args[i] = raw;
+        next.custom_presets[i].push(preset);
+        next.active_preset[i] = Some(id);
+        self.agent_panel.adding_preset = false;
+        self.agent_panel.preset_name_input = None;
+        self.store_defaults(next, cx);
+    }
+    pub(crate) fn update_custom_preset(&mut self, i: usize, cx: &mut Context<Self>) {
+        let agent = ORDER[i];
+        let Some(active_id) = self.agent_panel.defaults.active_preset[i].clone() else {
+            return;
+        };
+        let raw = self
+            .agent_panel
+            .extra_input
+            .as_ref()
+            .filter(|_| self.agent_panel.extra_input_index == Some(i))
+            .map(|inp| inp.read(cx).text())
+            .unwrap_or_else(|| self.agent_panel.defaults.extra_args[i].clone());
+        if tokenize_extra_args(&raw).is_err() {
+            return;
+        }
+        let mut next = self.agent_panel.defaults.clone();
+        let mode = self.agent_panel.permission_mode(agent);
+        let opts = next.options[i].clone();
+        if let Some(p) = next.custom_presets[i]
+            .iter_mut()
+            .find(|p| p.id == active_id && !p.builtin)
+        {
+            p.permission = mode;
+            p.options = opts;
+            p.extra_args_raw = raw.clone();
+            next.extra_args[i] = raw;
+            self.store_defaults(next, cx);
+        }
+    }
+    pub(crate) fn delete_custom_preset(&mut self, i: usize, preset_id: &str, cx: &mut Context<Self>) {
+        let mut next = self.agent_panel.defaults.clone();
+        let before = next.custom_presets[i].len();
+        next.custom_presets[i].retain(|p| p.id != preset_id || p.builtin);
+        if next.custom_presets[i].len() == before {
+            return;
+        }
+        if next.active_preset[i].as_deref() == Some(preset_id) {
+            next.active_preset[i] = None;
+        }
         self.store_defaults(next, cx);
     }
     pub(crate) fn select_agent(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -197,23 +479,46 @@ impl Workbench {
             }
         }
     }
+    pub(crate) fn set_permission_mode(
+        &mut self,
+        only: Option<Agent>,
+        mode: PermissionMode,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.agent_panel.defaults.clone();
+        for (i, a) in ORDER.into_iter().enumerate() {
+            if only.is_some_and(|id| id != a) {
+                continue;
+            }
+            if only.is_none() && !configurable(a) {
+                continue;
+            }
+            if !agent_options::available_modes(a).contains(&mode) {
+                continue;
+            }
+            next.permission_modes[i] = Some(mode);
+            next.enabled.retain(|v| *v != a);
+            if mode == PermissionMode::Yolo {
+                next.enabled.push(a);
+            }
+        }
+        self.store_defaults(next, cx);
+    }
     pub(crate) fn set_permissions(
         &mut self,
         only: Option<Agent>,
         value: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut next = self.agent_panel.defaults.clone();
-        for a in ORDER
-            .into_iter()
-            .filter(|a| configurable(*a) && only.is_none_or(|id| id == *a))
-        {
-            next.enabled.retain(|v| *v != a);
+        self.set_permission_mode(
+            only,
             if value {
-                next.enabled.push(a);
-            }
-        }
-        self.store_defaults(next, cx);
+                PermissionMode::Yolo
+            } else {
+                PermissionMode::Manual
+            },
+            cx,
+        );
     }
 
     pub(crate) fn scan_agents(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -390,26 +695,52 @@ fn permissions_apply_only_to_supported_agents() {
     }
     p.defaults.enabled.push(Agent::Codex);
     assert_eq!(p.preset(), None);
+    p.defaults.permission_modes[1] = Some(PermissionMode::Auto);
+    assert_eq!(p.permission_mode(Agent::Codex), PermissionMode::Auto);
+    assert_eq!(p.preset(), None);
+    p.defaults.permission_modes[1] = None;
     p.defaults.enabled = ORDER.to_vec();
     assert_eq!(p.preset(), Some(true));
     assert!(!p.yolo(Agent::Pi) && !p.yolo(Agent::PowerShell) && !p.yolo(Agent::OpenCode));
+    assert_eq!(p.permission_mode(Agent::OpenCode), PermissionMode::Custom);
     assert!(permission_args(Agent::Codex, false).is_empty());
 }
 
 #[test]
-fn native_defaults_roundtrip() {
+fn native_defaults_roundtrip_and_legacy_migration() {
     let db =
         Database::connect(rusqlite::Connection::open_in_memory().expect("db")).expect("schema");
     let p = Panel::load(&db);
     assert!(!p.yolo(Agent::Codex));
-    let d = Defaults {
-        agent: Some(Agent::Claude),
-        enabled: vec![Agent::Claude],
-        ..Default::default()
-    };
-    db.save_agent_settings(&serde_json::to_string(&d).expect("json"))
-        .expect("save");
+    assert_eq!(p.permission_mode(Agent::Codex), PermissionMode::Manual);
+    // 兼容旧版只有 enabled/options 的持久化 JSON。
+    let legacy = r#"{"agent":"Claude","enabled":["Claude"],"options":[{},{},{},{},{},{},{}]}"#;
+    db.save_agent_settings(legacy).expect("save legacy");
     let p = Panel::load(&db);
     assert!(p.yolo(Agent::Claude));
+    assert_eq!(p.permission_mode(Agent::Claude), PermissionMode::Yolo);
     assert_eq!(p.default_agent(), Some(Agent::Claude));
+
+    let mut d = Defaults {
+        agent: Some(Agent::Codex),
+        ..Default::default()
+    };
+    d.permission_modes[1] = Some(PermissionMode::Custom);
+    d.extra_args[1] = "--enable prevent_idle_sleep".into();
+    d.custom_presets[1].push(LaunchPreset {
+        id: "custom:1".into(),
+        name: "Nightly".into(),
+        builtin: false,
+        permission: PermissionMode::Auto,
+        options: Options::default(),
+        extra_args_raw: "--enable prevent_idle_sleep".into(),
+    });
+    d.active_preset[1] = Some("custom:1".into());
+    db.save_agent_settings(&serde_json::to_string(&d).expect("json"))
+        .expect("save new");
+    let restored = Panel::load(&db);
+    assert_eq!(restored.permission_mode(Agent::Codex), PermissionMode::Custom);
+    assert_eq!(restored.extra_args(Agent::Codex), "--enable prevent_idle_sleep");
+    assert_eq!(restored.all_presets(Agent::Codex).len(), 5);
+    assert_eq!(restored.active_preset(Agent::Codex), Some("custom:1"));
 }
