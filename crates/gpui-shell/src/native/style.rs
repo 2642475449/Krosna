@@ -360,6 +360,8 @@ fn parse_locale(index: usize) -> serde_json::Value {
         labels[key] = json["sidebar"][key].clone();
     }
     labels["options"] = json["newSession"].take();
+    labels["statusSpaces"] = json["statusBar"]["file"]["spaces"].clone();
+    labels["statusTabs"] = json["statusBar"]["file"]["tabs"].clone();
     labels["statusBar"] = json["statusBar"].clone();
     labels["prefs"] = json["settings"].take();
     labels["onboarding"] = json["onboarding"].take();

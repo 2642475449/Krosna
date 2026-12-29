@@ -211,6 +211,7 @@ pub(super) struct Editor {
     pub dirty: bool,
     pub read_only: bool,
     pub position: Option<(u64, u64)>,
+    pub stats: Option<crate::status_bar::Stats>,
     reveal: Option<(u32,u32)>,
     pub error: Option<String>,
     closing: bool,
@@ -230,7 +231,7 @@ impl Drop for Editor {
     }
 }
 impl Editor {
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         if self.closing {
             return;
         }
@@ -350,6 +351,7 @@ impl Workbench {
                 dirty: false,
                 read_only: false,
                 position: None,
+                stats: None,
                 reveal: None,
                 closing: false,
                 close_tab: None,
@@ -387,11 +389,14 @@ impl Workbench {
                                 column,
                                 read_only,
                                 cursor_count,
-                                ..
+                                chars, crlf, tab_size, insert_spaces,
                             } => {
                                 ed.dirty = dirty;
                                 ed.read_only = read_only;
                                 ed.position = Some((line, column));
+                                ed.stats = Some(crate::status_bar::Stats {
+                                    chars, crlf, read_only, indent: Some((insert_spaces, tab_size)),
+                                });
                                 ed.blame.single = cursor_count == 1;
                                 ed.sync_blame(epoch, cx);
                                 if dirty {
@@ -527,6 +532,12 @@ impl Workbench {
                         }
                     }
                 }
+                if ed.close_tab.is_none() && this.editors.exit.is_none()
+                    && this.project.model.panes.iter().any(|p| p.tabs.iter().any(|t|
+                        t.path.as_ref() == Some(&path) && matches!(t.preview, model::Preview::Markdown(..))))
+                {
+                    this.load_file(path.clone(), cx);
+                }
                 drop(ed);
                 if this.editors.exit.is_some() && !this.drain_editors() {
                     match this.editors.exit.take() {
@@ -622,7 +633,7 @@ impl Workbench {
         let mut copies = HashMap::new();
         let show = self.tools.page.is_none()
             && !self.tools.inline_diff
-            && !editor_obscures_overlay(&self.chrome, self.agent_panel.meter.open);
+            && !editor_obscures_overlay(&self.chrome);
         let active = m.pane(m.active).tab().path.clone();
         let open: HashSet<_> = m
             .panes
@@ -747,7 +758,7 @@ impl Workbench {
     }
 }
 // 原生子窗口位于 GPUI 绘制层之上。退出确认时标签仍在，需阻止重建编辑器和分屏副本。
-pub(super) fn editor_obscures_overlay(chrome: &super::shell::Chrome, meter_open: bool) -> bool {
+pub(super) fn editor_obscures_overlay(chrome: &super::shell::Chrome) -> bool {
     chrome.close_dialog.is_some()
         || chrome.confirm.is_some()
         || chrome.project_open.is_some()
@@ -758,7 +769,6 @@ pub(super) fn editor_obscures_overlay(chrome: &super::shell::Chrome, meter_open:
         || chrome.launch.is_some()
         || chrome.project_form.is_some()
         || chrome.update_notice.is_some()
-        || meter_open
 }
 
 #[test]
@@ -766,11 +776,13 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
     let mut chrome = super::shell::Chrome::default();
     for remember in [false, true] {
         chrome.close_dialog = Some(remember);
-        assert!(editor_obscures_overlay(&chrome, false));
+        assert!(editor_obscures_overlay(&chrome));
     }
     chrome.close_dialog = None;
-    assert!(!editor_obscures_overlay(&chrome, false));
-    assert!(editor_obscures_overlay(&chrome, true));
+    assert!(!editor_obscures_overlay(&chrome));
+    chrome.menu = Some((crate::shell::Popup::Status(crate::status_bar::Menu::Notices), 0., 0.));
+    assert!(editor_obscures_overlay(&chrome));
+    chrome.menu = None;
     chrome.confirm = Some(crate::confirm::ConfirmDialog {
         title: "test".into(),
         detail: None,
@@ -779,9 +791,9 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
         default_action: 0,
         copy: None,
     });
-    assert!(editor_obscures_overlay(&chrome, false));
+    assert!(editor_obscures_overlay(&chrome));
     chrome.confirm = None;
-    assert!(!editor_obscures_overlay(&chrome, false));
+    assert!(!editor_obscures_overlay(&chrome));
 }
 
 impl Workbench {

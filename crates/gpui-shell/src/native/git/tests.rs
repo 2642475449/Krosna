@@ -821,3 +821,121 @@ fn inspect_matches_git_cli_for_case_colliding_index_entries() {
         }]
     );
 }
+
+#[test]
+fn picker_manages_local_branches_and_checks_source_tip() -> Result<(), String> {
+    use branch::{Kind, Operation};
+    let (_tmp, root) = repo();
+    run(&root, &["commit", "--allow-empty", "-m", "first"])?;
+    run(&root, &["branch", "topic/old"])?;
+    let before = inspect(&root)?;
+    let source = "refs/heads/topic/old".to_string();
+    let rename = Operation {
+        oid: before.tips[&source],
+        source: source.clone(),
+        kind: Kind::Rename("topic/new".into()),
+    };
+    let mut stars = std::collections::BTreeSet::from(["topic/old".to_string()]);
+    execute(&root, &Action::Branch(rename.clone()), &before.stamp)?;
+    assert!(rename.update_favorites(&mut stars));
+    assert!(stars.contains("topic/new"));
+    apply(&root, Action::Switch("topic/new".into()));
+    run(&root, &["commit", "--allow-empty", "-m", "feature"])?;
+    apply(&root, Action::Switch("main".into()));
+    let current = inspect(&root)?;
+    let mut operation = Operation {
+        source: "refs/heads/topic/new".into(),
+        kind: Kind::Delete,
+        ..rename
+    };
+    assert_eq!(
+        execute(&root, &Action::Branch(operation.clone()), &current.stamp),
+        Err("stale".into())
+    );
+    operation.oid = current.tips[&operation.source];
+    assert!(execute(&root, &Action::Branch(operation.clone()), &current.stamp).is_err());
+    apply(
+        &root,
+        Action::Branch(Operation {
+            kind: Kind::Merge,
+            ..operation.clone()
+        }),
+    );
+    assert_eq!(inspect(&root)?.head_oid, Some(operation.oid));
+    apply(&root, Action::Branch(operation.clone()));
+    assert!(operation.update_favorites(&mut stars) && stars.is_empty());
+    assert!(!inspect(&root)?.branches.contains(&"topic/new".to_string()));
+    Ok(())
+}
+
+#[test]
+fn picker_creates_isolated_worktree_and_checks_out_remote_and_tag() -> Result<(), String> {
+    use branch::{Kind, Operation};
+    let (tmp, root) = repo();
+    let nested = root.join("project");
+    fs::create_dir(&nested).map_err(error)?;
+    run(&nested, &["init", "-q", "-b", "main"])?;
+    run(
+        &nested,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    )?;
+    let remote = tmp.path().join("remote.git");
+    Repository::init_bare(&remote).map_err(error)?;
+    run(
+        &nested,
+        &["remote", "add", "origin", remote.to_str().ok_or("path")?],
+    )?;
+    run(&nested, &["push", "origin", "main:feature/demo"])?;
+    run(&nested, &["tag", "release/v1"])?;
+    let s = inspect(&nested)?;
+    assert!(s.remote_branches.contains(&"origin/feature/demo".into()));
+    assert_eq!(s.tags, ["release/v1"]);
+    let oid = s.head_oid.ok_or("missing commit")?;
+    let path = branch::worktree_path(&s, "feature/test").ok_or("path")?;
+    assert_eq!(path, root.join("project-feature-test"));
+    let work = Action::Branch(Operation {
+        source: "HEAD".into(),
+        oid,
+        kind: Kind::Worktree {
+            name: "feature/test".into(),
+            path: path.clone(),
+        },
+    });
+    apply(&nested, work.clone());
+    let linked = inspect(&path)?;
+    assert_eq!(linked.branch, "feature/test");
+    assert_eq!(linked.worktrees, [nested.clone(), path.clone()]);
+    assert_eq!(inspect(&nested)?.worktrees, linked.worktrees);
+    assert_eq!(inspect(&nested)?.branch, "main");
+    assert!(execute(&nested, &work, &inspect(&nested)?.stamp).is_err());
+    for (source, name) in [
+        ("refs/remotes/origin/feature/demo", "feature/demo"),
+        ("refs/tags/release/v1", "from-tag"),
+    ] {
+        apply(
+            &nested,
+            Action::Branch(Operation {
+                source: source.into(),
+                oid,
+                kind: Kind::Checkout(name.into()),
+            }),
+        );
+        let current = inspect(&nested)?;
+        assert_eq!(current.branch, name);
+        if name == "feature/demo" {
+            assert_eq!(current.upstream.as_deref(), Some("origin/feature/demo"));
+        }
+    }
+    Ok(())
+}

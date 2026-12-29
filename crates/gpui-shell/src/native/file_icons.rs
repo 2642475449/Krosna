@@ -256,7 +256,7 @@ pub fn language(path: &Path) -> Option<&'static str> {
             "json" | "jsonc" => "JSON",
             "yaml" | "yml" => "YAML",
             "toml" => "TOML",
-            "md" => "Markdown",
+            "md" | "markdown" => "Markdown",
             "go" => "Go",
             "c" => "C",
             "cpp" | "hpp" => "C++",

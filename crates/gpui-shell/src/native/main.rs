@@ -46,6 +46,7 @@ mod skills;
 mod agent_options;
 mod agent_panel;
 mod onboarding;
+mod status_bar;
 mod status_usage;
 #[path = "../../shared/opencode_usage_core.rs"]
 mod opencode_usage;
@@ -716,13 +717,6 @@ impl Workbench {
         }
         if let Some((shell::Popup::Prefs(menu), ..)) = self.chrome.menu {
             self.quick_settings_key(menu, &k.key, w, cx);
-            cx.stop_propagation();
-            w.prevent_default();
-            return;
-        }
-        if k.key == "escape" && self.chrome.menu.is_none() && !w.has_active_prompt()
-            && self.dismiss_meter(cx)
-        {
             cx.stop_propagation();
             w.prevent_default();
             return;

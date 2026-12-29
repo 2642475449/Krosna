@@ -44,6 +44,15 @@
         ],
         "createdAt": "2026-12-29T09:00:53.468Z",
         "reason": "User confirmed the global UI font for branch labels. DESIGN.md and the native ui_font use Inter with Segoe UI fallback."
+      },
+      {
+        "rule": "nested-cards",
+        "value": "*",
+        "files": [
+          "output/status-center.html"
+        ],
+        "createdAt": "2026-12-29T10:15:00.338Z",
+        "reason": "Codex review: the desktop window contains transient anchored popovers, with flat notification rows separated by dividers. Removing the overlays in a test copy clears this finding."
       }
     ]
   }

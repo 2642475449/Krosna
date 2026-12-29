@@ -431,7 +431,6 @@ impl Workbench {
         let height = ((r.y + r.h - 2.) * scale).round() as i32 - y;
         let visible = diff_child_visible(
             &self.chrome,
-            self.agent_panel.meter.open,
             self.tools.page.is_some(),
             self.tools.inline_diff,
         );
@@ -765,20 +764,21 @@ pub(super) async fn smoke(
 
 fn diff_child_visible(
     chrome: &super::shell::Chrome,
-    meter_open: bool,
     page_open: bool,
     inline_diff: bool,
 ) -> bool {
-    !editor::editor_obscures_overlay(chrome, meter_open) && !page_open && !inline_diff
+    !editor::editor_obscures_overlay(chrome) && !page_open && !inline_diff
 }
 
 #[test]
 fn diff_child_hides_for_confirm_and_modal_overlays() {
     let mut chrome = super::shell::Chrome::default();
-    assert!(diff_child_visible(&chrome, false, false, false));
-    assert!(!diff_child_visible(&chrome, true, false, false));
-    assert!(!diff_child_visible(&chrome, false, true, false));
-    assert!(!diff_child_visible(&chrome, false, false, true));
+    assert!(diff_child_visible(&chrome, false, false));
+    chrome.menu = Some((crate::shell::Popup::Status(crate::status_bar::Menu::Notices), 0., 0.));
+    assert!(!diff_child_visible(&chrome, false, false));
+    chrome.menu = None;
+    assert!(!diff_child_visible(&chrome, true, false));
+    assert!(!diff_child_visible(&chrome, false, true));
 
     chrome.confirm = Some(crate::confirm::ConfirmDialog {
         title: "gitSyncChanges".into(),
@@ -788,11 +788,11 @@ fn diff_child_hides_for_confirm_and_modal_overlays() {
         default_action: 0,
         copy: None,
     });
-    assert!(!diff_child_visible(&chrome, false, false, false));
+    assert!(!diff_child_visible(&chrome, false, false));
     chrome.confirm = None;
 
     chrome.close_dialog = Some(false);
-    assert!(!diff_child_visible(&chrome, false, false, false));
+    assert!(!diff_child_visible(&chrome, false, false));
     chrome.close_dialog = None;
 
     chrome.project_open = Some(crate::project_windows::OpenPrompt {
@@ -803,10 +803,10 @@ fn diff_child_hides_for_confirm_and_modal_overlays() {
         visible: true,
         error: None,
     });
-    assert!(!diff_child_visible(&chrome, false, false, false));
+    assert!(!diff_child_visible(&chrome, false, false));
     chrome.project_open = None;
 
-    assert!(diff_child_visible(&chrome, false, false, false));
+    assert!(diff_child_visible(&chrome, false, false));
 }
 
 #[test]

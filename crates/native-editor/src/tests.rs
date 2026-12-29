@@ -11,10 +11,13 @@ fn fixture(text: &[u8]) -> (tempfile::TempPath, Document) {
 fn edit_undo_redo_save_preserves_utf8_and_crlf() {
     let (file, mut d) = fixture("中文\r\nfn main() {}\r\n".as_bytes());
     assert!(d.crlf);
+    let original = d.tree.total().chars;
+    assert_eq!(original, "中文\r\nfn main() {}\r\n".chars().count() as u64);
     assert_eq!(d.line_count(), 3);
     assert_eq!(d.line_start(1).unwrap(), 8);
     d.replace(0..6, "代码🦀").unwrap();
     assert!(d.dirty());
+    assert_eq!(d.tree.total().chars, original + 1);
     let modified = d.read(0, 100).unwrap();
     assert_eq!(
         String::from_utf8(modified.clone()).unwrap(),
@@ -24,12 +27,14 @@ fn edit_undo_redo_save_preserves_utf8_and_crlf() {
     assert!(!d.dirty());
     assert_eq!(fs::read(&file).unwrap(), modified);
     d.undo().unwrap();
+    assert_eq!(d.tree.total().chars, original);
     assert!(d.dirty());
     assert_eq!(
         d.read(0, 100).unwrap(),
         "中文\r\nfn main() {}\r\n".as_bytes()
     );
     d.redo().unwrap();
+    assert_eq!(d.tree.total().chars, original + 1);
     assert!(!d.dirty());
     assert_eq!(d.read(0, 100).unwrap(), modified);
     assert!(d.replace(1..2, "x").is_err());

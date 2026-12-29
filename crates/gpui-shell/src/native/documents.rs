@@ -123,7 +123,8 @@ pub fn load(root: &Path, path: &Path, index: u32, source: bool) -> io::Result<Pr
         if let Preview::Text(text) = &preview {
             let blocks = markdown(text, root, path.parent().unwrap_or(root));
             if !blocks.is_empty() && blocks.len() <= 2000 {
-                return Ok(Preview::Markdown(text.clone(), Arc::new(blocks)));
+                return Ok(Preview::Markdown(text.clone(), Arc::new(blocks),
+                    crate::status_bar::Stats::preview(text, std::fs::metadata(path)?.permissions().readonly())));
             }
         }
     }
@@ -217,7 +218,7 @@ impl Workbench {
         if let Preview::Slides(deck) = &tab.preview {
             return deck.view(id, area, self);
         }
-        if let Preview::Markdown(text, blocks) = &tab.preview {
+        if let Preview::Markdown(text, blocks, _) = &tab.preview {
             // The auxiliary dock has its own tab actions. Keep its document controls local.
             let toolbar = crate::ui::row()
                 .h(px(40.))

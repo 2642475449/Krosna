@@ -271,6 +271,14 @@ impl Workbench {
                 }
                 this.tools.git_busy = false;
                 this.tools.git_active = None;
+                if action.writes() {
+                    let problem = result.as_ref().err().or_else(|| partial.as_ref().map(|(_, e)| e));
+                    let detail = problem.map(|e| this.translated_error(e)).unwrap_or_else(|| {
+                        this.tools.git.as_ref().map(|s| s.branch.clone()).unwrap_or_default()
+                    });
+                    let title = format!("{} · {}", this.t(action.label()), this.t(if problem.is_some() { "error" } else { "done" }));
+                    this.chrome.notices.git(title, detail, problem.is_some());
+                }
                 let refresh_failed = matches!(snapshot, Some(Err(_)));
                 if let Some(snapshot) = snapshot {
                     if !matches!(action, Action::Refresh) || !this.tools.inline_diff {

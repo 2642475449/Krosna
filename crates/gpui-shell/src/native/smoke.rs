@@ -740,6 +740,16 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         });
         return;
     }
+    if std::env::var_os("KROSNA_SMOKE_BRANCH_PICKER").is_some() {
+        let window = w.window_handle();
+        w.on_next_frame(move |_, cx| {
+            cx.spawn(async move |cx| {
+                crate::branch_picker::smoke(view, window, cx).await;
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_STATUS_BRANCH").is_some() {
         use crate::shell::{MenuTrigger, Popup};
         w.on_next_frame(move |w, cx| {
@@ -1000,16 +1010,14 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         });
         return;
     }
-    if std::env::var_os("KROSNA_SMOKE_METER").is_some() {
-        w.on_next_frame(move |w, cx| {
-            view.update(cx, |this, cx| {
-                this.project.model.create_session(crate::model::Agent::Codex, this.project.root.clone());
-                this.prepare_meter(cx);
-            });
-            w.on_next_frame(move |w, cx| {
-                check_meter(w, cx, &view);
-                w.on_next_frame(|_, cx| cx.quit());
-            });
+    if std::env::var_os("KROSNA_SMOKE_STATUS_CENTER").is_some() {
+        let window = w.window_handle();
+        w.on_next_frame(move |_, cx| {
+            cx.spawn(async move |cx| {
+                crate::status_bar::smoke(&view, window, cx).await;
+                crate::status_bar::smoke_markdown(&view, window, cx).await.expect("Markdown status");
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
         });
         return;
     }
@@ -1481,18 +1489,7 @@ fn run_workspace(w: &Window, view: Entity<Workbench>) {
                             for _ in 0..120{
                                 cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
                                 if term.update(cx,|t,_|t.contains_output("GPUI-中文-OK")){
-                                    view.update(cx,|this,cx|this.prepare_meter(cx));
-                                    cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
-                                    window.update(cx,|_,w,cx|check_meter(w,cx,&view)).expect("meter window");
-                                    check_meter_toggle(&view, window, cx).await;
-                                    view.update(cx,|this,cx|{
-                                        this.project.model.sessions[0].agent=crate::model::Agent::PowerShell;
-                                        this.sync_meter(cx);
-                                        assert!(this.meter_card(800.,540.,cx).is_none());
-                                        assert!(this.meter_button(800.,cx).is_none());
-                                        eprintln!("STATUS_USAGE_OK left-only switch-to-shell");
-                                        cx.notify();
-                                    });
+                                    crate::status_bar::smoke(&view,window,cx).await;
                                     crate::terminal::paste::smoke(&view,&term,window,cx).await.expect("terminal paste and drop");
                                     check_terminal_link(&view,&term,window,cx).await.expect("terminal link flow");
                                     check_settings(&view, window, cx).await;
@@ -1515,41 +1512,6 @@ fn run_workspace(w: &Window, view: Entity<Workbench>) {
             });
         });
     });
-}
-
-fn check_meter(w: &mut Window, cx: &mut App, view: &Entity<Workbench>) {
-    let width = f32::from(w.viewport_size().width);
-    let height = f32::from(w.viewport_size().height);
-    let y = height - super::layout::STATUS / 2.;
-    drag(w, cx, width - 30., y, 0., 0.);
-    view.update(cx, |this, cx| assert!(this.meter_card(width, height, cx).is_none()));
-    drag(w, cx, 24., y, 0., 0.);
-    view.update(cx, |this, cx| assert!(this.meter_card(width, height, cx).is_some()));
-    keys(w, cx, &["escape"]);
-    view.update(cx, |this, cx| assert!(this.meter_card(width, height, cx).is_none()));
-    eprintln!("STATUS_USAGE_OK left-only escape");
-}
-
-async fn check_meter_toggle(
-    view: &Entity<Workbench>,
-    window: gpui::AnyWindowHandle,
-    cx: &mut gpui::AsyncApp,
-) {
-    for (x, expected) in [(24., true), (24., false), (24., true), (440., false)] {
-        cx.background_executor()
-            .timer(std::time::Duration::from_millis(80))
-            .await;
-        window
-            .update(cx, |_, w, cx| {
-                let y = f32::from(w.viewport_size().height) - crate::layout::STATUS / 2.;
-                drag(w, cx, x, y, 0., 0.);
-                view.update(cx, |this, cx| {
-                    assert_eq!(this.meter_card(800., 540., cx).is_some(), expected)
-                });
-            })
-            .expect("meter toggle");
-    }
-    eprintln!("STATUS_USAGE_OK repeat outside");
 }
 
 async fn check_terminal_link(

@@ -8,6 +8,7 @@ pub(super) struct Metrics {
     pub bytes: u64,
     pub lines: u64,
     pub units: u64,
+    pub chars: u64,
 }
 
 impl Metrics {
@@ -16,6 +17,7 @@ impl Metrics {
         Self {
             bytes,
             lines: memchr::memchr_iter(b'\n', text.as_bytes()).count() as u64,
+            chars: text.chars().count() as u64,
             units: if text.is_ascii() {
                 bytes
             } else {
@@ -31,6 +33,7 @@ impl Add for Metrics {
             bytes: self.bytes + rhs.bytes,
             lines: self.lines + rhs.lines,
             units: self.units + rhs.units,
+            chars: self.chars + rhs.chars,
         }
     }
 }
@@ -41,6 +44,7 @@ impl Sub for Metrics {
             bytes: self.bytes - rhs.bytes,
             lines: self.lines - rhs.lines,
             units: self.units - rhs.units,
+            chars: self.chars - rhs.chars,
         }
     }
 }

@@ -225,6 +225,10 @@ pub(super) struct Job {
     def: CommandDefinition,
     stopped: bool,
 }
+impl Job {
+    pub(super) fn label(&self) -> &str { &self.def.label }
+    pub(super) fn stopped(&self) -> bool { self.stopped }
+}
 impl Commands {
     fn open_dialog(&mut self, dialog: Popup) {
         self.probe = None;
@@ -1735,7 +1739,7 @@ impl Workbench {
         );
         self.select_command(c.id, cx)
     }
-    fn focus_job(&mut self, id: usize, cx: &mut Context<Self>) {
+    pub(super) fn focus_job(&mut self, id: usize, cx: &mut Context<Self>) {
         self.chrome.files.focused = false;
         self.tools.commit_focus = false;
         let d = &mut self.chrome.docks;

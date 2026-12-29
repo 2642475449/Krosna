@@ -21,7 +21,7 @@ pub enum Preview {
     Slides(std::sync::Arc<super::documents::slides::Deck>),
     Text(SharedString),
     Pdf(std::sync::Arc<super::documents::Page>),
-    Markdown(SharedString, std::sync::Arc<Vec<super::documents::Block>>),
+    Markdown(SharedString, std::sync::Arc<Vec<super::documents::Block>>, super::status_bar::Stats),
     Unsupported,
     Error(String),
 }
@@ -376,6 +376,8 @@ impl Pane {
 #[derive(Serialize, Deserialize)]
 pub struct Model {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub hidden_status: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub favorite_branches: std::collections::BTreeSet<String>,
     pub sessions: Vec<Session>,
     pub tree: Node,
@@ -388,6 +390,7 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self {
+            hidden_status: Default::default(),
             favorite_branches: Default::default(),
             sessions: vec![],
             tree: Node::Leaf(1),

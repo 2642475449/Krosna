@@ -108,7 +108,7 @@ pub(crate) struct Panel {
     pub versions: [crate::agent_updates::VersionCheck; 7],
     pub notify_refresh: bool,
     pub quota: [Vec<(String, u8)>; 7],
-    pub meter: crate::status_usage::Meter,
+    pub version_agent: Option<crate::model::Agent>,
     pub checked: Option<String>,
     refresh: Option<gpui::Task<()>>,
     pub pending: usize,
@@ -272,12 +272,9 @@ impl Panel {
     }
 }
 
-fn quota(a: Agent, force: bool) -> Vec<(String, u8)> {
-    crate::status_usage::read(a, force).rings()
-}
 enum Detection {
     Tool(AgentCliInfo),
-    Quota(Vec<(String, u8)>),
+    Quota(crate::status_usage::Snapshot),
 }
 impl Workbench {
     pub(crate) fn default_cli(&self) -> Option<Agent> {
@@ -632,7 +629,7 @@ impl Workbench {
                     let info = agents::inspect_agent(&def, stamp);
                     let installed = info.installed;
                     if send.send_blocking(Detection::Tool(info)).is_ok() && installed {
-                        let _ = send.send_blocking(Detection::Quota(quota(ORDER[i], force)));
+                        let _ = send.send_blocking(Detection::Quota(crate::status_usage::read(ORDER[i], force)));
                     }
                 });
             if let Err(e) = work {
@@ -652,7 +649,9 @@ impl Workbench {
                                     }
                                     panel.rows[i] = Some(row);
                                 }
-                                Detection::Quota(values) => panel.quota[i] = values,
+                                Detection::Quota(values) => {
+                                    panel.quota[i] = values.rings(ORDER[i], &this.labels["statusBar"]);
+                                }
                             }
                             cx.notify();
                         })

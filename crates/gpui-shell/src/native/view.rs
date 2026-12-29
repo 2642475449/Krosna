@@ -1078,8 +1078,34 @@ impl Workbench {
             .border_b_1()
             .border_color(t.card_border)
             .child(tabs);
-        if markdown {
-            tab_bar = tab_bar.child(self.markdown_actions(tab, r.w < 460., cx).mx(px(4.)));
+        if let Some(path) = tab.path.as_ref().filter(|p| markdown && self.editors.open.contains_key(*p)) {
+            let path = path.clone();
+            let tab_id = tab.id;
+            tab_bar = tab_bar.child(
+                ui::icon_button(t, "markdown-return", ui::ControlSize::Compact, symbol("eye", 16.))
+                    .mx(px(4.)).rounded_full()
+                    .tooltip(ui::tooltip(self.t("previewModePreview"), t))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(editor) = this.editors.open.get_mut(&path) {
+                            editor.close();
+                            this.tools.markdown.remove(&tab_id);
+                            cx.notify();
+                        }
+                    })),
+            );
+        } else if markdown {
+            tab_bar = tab_bar.child(self.markdown_actions(tab, r.w < 500., cx).mx(px(4.)));
+            if let (Some(path), Preview::Markdown(_, _, info)) = (&tab.path, &tab.preview) {
+                if !info.read_only {
+                    let path = path.clone();
+                    tab_bar = tab_bar.child(
+                        ui::icon_button(t, "edit-file", ui::ControlSize::Compact, symbol("edit-icon", 15.))
+                            .mr(px(4.)).rounded_full()
+                            .tooltip(ui::tooltip(format!("{}  F2", self.t("editFile")), t))
+                            .on_click(cx.listener(move |this, _, w, cx| this.edit(path.clone(), 1, w, cx))),
+                    );
+                }
+            }
         } else if let Some(path) = tab.path.as_ref().filter(|p| crate::documents::is_csv(p)) {
             let path = path.clone();
             tab_bar = tab_bar.child(
@@ -1127,7 +1153,7 @@ impl Workbench {
                     .when(!self.project.preferences.wrap, |d| d.whitespace_nowrap())
                     .child(text.clone()),
             ),
-            Preview::Markdown(text, blocks) => content
+            Preview::Markdown(text, blocks, _) => content
                 .overflow_hidden()
                 .child(self.markdown_body(tab, text, blocks, r.w, cx)),
             Preview::Word(document) => {
@@ -1247,7 +1273,7 @@ impl Render for Workbench {
         }
         self.advance_tree_preview(w, cx);
         self.sync_history(cx);
-        self.sync_meter(cx);
+        self.sync_agent_version(cx);
         self.sync_diff(cx);
         let diff_body = if self.diff.is_some() {
             let m = &self.project.model;
@@ -1332,11 +1358,12 @@ impl Render for Workbench {
                 focus.focus(w, cx);
             }
         } else if matches!(self.chrome.menu, Some((Popup::Branches { .. }, ..))) {
-            if let Some(picker) = &self.chrome.branch_picker {
-                let focus = gpui::Focusable::focus_handle(&picker.input, cx);
-                if !focus.is_focused(w) {
-                    focus.focus(w, cx);
-                }
+            let focus = self.chrome.branch_picker.as_ref()
+                .and_then(|picker| picker.visible_input())
+                .map(|input| gpui::Focusable::focus_handle(input, cx))
+                .unwrap_or_else(|| self.focus.clone());
+            if !focus.is_focused(w) {
+                focus.focus(w, cx);
             }
         } else if self.chrome.menu.is_some() || self.chrome.links.visible() {
             if !self.focus.is_focused(w) {
@@ -1609,6 +1636,7 @@ impl Render for Workbench {
         let status = failure
             .or_else(|| self.hover.clone())
             .unwrap_or_default();
+        let visible = |key: &str| !m.hidden_status.contains(key);
         let ed = tab.path.as_ref().and_then(|p| self.editors.open.get(p));
         let bar = row()
             .absolute()
@@ -1616,10 +1644,13 @@ impl Render for Workbench {
             .w_full()
             .h(px(STATUS))
             .px_3()
-            .gap_3()
+            .gap(px(if width < 800. { 5. } else { 11. }))
             .text_size(px(12.))
             .text_color(t.muted)
-            .children(self.meter_button(width,cx))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                this.popup(Popup::Status(crate::status_bar::Menu::Options), e.position.x.into(), 0., cx);
+                cx.stop_propagation();
+            }))
             .when(self.project.preferences.show_pet, |d| {
                 d.child(self.pet_icon(cx))
             })
@@ -1651,7 +1682,7 @@ impl Render for Workbench {
                         })),
                 )
             })
-            .when_some(tab.path.as_ref().filter(|_| status.is_empty()), |d, p| {
+            .when_some(tab.path.as_ref().filter(|_| status.is_empty() && visible("statusPath")), |d, p| {
                 let mut crumb = row().min_w_0().overflow_hidden().gap_2();
                 let paths = status_paths(&self.project.root, p);
                 if paths.is_empty() {
@@ -1683,31 +1714,9 @@ impl Render for Workbench {
                 d.child(crumb)
             })
             .child(div().flex_1().truncate().child(status))
-            .when(
-                ed.is_none() && matches!(tab.preview, Preview::Markdown(..)),
-                |d| {
-                    let path = tab.path.clone();
-                    d.child(
-                        row()
-                            .id("edit-file")
-                            .h_full()
-                            .px_2()
-                            .cursor_pointer()
-                            .text_color(t.text)
-                            .hover(move |d| d.bg(t.hover))
-                            .child(format!("{}  F2", self.t("editFile")))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(path) = path.clone() {
-                                    this.edit(path, 1, w, cx)
-                                }
-                            })),
-                    )
-                },
-            )
-            .when(tab.path.is_some() && ed.is_none_or(|e| e.read_only), |d| {
-                d.child(self.t("readOnly"))
-            })
-            .when_some(self.tools.git.as_ref(), |d, repo| {
+            .children(self.status_progress(width, cx))
+            .children(self.status_items(tab, ed, width, cx))
+            .when_some(self.tools.git.as_ref().filter(|_| visible("statusBranch")), |d, repo| {
                 let branch = self.git_branch_label(repo);
                 let open = matches!(
                     self.chrome.menu,
@@ -1737,22 +1746,8 @@ impl Render for Workbench {
                         .map(|d| self.menu_button(d, crate::shell::MenuTrigger::Branches(true), cx)),
                 )
             })
-            .when_some(ed.and_then(|e| e.error.clone()), |d, e| d.child(e))
-            .when_some(ed.and_then(|e| e.position), |d, (line, column)| {
-                d.child(
-                    self.t("position")
-                        .replace("{{line}}", &line.to_string())
-                        .replace("{{column}}", &column.to_string()),
-                )
-            })
-            .when_some(
-                tab.path
-                    .as_deref()
-                    .filter(|_| ed.is_some())
-                    .and_then(crate::file_icons::language),
-                |d, lang| d.child(lang),
-            )
-            .children(self.agent_version(width));
+            .children(self.agent_version(width))
+            .when(visible("statusNotices"), |d| d.child(self.status_bell(cx)));
         if let Some((x, y, w, h)) = self.chrome.files.marquee {
             root = root.child(
                 rect(Rect { x, y, w, h })
@@ -1854,7 +1849,6 @@ impl Render for Workbench {
         }
         let mut root = root
             .child(bar)
-            .children(self.meter_card(width, height, cx))
             .children(self.graph_hover_card(width, height, cx));
         self.chrome.search_fade.update((self.tools.page == Some(Command::Search)).then_some(()), w, cx.reduce_motion());
         if self.chrome.search_fade.key().is_some() {

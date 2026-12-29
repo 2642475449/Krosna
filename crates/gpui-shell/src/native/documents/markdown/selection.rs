@@ -51,7 +51,7 @@ impl Workbench {
         };
         let matches = |tab: &crate::model::Tab| {
             tab.id == s.surface.id
-                && matches!(&tab.preview, crate::model::Preview::Markdown(_, blocks) if s.surface.blocks.ptr_eq(&Arc::downgrade(blocks)))
+                && matches!(&tab.preview, crate::model::Preview::Markdown(_, blocks, _) if s.surface.blocks.ptr_eq(&Arc::downgrade(blocks)))
         };
         let m = &self.project.model;
         let aux = self.chrome.docks.active_aux().is_some_and(

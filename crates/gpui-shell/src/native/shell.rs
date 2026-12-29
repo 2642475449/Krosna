@@ -14,6 +14,7 @@ pub(crate) mod motion;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Popup {
+    Status(crate::status_bar::Menu),
     Voice,
     File,
     GitFile,
@@ -35,6 +36,11 @@ pub(super) enum Popup {
 const MENU_ITEM_HEIGHT: f32 = ui::tokens::MENU_ITEM_H;
 pub(super) const MENU_CHROME_VERTICAL: f32 = 10.;
 const BRANCH_MENU_MAX_HEIGHT: f32 = 368.;
+const NEW_MENU_HEADING_HEIGHT: f32 = 24.;
+
+fn installed_shells() -> impl Iterator<Item = &'static crate::shells::ShellProfile> {
+    crate::shells::detected().iter().filter(|p| p.installed)
+}
 enum Dialog {
     Remote(crate::tools::git_remote::Form),
     Close(bool),
@@ -64,6 +70,7 @@ type MenuRegions = std::rc::Rc<std::cell::RefCell<Vec<(gpui::Bounds<gpui::Pixels
 
 #[derive(Default)]
 pub(super) struct Chrome {
+    pub notices: crate::status_bar::History,
     dialog: ui::motion::DialogFade<Dialog>,
     pub search_fade: ui::motion::MenuFade<()>,
     pub side_fade: ui::motion::MenuFade<Panel>,
@@ -176,6 +183,8 @@ fn symbol_svg(key: &str, side: f32, pixels: u32) -> String {
         "globe" => {
             r#"<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 7h14M5 17h14"/>"#
         }
+        "status-lock" => r#"<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/>"#,
+        "status-read" => r#"<path d="m2 12 5 5L17 6m-5 10 2 2 8-10"/>"#,
         "bell" => r#"<path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20h4"/>"#,
         "voice" => {
             r#"<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>"#
@@ -718,7 +727,7 @@ impl Workbench {
         }
         bar
     }
-    fn select_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+    pub(super) fn select_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         let m = &mut self.project.model;
         m.sidebar = self.tools.page.is_some() || !m.sidebar || self.panel != panel;
         self.tools.page = None;
@@ -843,6 +852,14 @@ impl Workbench {
             (h - 8.).max(1.).min(BRANCH_MENU_MAX_HEIGHT)
         };
         (content_h.min(max_h), above_status.then_some(STATUS + 6.))
+    }
+
+    pub(super) fn new_menu_height(shell_count: usize, agent_count: Option<usize>, h: f32) -> f32 {
+        let agent_rows = agent_count.map_or(1, |count| count.max(1));
+        (MENU_CHROME_VERTICAL
+            + 2. * NEW_MENU_HEADING_HEIGHT
+            + (shell_count + agent_rows) as f32 * MENU_ITEM_HEIGHT)
+            .min((h - 8.).max(1.))
     }
 
     fn file_menu_groups(&self) -> Vec<Vec<(&'static str, &'static str)>> {
@@ -978,7 +995,7 @@ impl Workbench {
         } else {
             220.
         };
-        let (height, anchor_bottom) = match kind {
+        let (height, anchor_bottom): (f32, Option<f32>) = match kind {
             Popup::Voice => (MENU_CHROME_VERTICAL + MENU_ITEM_HEIGHT, None),
             Popup::GitMore | Popup::GitActions => (
                 (MENU_CHROME_VERTICAL + crate::tools::git_sidebar::git_menu_height(kind))
@@ -990,6 +1007,9 @@ impl Workbench {
                     .min((h - 12.).clamp(1., 368.)),
                 None,
             ),
+            Popup::Status(menu) => {
+                return self.panel_menu_layer(root, self.status_popup(menu, x, w, h, cx), cx);
+            }
             Popup::Branches { above_status } => {
                 return match self.branch_popup(x, y, w, h, above_status, cx) {
                     Some(menu) => self.panel_menu_layer(root, menu, cx),
@@ -998,8 +1018,11 @@ impl Workbench {
             }
             Popup::Prefs(menu) => return self.quick_settings_view(menu, root, w, h, cx),
             Popup::New => (
-                (MENU_CHROME_VERTICAL + 48. + (2 + self.chrome.new_agents.as_ref().map_or(1, |a| a.len().max(1))) as f32 * MENU_ITEM_HEIGHT)
-                    .min((h - 8.).max(1.)),
+                Self::new_menu_height(
+                    installed_shells().count(),
+                    self.chrome.new_agents.as_deref().map(<[_]>::len),
+                    h,
+                ),
                 None,
             ),
             Popup::Projects => unreachable!("handled before generic menus"),
@@ -1074,18 +1097,22 @@ impl Workbench {
                 menu = self.aux_tab_menu(menu, tab_id, cx);
             }
             Popup::New => {
-                let heading = |key| row().flex_shrink_0().h(px(24.)).px_2().text_xs().text_color(t.muted).child(self.t(key));
+                let heading = |key| {
+                    row()
+                        .flex_shrink_0()
+                        .h(px(NEW_MENU_HEADING_HEIGHT))
+                        .px_2()
+                        .text_xs()
+                        .text_color(t.muted)
+                        .child(self.t(key))
+                };
                 let entry = |a: Agent| item(a.name())
                     .flex_shrink_0()
                     .child(agent_icon(a))
                     .child(a.name())
                     .on_click(cx.listener(move |this, _, _, cx| this.start_agent(a, cx)));
                 menu = menu.child(heading("terminalMenu"));
-                for (idx, profile) in crate::shells::detected()
-                    .iter()
-                    .filter(|p| p.installed)
-                    .enumerate()
-                {
+                for (idx, profile) in installed_shells().enumerate() {
                     let shell_id = profile.id.clone();
                     let label = profile.label.clone();
                     menu = menu.child(
@@ -1104,7 +1131,7 @@ impl Workbench {
                     agents => {
                         let key = if agents.is_none() { "detecting" } else { "noAgents" };
                         let text = self.labels["options"][key].as_str().unwrap_or_default().to_owned();
-                        menu = menu.child(row().px_3().h(px(MENU_ITEM_HEIGHT)).text_color(t.muted)
+                        menu = menu.child(row().flex_shrink_0().px_3().h(px(MENU_ITEM_HEIGHT)).text_color(t.muted)
                             .child(div().flex_1().truncate().child(text.clone())).id("agent-list-state").tooltip(tip(text, t)));
                     }
                 }
@@ -1130,7 +1157,7 @@ impl Workbench {
                     );
                 }
             }
-            Popup::Branches { .. } => unreachable!("handled by branch picker"),
+            Popup::Status(_) | Popup::Branches { .. } => unreachable!("handled by branch picker"),
             Popup::Commit => {
                 let Some(oid) = self.tools.graph_state.context_oid.clone() else {
                     return root;
@@ -1706,6 +1733,15 @@ mod tests {
         let (height, bottom) = Workbench::branch_menu_layout(3, 800., false);
         assert_eq!(height, 140.);
         assert_eq!(bottom, None);
+    }
+
+    #[test]
+    fn new_menu_height_counts_installed_shells_and_clamps_to_viewport() {
+        assert_eq!(Workbench::new_menu_height(4, Some(7), 800.), 399.);
+        assert_eq!(Workbench::new_menu_height(4, None, 800.), 213.);
+        assert_eq!(Workbench::new_menu_height(4, Some(0), 800.), 213.);
+        assert_eq!(Workbench::new_menu_height(4, Some(7), 200.), 192.);
+        assert_eq!(Workbench::new_menu_height(4, Some(7), 0.), 1.);
     }
 
     #[test]

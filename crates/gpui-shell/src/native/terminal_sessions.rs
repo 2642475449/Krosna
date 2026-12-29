@@ -377,7 +377,10 @@ impl Workbench {
                             return;
                         }
                         if let Event::CommandFinished(duration, exit) = event {
-                            this.notify_command(&root, id, &exit_uuid, *duration, *exit);
+                            if !exit_uuid.is_empty() {
+                                this.notify_command(&root, id, &exit_uuid, *duration, *exit);
+                            }
+                            cx.notify();
                             return;
                         }
                         if let Event::Title(title) = event {
@@ -420,6 +423,17 @@ impl Workbench {
                                 this.session_status.remove(&exit_uuid);
                             }
                             if this.project.root != root {
+                                cx.notify();
+                                return;
+                            }
+                            if let Some(job) = this.chrome.docks.jobs.iter().find(|job| job.id == id && !job.stopped()) {
+                                let state = &source.read(cx).status;
+                                let detail = match state {
+                                    Status::Exited(code) => format!("{} · {code}", this.t("exited")),
+                                    Status::Failed(message) => message.clone(),
+                                    _ => return,
+                                };
+                                this.chrome.notices.job(job.label().to_owned(), detail, !matches!(state, Status::Exited(0)), id);
                                 cx.notify();
                                 return;
                             }
@@ -504,7 +518,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn notify_command(&self, root: &Path, id: usize, uuid: &str, duration: Duration, exit: Option<i32>) {
+    fn notify_command(&mut self, root: &Path, id: usize, uuid: &str, duration: Duration, exit: Option<i32>) {
         use crate::notifications::{dispatch, format_duration, NoticeKind};
         let prefs = &self.project.preferences;
         let n = &prefs.notifications;
@@ -519,7 +533,6 @@ impl Workbench {
                 .or(model.pane(model.active).tab().session)
                 == Some(id);
         if observed
-            || !prefs.system_notification
             || !n.terminal_completion_enabled
             || duration.as_millis() < n.terminal_completion_threshold_ms as u128
         {
@@ -553,6 +566,12 @@ impl Workbench {
                 &format_duration(&self.labels, duration.as_millis() as i64, true),
             )
             .replace("{{exitCode}}", &exit.unwrap_or_default().to_string());
+        if current {
+            self.chrome.notices.command(title.clone(), body.clone(), exit != Some(0), uuid.to_owned());
+        }
+        if !prefs.system_notification {
+            return;
+        }
         dispatch(
             (
                 self.notification_tx.clone(),

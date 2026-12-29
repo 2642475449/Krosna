@@ -87,7 +87,7 @@ impl Operation {
             Kind::Merge => {
                 local()?;
                 if !repo.head().is_ok_and(|h| h.is_branch()) {
-                    return Err("gitConnectRemoteDetached".into());
+                    return Err("gitDetached".into());
                 }
                 run(dir, &["merge", "--no-edit", "--", source])
             }

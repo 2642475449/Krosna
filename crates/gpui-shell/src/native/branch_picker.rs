@@ -76,12 +76,18 @@ enum Row {
     Empty,
 }
 pub(super) struct Picker {
-    pub input: Entity<Input>,
+    input: Entity<Input>,
     open: Folders,
     mode: Mode,
     selected: Option<usize>,
     scroll: UniformListScrollHandle,
     query: String,
+}
+
+impl Picker {
+    pub(super) fn visible_input(&self) -> Option<&Entity<Input>> {
+        (!matches!(self.mode, Mode::More(_))).then_some(&self.input)
+    }
 }
 
 fn open_path(name: &str) -> Folders {
@@ -202,7 +208,7 @@ impl Workbench {
             if value != previous {
                 previous = value;
                 p.selected = None;
-                p.scroll.scroll_to_item(0, ScrollStrategy::default());
+                p.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
             }
         })
@@ -429,7 +435,7 @@ impl Workbench {
                         };
                         if let Some(p) = &mut self.chrome.branch_picker {
                             p.selected = Some(i);
-                            p.scroll.scroll_to_item(i, ScrollStrategy::default());
+                            p.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
                             cx.notify();
                         }
                     }
@@ -675,5 +681,181 @@ impl Workbench {
             menu = menu.child(list);
         }
         Some(menu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_paths_favorites_and_filtered_results_keep_full_targets() {
+        let current = "feature/ui/sidebar";
+        let repo = Snapshot {
+            branch: current.into(),
+            branches: vec![current.into(), "main".into(), "release/v1".into()],
+            remote_branches: vec!["origin/feature/ui/sidebar".into(), "origin/main".into()],
+            tags: vec!["v1".into()],
+            ..Default::default()
+        };
+        let open = open_path(current);
+        let stars = BTreeSet::from(["main".into(), "gone".into()]);
+        let rows = browse_rows(&repo, &stars, &open, "");
+        assert!(rows.contains(&Row::Folder(Group::Stars, String::new(), 1)));
+        assert!(rows.contains(&Row::Folder(Group::Remote, String::new(), 1)));
+        assert!(rows.contains(&Row::Branch(Group::Local, current.into(), false)));
+        assert!(!rows.contains(&Row::Branch(Group::Local, "release/v1".into(), false)));
+        assert!(!rows
+            .iter()
+            .any(|row| matches!(row, Row::Branch(Group::Tags, _, _))));
+        let filtered = browse_rows(&repo, &stars, &open, "sdb");
+        assert_eq!(filtered[0], Row::Branch(Group::Local, current.into(), true));
+        assert_eq!(
+            filtered[1],
+            Row::Branch(Group::Remote, "origin/feature/ui/sidebar".into(), true)
+        );
+        assert_eq!(filtered[2], Row::Edit(Mode::Create));
+        assert!(!browse_rows(&repo, &stars, &open, "main").contains(&Row::Edit(Mode::Create)));
+    }
+
+    #[test]
+    fn project_stars_round_trip_without_requiring_a_migration() {
+        let empty = serde_json::to_value(crate::model::Model::default()).expect("model");
+        assert!(empty.get("favorite_branches").is_none());
+        let mut model: crate::model::Model = serde_json::from_value(empty).expect("old model");
+        model.favorite_branches.insert("main".into());
+        let saved = serde_json::to_vec(&model).expect("save");
+        let loaded: crate::model::Model = serde_json::from_slice(&saved).expect("load");
+        assert!(loaded.favorite_branches.contains("main"));
+    }
+}
+
+pub(super) async fn smoke(
+    view: Entity<Workbench>,
+    window: gpui::AnyWindowHandle,
+    cx: &mut gpui::AsyncApp,
+) {
+    use crate::smoke::{drag, keys};
+    use gpui::Focusable;
+    use std::time::Duration;
+    view.update(cx, |this, cx| {
+        this.onboarding.hydrate(true);
+        this.project.model.sidebar = true;
+        this.panel = crate::Panel::Git;
+        cx.notify();
+    });
+    for _ in 0..100 {
+        cx.background_executor()
+            .timer(Duration::from_millis(40))
+            .await;
+        if view.update(cx, |this, _| !this.tools.git_busy) {
+            break;
+        }
+    }
+    view.update(cx, |this, cx| {
+        this.tools.git = Some(Snapshot {
+            branch: "main".into(),
+            branches: vec![
+                "experiment/native-workbench".into(),
+                "main".into(),
+                "release/test".into(),
+            ],
+            remote_branches: vec!["origin/main".into(), "origin/demo".into()],
+            tags: vec!["v1".into()],
+            ..Default::default()
+        });
+        this.project.model.favorite_branches.clear();
+        cx.notify();
+    });
+    for step in 0..13 {
+        cx.background_executor()
+            .timer(Duration::from_millis(85))
+            .await;
+        window
+            .update(cx, |_, w, cx| {
+                let picker = |cx: &App| {
+                    view.read(cx)
+                        .chrome
+                        .branch_picker
+                        .as_ref()
+                        .expect("picker")
+                        .input
+                        .clone()
+                };
+                match step {
+                    0 => drag(w, cx, 108., 68., 0., 0.),
+                    1 => {
+                        assert!(picker(cx).focus_handle(cx).is_focused(w));
+                        let (_, x, y) = view.read(cx).chrome.menu.expect("branch popup");
+                        drag(w, cx, x + 85., y + 57. + 4. * tokens::MENU_ITEM_H, 0., 0.);
+                    }
+                    2 => {
+                        assert!(view.read(cx).branch_rows(cx).contains(&Row::Branch(
+                            Group::Local,
+                            "experiment/native-workbench".into(),
+                            false
+                        )));
+                        let (_, x, y) = view.read(cx).chrome.menu.expect("branch popup");
+                        drag(w, cx, x + 266., y + 57. + 3. * tokens::MENU_ITEM_H, 0., 0.);
+                    }
+                    3 => {
+                        assert!(view
+                            .read(cx)
+                            .project
+                            .model
+                            .favorite_branches
+                            .contains("main"));
+                        keys(w, cx, &["n", "a", "t"]);
+                    }
+                    4 => {
+                        assert_eq!(picker(cx).read(cx).text(), "nat");
+                        keys(w, cx, &["enter"]);
+                        assert!(view.read(cx).chrome.menu.is_none());
+                        assert!(view.read(cx).chrome.confirm.is_some());
+                    }
+                    5 => keys(w, cx, &["escape"]),
+                    6 => drag(w, cx, 108., 68., 0., 0.),
+                    7 => keys(w, cx, &["down", "enter"]),
+                    8 => {
+                        assert_eq!(
+                            view.read(cx)
+                                .chrome
+                                .branch_picker
+                                .as_ref()
+                                .expect("picker")
+                                .mode,
+                            Mode::Create
+                        );
+                        keys(w, cx, &["escape"]);
+                    }
+                    9 => {
+                        let (_, x, y) = view.read(cx).chrome.menu.expect("branch popup");
+                        drag(w, cx, x + 295., y + 57. + 3. * tokens::MENU_ITEM_H, 0., 0.);
+                    }
+                    10 => {
+                        assert_eq!(
+                            view.read(cx)
+                                .chrome
+                                .branch_picker
+                                .as_ref()
+                                .expect("picker")
+                                .mode,
+                            Mode::More("main".into())
+                        );
+                        keys(w, cx, &["enter"]);
+                    }
+                    11 => {
+                        assert!(picker(cx).focus_handle(cx).is_focused(w));
+                        assert_eq!(picker(cx).read(cx).text(), "main");
+                        keys(w, cx, &["escape"]);
+                    }
+                    _ => {
+                        drag(w, cx, 510., 120., 0., 0.);
+                        assert!(view.read(cx).chrome.menu.is_none());
+                        println!("BRANCH_PICKER_OK");
+                    }
+                }
+            })
+            .expect("window");
     }
 }

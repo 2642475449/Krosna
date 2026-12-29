@@ -74,7 +74,7 @@ pub(super) struct Tools {
     pub(crate) git_target: Option<git::Change>,
     generating_commit: bool,
     pub(super) git_busy: bool,
-    pub(super) git_active: Option<git::Action>,
+    pub(crate) git_active: Option<git::Action>,
     pub(super) diff_loading: bool,
     pub(super) diff_loading_slow: bool,
     pub(super) diff_serial: usize,

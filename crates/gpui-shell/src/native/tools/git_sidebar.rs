@@ -357,12 +357,6 @@ impl Workbench {
         })
     }
 
-    pub(crate) fn branch_manager(&mut self, cx: &mut Context<Self>) {
-        self.tools.section = Section::Branches;
-        self.tools.page = None;
-        self.action(Command::Git, cx)
-    }
-
     pub(crate) fn commit_input(&self) -> &Entity<Input> {
         &self.tools.fields[0]
     }

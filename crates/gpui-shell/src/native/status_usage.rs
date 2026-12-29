@@ -2,25 +2,12 @@ use crate::{
     agent_panel::ORDER,
     agents,
     model::Agent,
-    shell::{agent_icon, symbol},
-    tools::settings::agent_view::ring,
-    ui::{popup_surface, row},
+    ui::row,
     usage_cache::now_ms,
     usage_quota::QuotaDetails,
     Workbench,
 };
-use gpui::{div, prelude::*, px, relative, AnyElement, Context, FontWeight};
-use std::time::Duration;
-
-#[derive(Default)]
-pub(crate) struct Meter {
-    active: Option<Agent>,
-    data: Snapshot,
-    loading: bool,
-    pub(super) open: bool,
-    watch: Option<gpui::Task<()>>,
-    close: Option<gpui::Task<()>>,
-}
+use gpui::{div, prelude::*, px, AnyElement, Context};
 
 #[derive(Default)]
 pub(crate) struct Snapshot {
@@ -108,20 +95,17 @@ fn format_reset_time(
     formatted.map(|t| label(&common["resetsAt"]).replace("{{time}}", &t))
 }
 impl Snapshot {
-    pub fn rings(&self) -> Vec<(String, u8)> {
-        self.windows
-            .iter()
-            .map(|w| {
-                (
-                    if w.name.is_empty() {
-                        format!("{} min", w.minutes)
-                    } else {
-                        w.name.clone()
-                    },
-                    w.remaining,
-                )
-            })
-            .collect()
+    pub fn rings(&self, agent: Agent, labels: &serde_json::Value) -> Vec<(String, u8)> {
+        let Some(key) = key(agent) else { return Vec::new() };
+        let common = &labels["codexUsage"];
+        self.windows.iter().map(|w| {
+            let mut title = format_window_title(w, &labels[key], &labels["quota"], common);
+            if let Some(reset) = format_reset_time(w.reset_at, w.reset.as_deref(), common) {
+                title.push_str(" · ");
+                title.push_str(&reset);
+            }
+            (title, w.remaining)
+        }).collect()
     }
     fn add(&mut self, provider: &str, q: QuotaDetails) {
         let prefix = if provider.is_empty() {
@@ -268,27 +252,7 @@ fn key(agent: Agent) -> Option<&'static str> {
     })
 }
 impl Workbench {
-    pub(super) fn prepare_meter(&mut self, cx: &mut Context<Self>) {
-        // 冒烟窗口用临时会话数据走完整布局，不启动智能体或请求账号。
-        self.project.model.sessions[0].agent = Agent::Codex;
-        let mut data = Snapshot {
-            updated: now_ms(),
-            credits: Some(0),
-            ..Default::default()
-        };
-        data.add("",crate::usage_quota::codex_rpc(&serde_json::json!({"rateLimits":{"planType":"test","primary":{"usedPercent":13,"windowDurationMins":10080},"credits":{"balance":"0"}}})));
-        assert_eq!(data.windows[0].remaining, 87);
-        self.agent_panel.meter = Meter {
-            active: Some(Agent::Codex),
-            data,
-            ..Default::default()
-        };
-        assert!(self.agent_version(800.).is_some());
-        assert!(self.meter_card(800., 540., cx).is_none());
-        assert!(self.meter_button(800., cx).is_some());
-        cx.notify();
-    }
-    pub(super) fn sync_meter(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_agent_version(&mut self, cx: &mut Context<Self>) {
         let m = &self.project.model;
         let active = m
             .pane(m.active)
@@ -296,13 +260,10 @@ impl Workbench {
             .session
             .and_then(|id| m.session(id))
             .map(|s| s.agent);
-        if self.agent_panel.meter.active == active {
+        if self.agent_panel.version_agent == active {
             return;
         }
-        self.agent_panel.meter = Meter {
-            active,
-            ..Default::default()
-        };
+        self.agent_panel.version_agent = active;
         let Some(a) = active else { return };
         let Some(i) = ORDER.iter().position(|&x| x == a) else {
             return;
@@ -323,77 +284,9 @@ impl Workbench {
             })
             .detach();
         }
-        if key(a).is_some() {
-            self.refresh_meter(false, cx)
-        }
-    }
-    fn refresh_meter(&mut self, force: bool, cx: &mut Context<Self>) {
-        let meter = &mut self.agent_panel.meter;
-        let Some(a) = meter.active else { return };
-        if meter.loading {
-            return;
-        }
-        meter.loading = true;
-        meter.watch = Some(cx.spawn(async move |this, cx| {
-            let data = cx.background_spawn(async move { read(a, force) }).await;
-            if this
-                .update(cx, |this, cx| {
-                    let p = &mut this.agent_panel;
-                    if p.meter.active != Some(a) {
-                        return;
-                    }
-                    if let Some(i) = ORDER.iter().position(|&x| x == a) {
-                        p.quota[i] = data.rings()
-                    }
-                    p.meter.data = data;
-                    p.meter.loading = false;
-                    cx.notify();
-                })
-                .is_err()
-            {
-                return;
-            }
-            cx.background_executor()
-                .timer(Duration::from_secs(if a == Agent::Claude {
-                    10
-                } else {
-                    60
-                }))
-                .await;
-            let _ = this.update(cx, |this, cx| this.refresh_meter(false, cx));
-        }));
-    }
-    pub(super) fn dismiss_meter(&mut self, cx: &mut Context<Self>) -> bool {
-        let m = &mut self.agent_panel.meter;
-        if !m.open {
-            return false;
-        }
-        m.close = None;
-        m.open = false;
-        cx.notify();
-        true
-    }
-
-    fn hover_meter(&mut self, over: bool, cx: &mut Context<Self>) {
-        let m = &mut self.agent_panel.meter;
-        if over {
-            m.close = None;
-            m.open = true;
-            cx.notify()
-        } else if m.open {
-            m.close = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(200))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.agent_panel.meter.open = false;
-                    cx.notify()
-                });
-            }));
-        }
     }
     pub(super) fn agent_version(&self, width: f32) -> Option<AnyElement> {
-        let a = self.agent_panel.meter.active?;
+        let a = self.agent_panel.version_agent?;
         let t = self.theme;
         let version = ORDER
             .iter()
@@ -419,247 +312,6 @@ impl Workbench {
         Some(label.into_any_element())
     }
 
-    pub(super) fn meter_button(&self, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
-        let m = &self.agent_panel.meter;
-        let a = m.active?;
-        key(a)?;
-        let t = self.theme;
-        let open = m.open;
-        let mut button = row()
-            .id("meter-summary")
-            .gap_2()
-            .h_full()
-            .rounded_md()
-            .px_1()
-            .hover(move |d| d.bg(t.hover))
-            .child(crate::shell::sized_agent_icon(a, 20.));
-        let max = if width < 680. { 1 } else { 4 };
-        for (index, w) in m.data.windows.iter().take(max).enumerate() {
-            button = button.child(
-                div()
-                    .id(gpui::SharedString::from(format!(
-                        "quota-{a:?}-{index}-{}",
-                        w.name
-                    )))
-                    .child(ring(t, w.remaining)),
-            )
-        }
-        if m.data.windows.is_empty() {
-            button = button.child(if m.loading {
-                crate::ui::rotating_icon(
-                    gpui::svg()
-                        .data(include_bytes!("voice/loading.svg").as_slice())
-                        .size(px(12.))
-                        .text_color(t.muted),
-                )
-                .into_any_element()
-            } else {
-                "—".into_any_element()
-            })
-        }
-        if m.data.windows.len() > max {
-            button = button.child(format!("+{}", m.data.windows.len() - max))
-        }
-        Some(
-            button
-                .cursor_pointer()
-                .on_hover(
-                    cx.listener(move |this, over: &bool, _, cx| this.hover_meter(*over, cx)),
-                )
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        if open {
-                            this.dismiss_meter(cx);
-                        } else {
-                            this.hover_meter(true, cx);
-                        }
-                    }),
-                )
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn meter_card(
-        &self,
-        width: f32,
-        height: f32,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let m = &self.agent_panel.meter;
-        if !m.open {
-            return None;
-        }
-        let a = m.active?;
-        let status = &self.labels["statusBar"];
-        let agent = &status[key(a)?];
-        let quota = &status["quota"];
-        let common = &status["codexUsage"];
-        let label = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
-        let d = &m.data;
-        let t = self.theme;
-        let age = (now_ms() - d.updated).max(0) / 60000;
-        let updated = if m.loading {
-            label(&quota["loading"])
-        } else if d.stale {
-            label(&status["usage"]["stale"])
-        } else if d.updated == 0 {
-            label(&agent["pending"])
-        } else if age == 0 {
-            label(&common["updatedNow"])
-        } else if age < 60 {
-            label(&common["updatedMinutes"]).replace("{{minutes}}", &age.to_string())
-        } else {
-            label(&common["updatedHours"]).replace("{{hours}}", &(age / 60).to_string())
-        };
-        let mut body = crate::ui::col().p_3().gap_3().text_size(px(12.));
-        for p in &d.plan {
-            body = body.child(
-                div()
-                    .text_color(t.muted)
-                    .child(format!("{} · {p}", label(&quota["plan"]))),
-            )
-        }
-        if d.windows.is_empty() && d.balances.is_empty() && !m.loading {
-            body = body.child(if d.updated == 0 || d.stale {
-                label(&agent["unavailable"])
-            } else {
-                label(&quota["noQuota"])
-            });
-        }
-        for w in &d.windows {
-            let v = w.remaining;
-            let title = format_window_title(w, agent, quota, common);
-            let reset_text = format_reset_time(w.reset_at, w.reset.as_deref(), common);
-            body = body.child(
-                crate::ui::col()
-                    .gap_2()
-                    .flex_none()
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(div().text_color(t.muted).child(
-                                label(&common["remaining"]).replace("{{value}}", &v.to_string()),
-                            )),
-                    )
-                    .child(
-                        div().h(px(6.)).rounded_full().bg(t.sidebar_border).child(
-                            div()
-                                .rounded_full()
-                                .h_full()
-                                .w(relative(v as f32 / 100.))
-                                .bg(if v <= 15 {
-                                    t.remove
-                                } else if v <= 35 {
-                                    t.yellow
-                                } else {
-                                    t.green
-                                }),
-                        ),
-                    )
-                    .when_some(reset_text, |el, r| {
-                        el.child(div().text_color(t.muted).text_size(px(11.)).child(r))
-                    }),
-            );
-        }
-        for b in &d.balances {
-            body = body.child(
-                row()
-                    .justify_between()
-                    .child(label(&quota["credits"]))
-                    .child(b.clone()),
-            )
-        }
-        if let Some(n) = d.credits {
-            body = body.child(
-                div()
-                    .border_t_1()
-                    .border_color(t.border)
-                    .pt_2()
-                    .text_color(t.muted)
-                    .child(label(&common["resetCredits"]).replace("{{count}}", &n.to_string())),
-            )
-        }
-        if let Some(account) = &d.account {
-            body = body.child(
-                row()
-                    .gap_2()
-                    .justify_between()
-                    .text_color(t.muted)
-                    .child(label(&agent["account"]))
-                    .child(div().truncate().child(account.clone())),
-            )
-        }
-        let card = popup_surface(t)
-            .bottom(px(crate::layout::STATUS + 4.))
-            .left(px(6.))
-            .w(px((width - 12.).clamp(1., 340.)))
-            .id("meter-card")
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.dismiss_meter(cx);
-            }))
-            .on_hover(
-                cx.listener(move |this, over: &bool, _, cx| this.hover_meter(*over, cx)),
-            )
-            .child(
-                row()
-                    .p_3()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .child(agent_icon(a))
-                    .child(
-                        crate::ui::col()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(label(&agent["title"])),
-                            )
-                            .child(div().text_size(px(11.)).text_color(t.muted).child(updated)),
-                    )
-                    .child(
-                        row()
-                            .id("meter-refresh")
-                            .size(px(24.))
-                            .rounded_md()
-                            .justify_center()
-                            .hover(move |s| s.bg(t.hover))
-                            .cursor_pointer()
-                            .child(if m.loading {
-                                crate::ui::rotating_icon(
-                                    gpui::svg()
-                                        .data(include_bytes!("voice/loading.svg").as_slice())
-                                        .size(px(13.))
-                                        .text_color(t.muted),
-                                )
-                                .into_any_element()
-                            } else {
-                                symbol("reload", 15.).into_any_element()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_meter(true, cx);
-                                cx.notify()
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("meter-scroll")
-                    .max_h(px((height - 132.).clamp(32., 480.)))
-                    .overflow_y_scroll()
-                    .child(body),
-            );
-        Some(card.into_any_element())
-    }
 }
 
 #[test]
@@ -676,10 +328,10 @@ fn distinguishes_zero_and_missing_quota() {
     assert_eq!(percent(100. - 10.7), 89);
     let mut d = Snapshot::default();
     d.add("",crate::usage_quota::claude_windows(&serde_json::json!({"five_hour":{"used_percentage":100},"seven_day":{"used_percentage":13}})));
-    let mut values = d.rings().into_iter().map(|(_, v)| v).collect::<Vec<_>>();
+    let mut values = d.rings(Agent::Claude, &serde_json::Value::Null).into_iter().map(|(_, v)| v).collect::<Vec<_>>();
     values.sort();
     assert_eq!(values, [0, 87]);
-    assert!(Snapshot::default().rings().is_empty());
+    assert!(Snapshot::default().rings(Agent::Claude, &serde_json::Value::Null).is_empty());
     assert_eq!(ORDER.iter().filter(|&&a| key(a).is_some()).count(), 6);
     assert!(key(Agent::PowerShell).is_none());
 }
