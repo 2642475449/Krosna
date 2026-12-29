@@ -35,6 +35,15 @@
         ],
         "createdAt": "2026-11-22T12:55:50.282Z",
         "reason": "Code review: GitCommitComposer renders adjacent primary-action and more-actions buttons. The menu button has square inner corners and a 1px left divider between the two click targets."
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "output/branch-picker/qa/template.html"
+        ],
+        "createdAt": "2026-12-29T09:00:53.468Z",
+        "reason": "User confirmed the global UI font for branch labels. DESIGN.md and the native ui_font use Inter with Segoe UI fallback."
       }
     ]
   }

@@ -10,7 +10,7 @@ mod press;
 mod tip;
 pub(crate) use feedback::*;
 pub(crate) use menu::{DialogFade, MenuFade};
-pub(crate) use press::plate;
+pub(crate) use press::{plate, plate_segment};
 pub(crate) use tip::ChartTips;
 
 const FAST: Duration = Duration::from_millis(150);

@@ -59,7 +59,7 @@ const SVG_GITIGNORE = iconSvg(
   `<rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.6" transform="rotate(45 8 8)" fill="currentColor"/><circle cx="8" cy="8" r="2.75" stroke="#ffffff" stroke-width="1.18"/><path d="M6.05 9.95 9.95 6.05" stroke="#ffffff" stroke-width="1.18" stroke-linecap="round"/>`,
 );
 const SVG_MARKDOWN = iconSvg(
-  `<rect x="2" y="2" width="12" height="12" rx="2.6" fill="currentColor"/><path d="M4.05 10.2V5.8l1.65 2.15L7.35 5.8v4.4M10.85 5.8v4.35m0 0-1.15-1.2m1.15 1.2 1.15-1.2" stroke="#ffffff" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/>`,
+  `<path fill="currentColor" d="M0.8 11.4V4.6h1.7L4.45 7.1 6.4 4.6h1.7V11.4H6.4V7.35L4.45 9.85 2.5 7.35V11.4zM13 4.6v3.75H15.2L12.15 11.4 9.1 8.35h2.2V4.6z"/>`,
 );
 const SVG_HTML = iconSvg(
   `<path d="M2.6 2.2h10.8l-1 10-4.4 1.6-4.4-1.6z" fill="currentColor"/><path d="M10.5 5H5.7l.2 2.5h4.2l-.3 2.9-1.8.6-1.8-.6-.12-1.2" stroke="#ffffff" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/>`,
@@ -221,7 +221,7 @@ const SVG_DEFAULT_FILE = iconSvg(
 const COLOR_TS = "#3178c6";
 const COLOR_JS = "#eab308";
 const COLOR_REACT = "#0ea5e9";
-const COLOR_MD = "#475569";
+const COLOR_MD = "#3b82f6";
 const COLOR_HTML = "#ea580c";
 const COLOR_XML = "#c87532";
 const COLOR_CSS = "#2563eb";

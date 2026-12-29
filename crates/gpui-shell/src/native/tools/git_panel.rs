@@ -98,7 +98,11 @@ impl Workbench {
             Some(description),
             cancel,
             label,
-            crate::confirm::ConfirmTone::Primary,
+            if matches!(&action, Action::Branch(op) if matches!(op.kind, git::branch::Kind::Delete)) {
+                crate::confirm::ConfirmTone::Danger
+            } else {
+                crate::confirm::ConfirmTone::Primary
+            },
             move |this, _, cx| {
                 if this.epoch != epoch {
                     return;
@@ -332,6 +336,11 @@ impl Workbench {
                                     cx,
                                 );
                             }
+                            if let Action::Branch(ref op) = action {
+                                if op.update_favorites(&mut this.project.model.favorite_branches) {
+                                    this.changed(cx);
+                                }
+                            }
                             let submitted = match action {
                                 Action::Create(ref text) => Some((1, text)),
                                 Action::Commit { message: ref text, .. } => {
@@ -349,6 +358,7 @@ impl Workbench {
                             if matches!(
                                 action,
                                 Action::Switch(_)
+                                    | Action::Branch(_)
                                     | Action::Create(_)
                                     | Action::Pull
                                     | Action::Sync

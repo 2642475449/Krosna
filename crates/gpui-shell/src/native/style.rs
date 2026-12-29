@@ -292,6 +292,28 @@ fn parse_locale(index: usize) -> serde_json::Value {
     ] {
         labels[k] = json["sidebar"][k].take();
     }
+    for (key, source) in [
+        ("gitAddRemote", "add"), ("gitManageRemote", "manage"),
+        ("gitSetUpstream", "upstream"), ("gitPublish", "publish"),
+        ("gitPublishHint", "publishHint"), ("gitUpstreamHint", "upstreamHint"),
+        ("gitConfigHint", "configHint"), ("gitRemoteSave", "save"),
+    ] {
+        labels[key] = json["sidebar"]["remoteActions"][source].clone();
+    }
+    for key in ["gitRemoteName", "gitRemoteUrl", "gitConnectRemoteDetached", "gitInvalidRemote",
+        "gitPushTargetChanged", "gitNoRemote", "gitNoRemoteBranches"] {
+        labels[key] = json["sidebar"][key].clone();
+    }
+    for key in ["gitBranchSearchPlaceholder", "gitBranchCreateFromQuery", "gitBranchNamePlaceholder",
+        "gitBranchNoMatch", "gitCheckoutRemoteBranch", "gitBranchDeleteConfirm",
+        "gitDeleteBranch", "gitMergeBranch"] {
+        labels[key] = json["sidebar"][key].clone();
+    }
+    labels["gitFetchSynced"] = json["sidebar"]["remoteActions"]["fetchSynced"].clone();
+    labels["gitFetchCounts"] = json["sidebar"]["remoteActions"]["fetchCounts"].clone();
+    labels["gitFetchWorking"] = json["sidebar"]["remoteActions"]["fetchWorking"].clone();
+    labels["gitFetchUpdates"] = json["sidebar"]["remoteActions"]["fetch"].clone();
+    labels["gitMore"] = json["diffTools"]["more"].clone();
     labels["gitSyncHint"] = json["sidebar"]["remoteActions"]["statusHint"].clone();
     labels["gitSync"] = json["sidebar"]["remoteActions"]["sync"].clone();
     labels["gitPullShort"] = json["sidebar"]["remoteActions"]["pull"].clone();
@@ -436,6 +458,11 @@ fn resources_cover_every_theme_and_command() {
         }
         for key in [
             "modalTitleSingle",
+            "modalTitleFolder",
+            "folderName",
+            "expandAfterCopy",
+            "copyAction",
+            "sourceError",
             "modalTitleMultiple",
             "sourceSummary",
             "newName",

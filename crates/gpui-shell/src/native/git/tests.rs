@@ -143,9 +143,11 @@ fn local_upstream_uses_only_the_tracked_branch() {
     .expect("config");
     run(&root, &["commit", "--allow-empty", "-m", "next"]).expect("next");
     let pending = inspect(&root).expect("status bar before push");
+    assert!(!pending.upstream_matches_head);
     assert_eq!((pending.ahead, pending.behind), (1, 0));
     apply(&root, Action::Push);
     let pushed = inspect(&root).expect("status bar after push");
+    assert!(pushed.upstream_matches_head);
     assert_eq!((pushed.ahead, pushed.behind), (0, 0));
     apply(&root, Action::Fetch);
     apply(&root, Action::Pull);
@@ -654,4 +656,168 @@ fn discard_rejects_later_edits_in_nested_project() -> Result<(), String> {
         file
     );
     Ok(())
+}
+
+#[test]
+fn remote_menu_config_publish_and_track() -> Result<(), String> {
+    let (_tmp, root) = repo();
+    let remote = tempfile::tempdir().map_err(error)?;
+    run(remote.path(), &["init", "--bare", "-q"])?;
+    run(&root, &["commit", "--allow-empty", "-m", "initial"])?;
+    let url = remote.path().to_str().ok_or("path")?.to_owned();
+    apply(&root, Action::AddRemote("origin".into(), "initial-path".into()));
+    let stale = inspect(&root)?;
+    apply(&root, Action::SetRemoteUrl("origin".into(), url.clone()));
+    let publish = Action::Publish("origin".into());
+    assert_eq!(execute(&root, &publish, &stale.stamp), Err("stale".into()));
+    let current = inspect_sidebar(&root)?;
+    assert_eq!(current.remotes[0].1, url);
+    assert!(current.upstream.is_none());
+    execute(&root, &publish, &current.stamp)?;
+    assert_eq!(inspect(&root)?.upstream.as_deref(), Some("origin/main"));
+    run(&root, &["branch", "--unset-upstream"])?;
+    apply(&root, Action::Fetch);
+    let updated = inspect_sidebar(&root)?;
+    assert!(updated.remote_branches.contains(&"origin/main".to_owned()));
+    execute(&root, &Action::SetUpstream("origin/main".into()), &updated.stamp)?;
+    assert_eq!(inspect(&root)?.upstream.as_deref(), Some("origin/main"));
+    run(&root, &["switch", "--detach"])?;
+    assert_eq!(execute(&root, &publish, &inspect(&root)?.stamp), Err("gitConnectRemoteDetached".into()));
+    Ok(())
+}
+
+#[test]
+fn invalid_remote_inputs_are_rejected() {
+    assert!(!valid_remote("", "repo"));
+    assert!(!valid_remote("-bad", "repo"));
+    assert!(!valid_remote("origin", ""));
+    assert!(!valid_remote("origin", "ext::test"));
+    assert!(valid_remote("origin", "git@example.invalid:team/repo.git"));
+}
+
+#[test]
+fn parse_porcelain_status_handles_conflicts_staged_unstaged_renames_and_untracked() {
+    let raw = concat!(
+        "?? sql/中文 [new].sql\0",
+        "MM src/app.rs\0",
+        "A  added.txt\0",
+        " D deleted.txt\0",
+        "T  mode.sh\0",
+        " A intent.txt\0",
+        "R  new_name.txt\0old_name.txt\0",
+        "UU conflict_uu.txt\0",
+        "DD conflict_dd.txt\0",
+        "AA conflict_aa.txt\0",
+        "!! ignored.log\0",
+    );
+    let (changes, changed_files, blocked) =
+        parse_porcelain_status(raw.as_bytes()).expect("parse status");
+    assert!(blocked);
+    assert_eq!(changed_files, 10);
+    assert_eq!(
+        changes,
+        vec![
+            Change {
+                path: "sql/中文 [new].sql".into(),
+                staged: false,
+                code: 'A',
+            },
+            Change {
+                path: "src/app.rs".into(),
+                staged: true,
+                code: 'M',
+            },
+            Change {
+                path: "src/app.rs".into(),
+                staged: false,
+                code: 'M',
+            },
+            Change {
+                path: "added.txt".into(),
+                staged: true,
+                code: 'A',
+            },
+            Change {
+                path: "deleted.txt".into(),
+                staged: false,
+                code: 'D',
+            },
+            Change {
+                path: "mode.sh".into(),
+                staged: true,
+                code: 'T',
+            },
+            Change {
+                path: "intent.txt".into(),
+                staged: false,
+                code: 'A',
+            },
+            Change {
+                path: "new_name.txt".into(),
+                staged: true,
+                code: 'R',
+            },
+            Change {
+                path: "conflict_uu.txt".into(),
+                staged: false,
+                code: 'U',
+            },
+            Change {
+                path: "conflict_dd.txt".into(),
+                staged: false,
+                code: 'U',
+            },
+            Change {
+                path: "conflict_aa.txt".into(),
+                staged: false,
+                code: 'U',
+            },
+        ]
+    );
+    assert!(parse_porcelain_status(b"M\0").is_err());
+    assert_eq!(
+        parse_porcelain_status(b" M \xff\0").expect_err("utf8"),
+        "UTF-8"
+    );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn inspect_matches_git_cli_for_case_colliding_index_entries() {
+    let (_tmp, root) = repo();
+    run(&root, &["config", "--local", "core.ignorecase", "true"]).expect("ignorecase");
+    let upper = root.join("AcademicPostAction.java");
+    fs::write(&upper, "public class AcademicPostAction {}\n").expect("write");
+    run(&root, &["add", "AcademicPostAction.java"]).expect("add upper");
+    let blob = run(&root, &["hash-object", "-w", "AcademicPostAction.java"])
+        .expect("hash")
+        .trim()
+        .to_owned();
+    run(
+        &root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},academicPostAction.java"),
+        ],
+    )
+    .expect("add lower");
+    run(&root, &["commit", "-m", "both casings"]).expect("commit");
+    fs::write(root.join("note.sql"), "select 1;\n").expect("untracked");
+
+    assert_eq!(
+        run(&root, &["status", "--porcelain"]).expect("cli status"),
+        "?? note.sql\n"
+    );
+    let s = inspect_sidebar(&root).expect("inspect sidebar");
+    assert_eq!(s.changed_files, 1);
+    assert_eq!(
+        s.changes,
+        vec![Change {
+            path: "note.sql".into(),
+            staged: false,
+            code: 'A',
+        }]
+    );
 }

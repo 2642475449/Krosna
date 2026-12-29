@@ -160,6 +160,66 @@ impl Osc {
     }
 }
 
+// 全屏 CLI 会自行折行并补上左右边距。只连接靠近行边界、样式连续的路径，
+// 避免把普通换行、列表缩进或两个独立链接当作文件名的一部分。
+fn link_wrap(screen: &Screen, row: u16) -> Option<(u16, u16)> {
+    let (rows, cols) = screen.size();
+    if row + 1 >= rows {
+        return None;
+    }
+    let occupied = |r, c| {
+        screen
+            .cell(r, c)
+            .is_some_and(|v| v.is_wide_continuation() || (v.has_contents() && v.contents() != " "))
+    };
+    let end = (cols.saturating_sub(5)..cols)
+        .rev()
+        .find(|&c| occupied(row, c))?;
+    let start = (0..cols.min(9)).find(|&c| occupied(row + 1, c))?;
+    let left_col = if screen.cell(row, end)?.is_wide_continuation() {
+        end.checked_sub(1)?
+    } else {
+        end
+    };
+    let left = screen.cell(row, left_col)?;
+    let right = screen.cell(row + 1, start)?;
+    if !left.underline() || !right.underline() || left.fgcolor() != right.fgcolor() {
+        return None;
+    }
+    let styled = |r, c| {
+        occupied(r, c)
+            && screen
+                .cell(r, c)
+                .is_some_and(|v| v.underline() || v.is_wide_continuation())
+    };
+    let from = (0..left_col)
+        .rev()
+        .find(|&c| !styled(row, c))
+        .map_or(0, |c| c + 1);
+    let to = (start..cols).find(|&c| !styled(row + 1, c)).unwrap_or(cols);
+    let head = screen.contents_between(row, from, row, end + 1);
+    let tail = screen.contents_between(row + 1, start, row + 1, to);
+    if !head.contains(['/', '\\', '.'])
+        || [
+            "~/", "~\\", "./", "../", "\\\\", "http://", "https://", "file://",
+        ]
+        .iter()
+        .any(|prefix| tail.starts_with(prefix))
+        || tail.as_bytes().get(1) == Some(&b':')
+    {
+        return None;
+    }
+    let filename = |s: &str| {
+        s.rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|name| NAME.is_match(name))
+    };
+    if filename(&head) && filename(&tail) {
+        return None;
+    }
+    Some((end + 1, start))
+}
+
 // 保留软换行，跳过宽字符续格及宽字符换行前的空占位。
 pub fn hit(screen: &Screen, pos: Position, osc: &Osc, top: usize) -> Option<Link> {
     let (rows, cols) = screen.size();
@@ -184,13 +244,19 @@ pub fn hit(screen: &Screen, pos: Position, osc: &Osc, top: usize) -> Option<Link
             && screen.cell(r + 1, 0).is_some_and(|v| v.is_wide())
     };
     let mut first = pos.0;
-    while first > 0 && wrapped(first - 1) {
+    while first > 0 && (wrapped(first - 1) || link_wrap(screen, first - 1).is_some()) {
         first -= 1
     }
     let mut text = String::new();
     let mut cells = Vec::new();
+    let mut start_col = 0;
     for r in first..rows {
-        for c in 0..cols {
+        let continuation = link_wrap(screen, r);
+        let end_col = continuation.map_or(cols, |(end, _)| end);
+        if r == pos.0 && !(start_col..end_col).contains(&pos.1) {
+            return None;
+        }
+        for c in start_col..end_col {
             let cell = screen.cell(r, c)?;
             if cell.is_wide_continuation() {
                 continue;
@@ -212,7 +278,8 @@ pub fn hit(screen: &Screen, pos: Position, osc: &Osc, top: usize) -> Option<Link
         if text.len() > 16384 {
             return None;
         }
-        if !wrapped(r) {
+        start_col = continuation.map_or(0, |(_, start)| start);
+        if continuation.is_none() && !wrapped(r) {
             break;
         }
     }
@@ -465,6 +532,28 @@ mod tests {
         p.process(text.as_bytes());
         hit(p.screen(), pos, &Default::default(), 0)
     }
+    #[test]
+    fn indented_cli_link_keeps_the_extension_on_the_next_row() {
+        let head = "~/.example/session/scratch/md-icon-prototype.";
+        let width = head.len() as u16 + 10;
+        for boundary in ["\r\n", "  \r\n", "  "] {
+            let text = format!("  原型: \x1b[4m{head}\x1b[0m{boundary}  \x1b[4mhtml\x1b[0m");
+            for pos in [(0, 8), (0, width - 3), (1, 2), (1, 5)] {
+                let link = pick(&text, width, pos).expect("wrapped HTML path");
+                assert_eq!(link.target, format!("{head}html"));
+                assert_eq!(link.range, ((0, 8), (1, 5)));
+            }
+            assert!(pick(&text, width, (1, 0)).is_none());
+        }
+    }
+
+    #[test]
+    fn adjacent_underlined_files_keep_separate_targets() {
+        let text = "\x1b[4m~/src/first.rs\x1b[0m\r\n  \x1b[4msecond.rs\x1b[0m";
+        assert_eq!(pick(text, 16, (0, 4)).expect("first").target, "~/src/first.rs");
+        assert_eq!(pick(text, 16, (1, 4)).expect("second").target, "second.rs");
+    }
+
     #[test]
     fn bare_filename_with_fullwidth_parentheses_is_clickable_across_cells() {
         let name = "问题清单（15项）.docx";

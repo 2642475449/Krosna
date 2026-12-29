@@ -3,7 +3,7 @@ use super::*;
 use crate::ui::JoinRows;
 use crate::{
     layout::Rect,
-    shell::{symbol, tip},
+    shell::{symbol, tip, Popup},
     ui::{self, button_state, tokens, ButtonVariant, ControlSize},
 };
 use git::{
@@ -192,15 +192,54 @@ pub(crate) enum Choice {
     None,
 }
 
-pub(crate) const GIT_ACTIONS: [(Choice, &str); 7] = [
-    (Choice::Commit(CommitMode::Normal), "gitCommit"),
-    (Choice::Commit(CommitMode::Amend), "gitCommitAmend"),
-    (Choice::Commit(CommitMode::Push), "gitCommitAndPush"),
-    (Choice::Commit(CommitMode::Sync), "gitCommitAndSync"),
-    (Choice::Push, "push"),
-    (Choice::Pull, "gitPullShort"),
-    (Choice::Sync, "gitSyncChanges"),
-];
+#[derive(Clone, Copy)]
+enum MenuAction {
+    Run(Choice),
+    Fetch,
+    RemoteForm,
+}
+
+type MenuRow = Option<(&'static str, MenuAction)>;
+
+fn git_menu_rows(kind: Popup) -> &'static [MenuRow] {
+    use MenuAction::*;
+    match kind {
+        Popup::GitActions => &[
+            Some(("gitCommit", Run(Choice::Commit(CommitMode::Normal)))),
+            Some(("gitCommitAmend", Run(Choice::Commit(CommitMode::Amend)))),
+            None,
+            Some(("gitCommitAndPush", Run(Choice::Commit(CommitMode::Push)))),
+            Some(("gitCommitAndSync", Run(Choice::Commit(CommitMode::Sync)))),
+        ],
+        Popup::GitMore => &[
+            Some(("gitFetchUpdates", Fetch)),
+            Some(("push", Run(Choice::Push))),
+            Some(("gitPullShort", Run(Choice::Pull))),
+            Some(("gitSyncChanges", Run(Choice::Sync))),
+            None,
+            Some(("gitAddRemote", RemoteForm)),
+            Some(("gitManageRemote", RemoteForm)),
+            Some(("gitSetUpstream", RemoteForm)),
+            Some(("gitPublish", RemoteForm)),
+        ],
+        _ => &[],
+    }
+}
+
+pub(crate) fn git_menu_height(kind: Popup) -> f32 {
+    git_menu_rows(kind).iter().map(|row| {
+        if row.is_some() { tokens::MENU_ITEM_H } else { 9. }
+    }).sum()
+}
+
+impl MenuAction {
+    fn enabled(self, repo: &git::Snapshot, busy: bool, draft: &str) -> bool {
+        match self {
+            Self::Run(choice) => choice.action(repo, busy, draft).is_some(),
+            Self::Fetch | Self::RemoteForm => !busy,
+        }
+    }
+}
 
 impl Choice {
     fn primary(repo: &git::Snapshot) -> Self {
@@ -243,7 +282,7 @@ impl Choice {
 
 pub(super) fn runs_directly(action: &Action, finish_merge: bool) -> bool {
     match action {
-        Action::Push | Action::Pull => true,
+        Action::Fetch | Action::Push | Action::Pull => true,
         Action::Commit { mode: CommitMode::Normal, .. } => !finish_merge,
         _ => false,
     }
@@ -265,7 +304,32 @@ fn loading_icon(size: f32, color: Rgba) -> impl IntoElement {
     )
 }
 
+fn fetch_hint(repo: &git::Snapshot, t: impl Fn(&str) -> String) -> String {
+    let Some(upstream) = repo.upstream.as_deref().filter(|_| repo.target.is_some()) else {
+        return t("gitFetchUpdates");
+    };
+    let key = if repo.upstream_matches_head {
+        "gitFetchSynced"
+    } else if repo.ahead > 0 || repo.behind > 0 {
+        "gitFetchCounts"
+    } else {
+        return t("gitFetchUpdates");
+    };
+    t(key)
+        .replace("{{ahead}}", &repo.ahead.to_string())
+        .replace("{{behind}}", &repo.behind.to_string())
+        .replace("{{upstream}}", upstream)
+}
+
 impl Workbench {
+    fn git_fetch_hint(&self, repo: &git::Snapshot) -> String {
+        if matches!(self.tools.git_active, Some(Action::Fetch)) {
+            self.t("gitFetchWorking")
+        } else {
+            fetch_hint(repo, |key| self.t(key))
+        }
+    }
+
     pub(crate) fn git_branch_label(&self, repo: &git::Snapshot) -> String {
         if repo.branch.is_empty() {
             self.t("gitDetached")
@@ -328,19 +392,65 @@ impl Workbench {
         self.git_confirm(action, details.join("\n"), w, cx);
     }
 
-    pub(crate) fn git_actions_menu(&self, mut menu: gpui::Stateful<Div>, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        let Some(repo) = self.tools.git.as_ref() else { return menu };
+    fn select_git_view(&mut self, graph: bool, cx: &mut Context<Self>) {
+        self.tools.graph = graph;
+        self.tools.commit_focus = false;
+        if !graph {
+            self.tools.graph_state.clear_hover();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn git_menu_keys(&self, kind: Popup, cx: &Context<Self>) -> Vec<Option<&'static str>> {
         let draft = self.commit_input().read(cx).text();
-        for (choice, key) in GIT_ACTIONS {
-            let enabled = choice.action(repo, self.tools.git_busy, &draft).is_some();
-            menu = menu.child(ui::menu_item_with_disabled(self.theme, key, !enabled)
-                .flex_shrink_0()
-                .child(self.t(key))
-                .when(enabled, |item| item.on_click(cx.listener(move |this, _, w, cx| {
-                    this.chrome.menu = None;
-                    cx.notify();
-                    this.run_sidebar_choice(choice, w, cx);
-                }))));
+        git_menu_rows(kind).iter().map(|row| {
+            let (key, action) = (*row)?;
+            let repo = self.tools.git.as_ref()?;
+            action.enabled(repo, self.tools.git_busy, &draft).then_some(key)
+        }).collect()
+    }
+
+    pub(crate) fn git_menu_action(&mut self, kind: Popup, key: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.chrome.menu, Some((active, ..)) if active == kind) {
+            return;
+        }
+        let Some((_, action)) = git_menu_rows(kind).iter().flatten().find(|(k, _)| *k == key) else { return };
+        self.chrome.menu = None;
+        cx.notify();
+        if self.tools.git.is_none() || self.tools.git_busy {
+            return;
+        }
+        match *action {
+            MenuAction::Run(choice) => self.run_sidebar_choice(choice, w, cx),
+            MenuAction::Fetch => self.git_run(Action::Fetch, cx),
+            MenuAction::RemoteForm => self.open_remote_form(key, cx),
+        }
+    }
+
+    pub(crate) fn git_menu(&self, kind: Popup, mut menu: gpui::Stateful<Div>, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let t = self.theme;
+        for (row, active) in git_menu_rows(kind).iter().zip(self.git_menu_keys(kind, cx)) {
+            let Some((key, _)) = *row else {
+                menu = menu.child(div().flex_shrink_0().h(px(1.)).my(px(4.)).mx(px(8.)).bg(t.card_border));
+                continue;
+            };
+            menu = menu.child(
+                ui::menu_item_with_disabled(t, key, active.is_none())
+                    .flex_shrink_0()
+                    .when(active.is_some() && self.chrome.menu_key == active, |d| d.bg(t.hover))
+                    .map(|d| {
+                        if let (Some((_, MenuAction::Fetch)), Some(repo)) = (row, &self.tools.git) {
+                            let label = self.git_fetch_hint(repo);
+                            d.child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                                .tooltip(tip(label, t))
+                        } else {
+                            d.child(self.t(key))
+                        }
+                    })
+                    .when(active.is_some(), |d| d.on_click(cx.listener(move |this, _, w, cx| {
+                        this.git_menu_action(kind, key, w, cx);
+                    }))),
+            );
         }
         menu
     }
@@ -508,10 +618,9 @@ impl Workbench {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(mono)
-                                .text_size(px(tokens::TEXT_LABEL))
-                                .line_height(px(tokens::TEXT_LABEL * 1.2))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(tokens::TEXT_BODY))
+                                .line_height(px(tokens::TEXT_BODY * 1.2))
+                                .font_weight(FontWeight::NORMAL)
                                 .child(branch),
                         )
                         .children(self.git_branch_counts(cx))
@@ -527,7 +636,7 @@ impl Workbench {
                         "git-refresh",
                         ControlSize::IconSm,
                         if state.git_busy
-                            && matches!(state.git_active.as_ref(), Some(Action::Refresh))
+                            && matches!(state.git_active.as_ref(), Some(Action::Refresh | Action::Fetch))
                         {
                             loading_icon(TOOL_ICON, t.muted).into_any_element()
                         } else {
@@ -553,11 +662,13 @@ impl Workbench {
                     )
                     .size(px(TOOL_BUTTON))
                     .flex_shrink_0()
-                    .tooltip(tip(self.t("openChanges"), t))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tools.section = Section::Changes;
-                        this.action(Command::Git, cx)
-                    })),
+                    .tooltip(tip(self.t("gitMore"), t))
+                    .when(state.git.is_some(), |d| {
+                        let left = r.x + r.w - PANEL_INSET - 8. - TOOL_BUTTON;
+                        let top = r.y + PANEL_INSET + HEADER_HEIGHT;
+                        self.menu_button(d, crate::shell::MenuTrigger::GitMore(left, top), cx)
+                    })
+                    .when(state.git.is_none(), |d| d.opacity(0.5)),
                 ),
         );
         let Some(repo) = &state.git else {
@@ -645,12 +756,7 @@ impl Workbench {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tools.graph = graph;
-                        this.tools.commit_focus = false;
-                        if !graph {
-                            this.tools.graph_state.clear_hover();
-                        }
-                        cx.notify()
+                        this.select_git_view(graph, cx)
                     })),
             );
         }
@@ -698,18 +804,46 @@ impl Workbench {
                 choice_icon(choice).into_any_element()
             }))
             .child(div().min_w_0().truncate().child(commit_label));
+        let filled_split = enabled || loading;
+        let outer_radius = px(tokens::RADIUS_CONTROL);
+        let segment_radius = if filled_split {
+            outer_radius
+        } else {
+            px(tokens::RADIUS_CONTROL - 1.)
+        };
+        let left_radii = gpui::Corners {
+            top_left: segment_radius,
+            top_right: px(0.),
+            bottom_right: px(0.),
+            bottom_left: segment_radius,
+        };
+        let right_radii = gpui::Corners {
+            top_left: px(0.),
+            top_right: segment_radius,
+            bottom_right: segment_radius,
+            bottom_left: px(0.),
+        };
         let menu_disabled = state.git_busy || repo.blocked && !repo.finish_merge;
-        let more = commit_action_button(
+        let more = commit_split_segment(
             t,
             "git-actions",
-            ControlSize::Regular,
             enabled,
             menu_disabled,
             loading,
+            right_radii,
             symbol("down", 12.),
         )
-            .rounded_l(px(0.)).px_0().w(px(32.)).flex_shrink_0()
-            .when(!menu_disabled, |d| self.menu_button(d, crate::shell::MenuTrigger::GitActions, cx));
+        .w(px(32.))
+        .flex_shrink_0()
+        .when(!menu_disabled, |d| {
+            self.menu_button(d, crate::shell::MenuTrigger::GitActions, cx)
+        });
+        let split_divider = div()
+            .w(px(1.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(split_divider_color(t, filled_split));
+        let (not_ready_bg, not_ready_border, _) = not_ready_colors(t);
         let composer_divider = Rgba {
             a: 0.55,
             ..t.sidebar_border
@@ -761,21 +895,37 @@ impl Workbench {
                     ),
             )
             .child(
-                ui::row().w_full().gap(px(1.))
-                    .child(commit_action_button(
-                        t,
-                        "sidebar-submit",
-                        ControlSize::Regular,
-                        enabled,
-                        !enabled,
-                        loading,
-                        commit_content,
+                ui::row()
+                    .w_full()
+                    .h(px(ControlSize::Regular.height()))
+                    .rounded(outer_radius)
+                    .overflow_hidden()
+                    .when(!filled_split, |d| {
+                        d.bg(not_ready_bg).border_1().border_color(not_ready_border)
+                    })
+                    .child(
+                        commit_split_segment(
+                            t,
+                            "sidebar-submit",
+                            enabled,
+                            !enabled,
+                            loading,
+                            left_radii,
+                            commit_content,
+                        )
+                        .px_3()
+                        .flex_1()
+                        .min_w_0()
+                        .when(matches!(choice, Choice::Commit(_)), |d| {
+                            d.tooltip(tip(self.t("gitCommitShortcut"), t))
+                        })
+                        .when(enabled, |d| {
+                            d.on_click(cx.listener(move |this, _, w, cx| {
+                                this.run_sidebar_choice(choice, w, cx)
+                            }))
+                        }),
                     )
-                        .rounded_r(px(0.)).flex_1().min_w_0()
-                        .when(matches!(choice, Choice::Commit(_)), |d| d.tooltip(tip(self.t("gitCommitShortcut"), t)))
-                        .when(enabled, |d| d.on_click(cx.listener(move |this, _, w, cx| {
-                            this.run_sidebar_choice(choice, w, cx)
-                        }))))
+                    .child(split_divider)
                     .child(more),
             );
         body = body.child(composer);
@@ -894,7 +1044,7 @@ impl Workbench {
                                 t,
                                 ("group-batch", group),
                                 ControlSize::IconSm,
-                                symbol(if group == 0 { "min" } else { "plus" }, 12.),
+                                symbol(if group == 0 { "min" } else { "check" }, 12.),
                             )
                             .size(px(20.))
                             .invisible()
@@ -1081,6 +1231,63 @@ fn not_ready_colors(t: crate::style::Theme) -> (Rgba, Rgba, Rgba) {
     (bg, border, t.muted)
 }
 
+fn split_divider_color(t: crate::style::Theme, filled: bool) -> Rgba {
+    if filled {
+        ui::mix_color(t.accent, t.on_primary, if t.is_light() { 0.24 } else { 0.20 })
+    } else {
+        not_ready_colors(t).1
+    }
+}
+
+fn commit_split_segment(
+    t: crate::style::Theme,
+    id: &'static str,
+    ready: bool,
+    disabled: bool,
+    loading: bool,
+    radii: gpui::Corners<gpui::Pixels>,
+    label: impl IntoElement,
+) -> gpui::Stateful<Div> {
+    let base = ui::row_gap()
+        .id(id)
+        .h_full()
+        .justify_center()
+        .when(radii.top_left > px(0.), |d| d.rounded_l(radii.top_left))
+        .when(radii.top_right > px(0.), |d| d.rounded_r(radii.top_right));
+    if loading {
+        return base
+            .bg(t.accent)
+            .text_color(t.on_primary)
+            .cursor_default()
+            .child(label);
+    }
+    if ready {
+        if disabled {
+            return base
+                .bg(t.hover)
+                .text_color(t.tertiary)
+                .cursor_default()
+                .child(label);
+        }
+        let hover = ui::mix_color(t.accent, t.text, 0.12);
+        return base
+            .cursor_pointer()
+            .text_color(t.on_primary)
+            .child(ui::motion::plate_segment(t.accent, hover, None, radii, false))
+            .child(label);
+    }
+    let (bg, _, fg) = not_ready_colors(t);
+    if disabled {
+        base.bg(bg).text_color(fg).cursor_default().child(label)
+    } else {
+        base.cursor_pointer()
+            .text_color(fg)
+            .hover(move |s| s.text_color(t.text))
+            .child(ui::motion::plate_segment(bg, t.hover, None, radii, false))
+            .child(label)
+    }
+}
+
 pub(super) fn commit_action_button(
     t: crate::style::Theme,
     id: &'static str,
@@ -1162,8 +1369,56 @@ fn commit_scope_label(
 mod tests {
     use super::{
         action_drives_submit, commit_scope_label, git, not_ready_colors, runs_directly,
-        Action, Choice, CommitMode,
+        split_divider_color, Action, Choice, CommitMode,
     };
+
+    #[test]
+    fn fetch_hint_uses_verified_upstream_state() {
+        for lang in 0..3 {
+            let labels = crate::style::locale(lang);
+            let t = |key: &str| labels[key].as_str().expect("fetch translation").to_owned();
+            let mut repo = git::Snapshot::default();
+            assert_eq!(super::fetch_hint(&repo, t), t("gitFetchUpdates"));
+            repo.target = Some(("origin".into(), "refs/heads/main".into()));
+            repo.upstream = Some("origin/main".into());
+            assert_eq!(super::fetch_hint(&repo, t), t("gitFetchUpdates"));
+            repo.upstream_matches_head = true;
+            let synced = super::fetch_hint(&repo, t);
+            assert!(synced.contains("origin/main"));
+            if lang == 1 {
+                assert_eq!(synced, "获取远程更新（已与 origin/main 同步）");
+            }
+            repo.upstream_matches_head = false;
+            repo.ahead = 3;
+            repo.behind = 2;
+            let counts = super::fetch_hint(&repo, t);
+            assert!(counts.contains("origin/main") && counts.contains("↑3 ↓2"));
+        }
+    }
+
+    #[test]
+    fn commit_and_remote_menus_keep_distinct_groups() {
+        use super::{git_menu_rows, Popup};
+        let keys = |kind| git_menu_rows(kind).iter().map(|row| row.map(|(key, _)| key)).collect::<Vec<_>>();
+        assert_eq!(keys(Popup::GitActions), [
+            Some("gitCommit"), Some("gitCommitAmend"), None,
+            Some("gitCommitAndPush"), Some("gitCommitAndSync"),
+        ]);
+        assert_eq!(keys(Popup::GitMore), [
+            Some("gitFetchUpdates"), Some("push"), Some("gitPullShort"), Some("gitSyncChanges"),
+            None, Some("gitAddRemote"), Some("gitManageRemote"), Some("gitSetUpstream"), Some("gitPublish"),
+        ]);
+    }
+
+    #[test]
+    fn split_commit_divider_stays_distinct_across_themes() {
+        for index in 0..crate::style::THEMES.len() {
+            let t = crate::style::Theme::load(index);
+            let filled = split_divider_color(t, true);
+            assert_ne!(filled, t.accent);
+            assert_eq!(split_divider_color(t, false), not_ready_colors(t).1);
+        }
+    }
 
     #[test]
     fn only_commit_and_remote_actions_drive_submit_spinner() {
@@ -1217,11 +1472,11 @@ mod tests {
     }
 
     #[test]
-    fn push_and_fast_forward_pull_skip_confirmation() {
+    fn fetch_push_and_fast_forward_pull_skip_confirmation() {
         assert!(runs_directly(&Action::Push, false));
         assert!(runs_directly(&Action::Pull, false));
         assert!(!runs_directly(&Action::Sync, false));
-        assert!(!runs_directly(&Action::Fetch, false));
+        assert!(runs_directly(&Action::Fetch, false));
     }
 
     fn contrast_ratio(a: gpui::Rgba, b: gpui::Rgba) -> f32 {

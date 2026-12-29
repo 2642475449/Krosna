@@ -831,23 +831,55 @@ impl Workbench {
             return;
         }
         let sources: Vec<PathBuf> = paths.0.iter().cloned().collect();
-        let is_single = sources.len() == 1;
+        let epoch = self.epoch;
+        let task = cx.background_spawn(async move {
+            let kind = crate::confirm::CopyKind::detect(&sources);
+            (sources, kind)
+        });
+        cx.spawn(async move |this, cx| {
+            let (sources, kind) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch || this.chrome.confirm.is_some() || this.chrome.file_busy {
+                    return;
+                }
+                match kind {
+                    Ok(kind) => this.prepare_external_copy(sources, dir, kind, cx),
+                    Err(error) => this.toast(
+                        crate::ui::Toast::Error,
+                        format!("{}: {error}", this.copy_confirm_label("sourceError")),
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn prepare_external_copy(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dir: PathBuf,
+        kind: crate::confirm::CopyKind,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::confirm::CopyKind;
+        let is_single = kind != CopyKind::Multiple;
         let first_name = if is_single {
             crate::confirm::base_name(&sources[0])
         } else {
             String::new()
         };
-        let title = if is_single {
-            self.copy_confirm_label("modalTitleSingle")
-                .replace("{{name}}", &first_name)
-        } else {
-            self.copy_confirm_label("modalTitleMultiple")
-                .replace("{{count}}", &sources.len().to_string())
+        let title = match kind {
+            CopyKind::File => self.copy_confirm_label("modalTitleSingle"),
+            CopyKind::Folder => self.copy_confirm_label("modalTitleFolder"),
+            CopyKind::Multiple => self.copy_confirm_label("modalTitleMultiple")
+                .replace("{{count}}", &sources.len().to_string()),
         };
         let dest_text = crate::path_utils::display_path(&dir);
         let theme = self.theme;
         let name_input = cx.new(|cx| {
             let mut input = crate::input::Input::new(theme, &first_name, cx);
+            input.select_prefix(kind.selection_end(&first_name));
             input.height = Some(crate::ui::tokens::CONTROL_H);
             input.font_size = crate::ui::tokens::TEXT_BODY;
             input
@@ -882,16 +914,15 @@ impl Workbench {
         let has_blank_name = is_single && first_name.trim().is_empty();
         let has_invalid_name =
             is_single && !has_blank_name && crate::confirm::is_invalid_entry_name(&first_name);
-        let name_is_file = is_single && crate::confirm::is_probably_file_name(&first_name);
         let dest_inside_project = crate::confirm::is_path_inside_root(&self.project.root, &dest_text);
         let copy = crate::confirm::CopyConfirm {
             title,
             source_paths: sources,
             name_input,
             dest_input,
-            open_after_copy: is_single && name_is_file,
+            open_after_copy: is_single,
             dest_inside_project,
-            name_is_file,
+            kind,
             has_blank_name,
             has_invalid_name,
             dest_blank: dest_text.trim().is_empty(),
@@ -900,10 +931,7 @@ impl Workbench {
             error: None,
         };
         let cancel = self.t("cancel");
-        let confirm = self.labels["common"]["confirm"]
-            .as_str()
-            .unwrap_or("Confirm")
-            .to_owned();
+        let confirm = self.copy_confirm_label("copyAction");
         self.show_copy_confirm(copy, cancel, confirm, cx);
     }
 
@@ -923,7 +951,8 @@ impl Workbench {
         let source_paths = copy.source_paths.clone();
         let name_input = copy.name_input.clone();
         let dest_input = copy.dest_input.clone();
-        let open_after_copy = copy.open_after_copy;
+        let open_after_copy = copy.open_after_copy && copy.dest_inside_project;
+        let kind = copy.kind;
         let name_text = name_input.read(cx).text();
         let dest_text = dest_input.read(cx).text();
         let conflict_names = copy.conflict_names.clone();
@@ -1016,6 +1045,11 @@ impl Workbench {
                                 }
                             }
                             this.chrome.reveal = copied_paths.first().cloned();
+                            if let [path] = copied_paths.as_slice() {
+                                if open_after_copy && kind == crate::confirm::CopyKind::Folder {
+                                    this.chrome.expanded.insert(path.clone());
+                                }
+                            }
                             this.project.dir = resolved_dest;
                             this.refresh_project_files(cx);
                             this.refresh_chrome(cx);
@@ -1023,12 +1057,11 @@ impl Workbench {
                         }
                         if open_after_copy
                             && inside_project
-                            && copied_paths.len() == 1
-                            && crate::confirm::is_probably_file_name(
-                                &copied_paths[0].to_string_lossy(),
-                            )
+                            && kind == crate::confirm::CopyKind::File
                         {
-                            this.show_file(copied_paths[0].clone(), false, cx);
+                            if let [path] = copied_paths.as_slice() {
+                                this.show_file(path.clone(), false, cx);
+                            }
                         }
                         let success = this.labels["copyExternalSuccess"]
                             .as_str()

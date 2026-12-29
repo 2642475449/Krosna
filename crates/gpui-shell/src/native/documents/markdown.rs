@@ -5,7 +5,7 @@ use super::{model, Workbench};
 use crate::{
     shell::{symbol, tip},
     style::CODE,
-    ui::{self, col, row_gap, ControlSize},
+    ui::{self, col, row_gap},
 };
 use gpui::{div, img, prelude::*, px, Context, Div, HighlightStyle, SharedString};
 use html5ever::tokenizer::{BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer};
@@ -424,23 +424,9 @@ impl Workbench {
                 )),
             );
         }
-        let mut top = ui::row()
+        ui::row()
             .gap(px(if compact { 2. } else { 6. }))
-            .child(modes);
-        if let Some(path) = tab.path.clone() {
-            top = top.child(
-                ui::icon_button(
-                    t,
-                    "md-folder",
-                    ControlSize::Compact,
-                    crate::file_icons::icon(&path, true, false, t),
-                )
-                .when(compact, |d| d.size(px(24.)))
-                .tooltip(tip(self.t("folder"), t))
-                .on_click(move |_, _, cx| cx.reveal_path(&path)),
-            );
-        }
-        top
+            .child(modes)
     }
 
     pub(crate) fn markdown_body(

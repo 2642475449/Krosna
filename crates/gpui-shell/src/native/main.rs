@@ -59,6 +59,7 @@ mod documents;
 mod editor;
 mod explorer;
 mod file_icons;
+mod branch_picker;
 mod git;
 mod git_log;
 mod file_history;
@@ -647,6 +648,13 @@ impl Workbench {
             }
             return;
         }
+        if self.tools.remote_form.is_some() {
+            if self.remote_key(&e.keystroke.key, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
         if self.chrome.project_open.is_some() {
             let k = &e.keystroke;
             if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
@@ -658,6 +666,10 @@ impl Workbench {
         }
         if self.chrome.links.question.is_some() {
             self.question_key(e, w, cx);
+            return;
+        }
+        if matches!(self.chrome.menu, Some((shell::Popup::Branches { .. }, ..))) {
+            self.branch_picker_key(e, w, cx);
             return;
         }
         if self.terminal_context_key(e, w, cx) {
@@ -776,7 +788,7 @@ impl Workbench {
         }
         if let Some((kind, ..)) = self.chrome.menu {
             if !w.has_active_prompt() {
-                if matches!(kind, shell::Popup::Session(_) | shell::Popup::Tab(..) | shell::Popup::File | shell::Popup::GitFile | shell::Popup::AuxTab(_)) {
+                if matches!(kind, shell::Popup::Session(_) | shell::Popup::Tab(..) | shell::Popup::File | shell::Popup::GitFile | shell::Popup::GitMore | shell::Popup::GitActions | shell::Popup::AuxTab(_)) {
                     self.context_menu_key(kind, k, w, cx);
                 } else if kind == shell::Popup::AuxOverflow {
                     self.aux_overflow_key(k, cx);

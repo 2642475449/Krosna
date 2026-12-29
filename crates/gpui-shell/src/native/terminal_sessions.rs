@@ -23,14 +23,63 @@ pub(super) struct SessionFeedback {
     pub detail: Option<&'static str>,
 }
 
-fn close_message_key(live: usize, last_window: bool) -> &'static str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CloseDialogSpec {
+    title: &'static str,
+    message: &'static str,
+    action: &'static str,
+    action_variant: ButtonVariant,
+    show_project: bool,
+}
+
+fn should_prompt_close(live: usize) -> bool {
+    live > 0
+}
+
+fn close_dialog_spec(live: usize, last_window: bool) -> CloseDialogSpec {
     match (live, last_window) {
-        (0, true) => "closeLastIdle",
-        (0, false) => "closeIdle",
-        (1, true) => "closeLastOne",
-        (1, false) => "closeOne",
-        (_, true) => "closeLastMany",
-        (_, false) => "closeMany",
+        (0, true) => CloseDialogSpec {
+            title: "closeQuitTitle",
+            message: "closeLastIdle",
+            action: "closeQuitIdle",
+            action_variant: ButtonVariant::Secondary,
+            show_project: false,
+        },
+        (0, false) => CloseDialogSpec {
+            title: "closeTitle",
+            message: "closeIdle",
+            action: "closeTitle",
+            action_variant: ButtonVariant::Secondary,
+            show_project: true,
+        },
+        (1, true) => CloseDialogSpec {
+            title: "closeLiveTitleOne",
+            message: "closeLastOne",
+            action: "closeQuitNow",
+            action_variant: ButtonVariant::Danger,
+            show_project: false,
+        },
+        (1, false) => CloseDialogSpec {
+            title: "closeLiveTitleOne",
+            message: "closeOne",
+            action: "closeNow",
+            action_variant: ButtonVariant::Danger,
+            show_project: true,
+        },
+        (_, true) => CloseDialogSpec {
+            title: "closeLiveTitleMany",
+            message: "closeLastMany",
+            action: "closeQuitNow",
+            action_variant: ButtonVariant::Danger,
+            show_project: false,
+        },
+        (_, false) => CloseDialogSpec {
+            title: "closeLiveTitleMany",
+            message: "closeMany",
+            action: "closeNow",
+            action_variant: ButtonVariant::Danger,
+            show_project: true,
+        },
     }
 }
 
@@ -802,6 +851,10 @@ impl Workbench {
                 false
             }
             crate::database::CloseBehavior::Ask => {
+                // 空闲窗口直接关闭，仅在仍有活跃本地会话时弹窗确认。
+                if !should_prompt_close(self.live_count(cx)) {
+                    return self.prepare_quit(w, cx);
+                }
                 self.chrome.close_dialog = Some(false);
                 cx.notify();
                 false
@@ -817,27 +870,53 @@ impl Workbench {
         cx: &Context<Self>,
     ) -> Div {
         let t = self.theme;
-        let width = (w - 32.).clamp(280., 520.);
+        let width = (w - 32.).clamp(280., 500.);
         let cancel =
             |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.chrome.close_dialog = None;
                 cx.notify();
             };
-        let header = ui::modal_header(t)
-            .h(px(54.))
+        let live = self.live_count(cx);
+        let last = crate::project_windows::views(cx).len() == 1;
+        let spec = close_dialog_spec(live, last);
+        let count_text = live.to_string();
+        let title = self
+            .bg_label(spec.title)
+            .replace("{{count}}", &count_text);
+        let message = self.bg_label(spec.message);
+        let project_name = self
+            .project
+            .root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let header = ui::row_gap()
+            .justify_between()
+            .pl_5()
             .pr_4()
-            .child(ui::heading(self.bg_label("closeTitle")))
+            .pt_4()
+            .pb_2()
             .child(
-                ui::muted(
-                    t,
-                    self.project
-                        .root
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy(),
-                )
-                .flex_1()
-                .truncate(),
+                ui::row_gap()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(ui::tokens::TEXT_TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .child(title),
+                    )
+                    .when(spec.show_project && !project_name.is_empty(), |d| {
+                        d.child(
+                            ui::muted(t, format!("· {project_name}"))
+                                .min_w_0()
+                                .truncate(),
+                        )
+                    }),
             )
             .child(
                 ui::icon_button(
@@ -850,64 +929,81 @@ impl Workbench {
                 .on_click(cx.listener(cancel)),
             );
 
-        let live = self.live_count(cx);
-        let last = crate::project_windows::views(cx).len() == 1;
-        let message = self
-            .bg_label(close_message_key(live, last))
-            .replace("{{count}}", &live.to_string());
-        let body = ui::col()
-            .id("close-body")
-            .overflow_y_scroll()
-            .p_5()
-            .gap_2()
-            .line_height(px(21.))
-            .child(div().text_size(px(ui::tokens::TEXT_INPUT)).child(message))
-            .child(div().text_color(t.muted).child(self.bg_label(if live == 0 {
-                "closeIdleHint"
-            } else {
-                "closeDescription"
-            })));
-
-        let remember_choice = ui::row_gap()
+        let remember_choice = ui::row()
             .id("close-remember")
+            .gap_2()
+            .items_start()
+            .pt_2()
             .cursor_pointer()
-            .child(ui::checkbox(t, remember))
-            .child(self.bg_label("remember"))
+            .child(div().pt(px(2.)).child(ui::checkbox(t, remember)))
+            .child(
+                ui::col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(ui::tokens::TEXT_BODY))
+                            .line_height(px(20.))
+                            .child(self.bg_label("remember")),
+                    )
+                    .child(
+                        ui::muted(t, self.bg_label("rememberHint"))
+                            .text_size(px(ui::tokens::TEXT_LABEL))
+                            .line_height(px(17.)),
+                    ),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.chrome.close_dialog = Some(!remember);
                 cx.notify();
             }));
-        let actions = ui::row_gap()
+        let body = ui::col()
+            .id("close-body")
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_5()
+            .pb_5()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(ui::tokens::TEXT_BODY))
+                    .line_height(px(20.))
+                    .text_color(t.muted)
+                    .child(message),
+            )
+            .child(remember_choice);
+
+        let stop_button = ui::button(
+            t,
+            "close-stop-now",
+            spec.action_variant,
+            ControlSize::Regular,
+            self.bg_label(spec.action),
+        )
+        .when(last, |b| b.tooltip(ui::tooltip(self.t("lastClosedHint"), t)))
+        .on_click(cx.listener(move |this, _, w, cx| {
+            if remember && !this.set_close_behavior(crate::database::CloseBehavior::Close, cx) {
+                return;
+            }
+            this.quit_immediately(w, cx);
+        }));
+        let footer = ui::modal_footer(t)
             .flex_wrap()
             .justify_end()
+            .h_auto()
+            .py_3()
             .child(
                 ui::button(
                     t,
                     "close-cancel",
-                    ButtonVariant::Secondary,
+                    ButtonVariant::Ghost,
                     ControlSize::Regular,
                     self.t("cancel"),
                 )
                 .on_click(cx.listener(cancel)),
             )
-            .child(
-                ui::button(
-                    t,
-                    "close-stop-now",
-                    ButtonVariant::DangerSolid,
-                    ControlSize::Regular,
-                    self.bg_label(if live == 0 { "closeTitle" } else { "closeNow" }),
-                )
-                .tooltip(ui::tooltip(self.t("lastClosedHint"), t))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if remember
-                        && !this.set_close_behavior(crate::database::CloseBehavior::Close, cx)
-                    {
-                        return;
-                    }
-                    this.quit_immediately(w, cx);
-                })),
-            )
+            .child(stop_button)
             .child(
                 ui::button(
                     t,
@@ -925,12 +1021,6 @@ impl Workbench {
                     this.hide_to_tray(w, cx);
                 })),
             );
-        let footer = ui::modal_footer(t)
-            .px(px(18.))
-            .justify_between()
-            .when(width < 500., |d| d.h_auto().py_3().flex_col().items_start())
-            .child(remember_choice)
-            .child(actions.max_w_full());
         let modal = ui::modal_shell(t, width)
             .id("close-confirm-modal")
             .relative()
@@ -939,9 +1029,10 @@ impl Workbench {
             .overflow_hidden()
             .max_h(px((h - 32.).max(160.)))
             .text_size(px(ui::tokens::TEXT_BODY))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .child(body)
-            .child(footer);
+            .child(footer.flex_shrink_0());
         root.child(
             ui::modal_backdrop()
                 .flex()
@@ -1690,16 +1781,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn close_messages_cover_idle_and_live_windows_in_all_locales() {
+    fn close_prompt_skips_idle_and_avoids_solid_danger_in_all_locales() {
+        assert!(!should_prompt_close(0));
+        assert!(should_prompt_close(1));
+        assert!(should_prompt_close(3));
+
         for index in 0..crate::style::LOCALES.len() {
             let labels = crate::style::locale(index);
             let background = &labels["background"];
+            for key in ["remember", "rememberHint", "keepRunning"] {
+                let text = background[key].as_str().expect("background label");
+                assert!(!text.is_empty(), "{index} {key}");
+            }
             for last in [false, true] {
                 for live in [0, 1, 3] {
-                    let key = close_message_key(live, last);
-                    let text = background[key].as_str().expect("close message");
-                    assert!(!text.is_empty());
-                    assert_eq!(text.contains("{{count}}"), live > 0, "{index} {key}");
+                    let spec = close_dialog_spec(live, last);
+                    assert_ne!(spec.action_variant, ButtonVariant::DangerSolid);
+                    assert_eq!(spec.show_project, !last);
+                    assert_eq!(
+                        spec.action_variant,
+                        if live > 0 {
+                            ButtonVariant::Danger
+                        } else {
+                            ButtonVariant::Secondary
+                        }
+                    );
+                    let title = background[spec.title].as_str().expect("close title");
+                    let message = background[spec.message].as_str().expect("close message");
+                    let action = background[spec.action].as_str().expect("close action");
+                    assert!(!title.is_empty(), "{index} {}", spec.title);
+                    assert!(!message.is_empty(), "{index} {}", spec.message);
+                    assert!(!action.is_empty(), "{index} {}", spec.action);
+                    assert_eq!(title.contains("{{count}}"), live > 0, "{index} {}", spec.title);
+                    assert!(!message.contains("{{count}}"), "{index} {}", spec.message);
                 }
             }
         }

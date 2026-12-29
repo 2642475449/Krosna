@@ -15,7 +15,8 @@ fn main() -> std::io::Result<()> {
         .set("FileDescription", "Krosna")
         .set("ProductName", "Krosna")
         .set("OriginalFilename", "Krosna.exe")
-        .set_icon(ICON)
+        // GPUI 在注册 Windows 窗口类时按资源 ID 1 加载图标。
+        .set_icon_with_id(ICON, "1")
         .compile()
 }
 

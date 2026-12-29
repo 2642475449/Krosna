@@ -9,35 +9,7 @@ struct ViewState {
     zoom: Option<f32>,
 }
 
-#[derive(IntoElement)]
-struct Viewer {
-    doc: Arc<Document>,
-    available: f32,
-    theme: Theme,
-    hints: [String; 6],
-}
-
 impl Document {
-    pub(crate) fn view(self: &Arc<Self>, id: usize, available: f32, workbench: &Workbench) -> Div {
-        let hints = [
-            "pdfPreviousPage",
-            "pdfNextPage",
-            "pdfZoomOut",
-            "zoomReset",
-            "pdfZoomIn",
-            "zoomFit",
-        ]
-        .map(|key| workbench.t(key));
-        div()
-            .size_full()
-            .child(div().id(("word", id)).size_full().child(Viewer {
-                doc: self.clone(),
-                available,
-                theme: workbench.theme,
-                hints,
-            }))
-    }
-
     fn dimensions(&self, available: f32, zoom: Option<f32>) -> (f32, f32) {
         if let Some(scale) = zoom {
             return (self.width * scale, scale);
@@ -49,52 +21,80 @@ impl Document {
             .clamp(0.72, 1.);
         (width, scale)
     }
-}
 
-impl RenderOnce for Viewer {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state("word-view", cx, |_, _| ViewState::default());
+    // 标签栏和正文共享当前标签的滚动、缩放状态，操作区不参与标签拖放排序。
+    pub(crate) fn view(
+        &self,
+        id: usize,
+        available: f32,
+        auxiliary: bool,
+        workbench: &Workbench,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::Stateful<Div>, Div) {
+        let hints = [
+            "pdfPreviousPage",
+            "pdfNextPage",
+            "pdfZoomOut",
+            "zoomReset",
+            "pdfZoomIn",
+            "zoomFit",
+        ]
+        .map(|key| workbench.t(key));
+        let key = if auxiliary {
+            "aux-word-view"
+        } else {
+            "word-view"
+        };
+        let state = window.use_keyed_state((key, id), cx, |_, _| ViewState::default());
         let view = state.read(cx);
         let scroll = view.scroll.clone();
-        let (width, scale) = self.doc.dimensions(self.available, view.zoom);
-        let total = self.doc.pages.len();
+        let (width, scale) = self.dimensions(available, view.zoom);
+        let total = self.pages.len();
         let current =
             if scroll.max_offset().y > px(0.) && -scroll.offset().y >= scroll.max_offset().y {
                 total - 1
             } else {
                 scroll.top_item().min(total - 1)
             };
-        let theme = self.theme;
+        let theme = workbench.theme;
 
-        let pages = self.doc.pages.iter().map(|page| {
+        let pages = self.pages.iter().map(|page| {
             ui::row()
                 .min_w(px(width + 12.))
                 .w_full()
                 .justify_center()
                 .py(px(12.))
-                .child(self.doc.sheet(page, width, scale))
+                .child(self.sheet(page, width, scale))
         });
         let area = ui::col()
-            .id("pages")
+            .id(("word-pages", id))
             .flex_1()
             .min_h_0()
             .overflow_scroll()
             .track_scroll(&scroll)
             .children(pages);
 
+        let space = (available
+            - if auxiliary {
+                crate::docks::AUX_FILE_ACTIONS_WIDTH
+            } else {
+                0.
+            })
+        .max(0.);
+        let compact = space < 480.;
         let mut bar = ui::row()
-            .h(px(34.))
-            .justify_center()
+            .id(("word-actions", id))
+            .max_w(px((space - 72.).max(42.)))
+            .overflow_x_scroll()
+            .mx(px(4.))
             .text_size(px(ui::tokens::TEXT_LABEL))
-            .border_t_1()
-            .border_color(theme.card_border)
-            .bg(theme.panel)
             .text_color(theme.text);
-        if total > 1 && self.available >= 300. {
+        if total > 1 {
             bar = bar
                 .child(crate::documents::page_controls(
                     theme,
-                    &self.hints,
+                    &hints,
                     current,
                     total,
                     move |target, w, _| {
@@ -121,7 +121,15 @@ impl RenderOnce for Viewer {
                 symbol("plus", 14.).into_any_element(),
                 Some((scale * 1.2).min(3.)),
             ),
-            (5, self.hints[5].clone().into_any_element(), None),
+            (
+                5,
+                if compact {
+                    symbol("compress", 14.).into_any_element()
+                } else {
+                    hints[5].clone().into_any_element()
+                },
+                None,
+            ),
         ] {
             let state = state.clone();
             let control = ui::button(
@@ -131,8 +139,9 @@ impl RenderOnce for Viewer {
                 ControlSize::Compact,
                 label,
             )
-            .px(px(6.))
-            .tooltip(ui::tooltip(self.hints[index].clone(), theme))
+            .flex_shrink_0()
+            .px(px(if compact { 4. } else { 6. }))
+            .tooltip(ui::tooltip(hints[index].clone(), theme))
             .on_click(move |_, _, cx| {
                 state.update(cx, |view, cx| {
                     view.zoom = zoom;
@@ -142,10 +151,10 @@ impl RenderOnce for Viewer {
             });
             bar = bar.child(control);
         }
-        ui::col()
+        let body = ui::col()
             .size_full()
             .bg(ui::mix_color(theme.app, theme.muted, 0.08))
-            .child(area)
-            .child(bar)
+            .child(area);
+        (bar, body)
     }
 }

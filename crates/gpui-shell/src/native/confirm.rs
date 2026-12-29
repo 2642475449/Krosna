@@ -17,16 +17,37 @@ pub(crate) fn base_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn base_name_str(path: &str) -> &str {
-    path.split(['\\', '/'])
-        .filter(|s| !s.is_empty())
-        .next_back()
-        .unwrap_or(path)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyKind {
+    File,
+    Folder,
+    Multiple,
 }
 
-pub(crate) fn is_probably_file_name(path: &str) -> bool {
-    let name = base_name_str(path.trim());
-    name.contains('.') && !name.ends_with('.')
+impl CopyKind {
+    pub(crate) fn detect(paths: &[PathBuf]) -> std::io::Result<Self> {
+        match paths {
+            [path] => {
+                let metadata = std::fs::symlink_metadata(path)?;
+                if metadata.is_dir() {
+                    return Ok(Self::Folder);
+                }
+                if metadata.is_file() {
+                    return Ok(Self::File);
+                }
+                Err(std::io::ErrorKind::Unsupported.into())
+            }
+            _ => Ok(Self::Multiple),
+        }
+    }
+
+    pub(crate) fn selection_end(self, name: &str) -> usize {
+        match self {
+            Self::File => Path::new(name).file_stem().map_or(name.len(), |s| s.len()),
+            Self::Folder => name.len(),
+            Self::Multiple => 0,
+        }
+    }
 }
 
 pub(crate) fn is_invalid_entry_name(name: &str) -> bool {
@@ -113,7 +134,7 @@ pub(crate) struct CopyConfirm {
     pub dest_input: Entity<Input>,
     pub open_after_copy: bool,
     pub dest_inside_project: bool,
-    pub name_is_file: bool,
+    pub kind: CopyKind,
     pub has_blank_name: bool,
     pub has_invalid_name: bool,
     pub dest_blank: bool,
@@ -136,7 +157,7 @@ pub(super) struct CopyConfirmView {
     dest_input: Entity<Input>,
     open_after_copy: bool,
     dest_inside_project: bool,
-    name_is_file: bool,
+    kind: CopyKind,
     has_blank_name: bool,
     has_invalid_name: bool,
     dest_blank: bool,
@@ -164,7 +185,7 @@ impl From<&CopyConfirm> for CopyConfirmView {
             dest_input: copy.dest_input.clone(),
             open_after_copy: copy.open_after_copy,
             dest_inside_project: copy.dest_inside_project,
-            name_is_file: copy.name_is_file,
+            kind: copy.kind,
             has_blank_name: copy.has_blank_name,
             has_invalid_name: copy.has_invalid_name,
             dest_blank: copy.dest_blank,
@@ -293,7 +314,6 @@ impl Workbench {
         let has_blank_name = is_single && trimmed_name.is_empty();
         let has_invalid_name = is_single && !has_blank_name && is_invalid_entry_name(trimmed_name);
         let dest_blank = dest_text.trim().is_empty();
-        let name_is_file = is_single && is_probably_file_name(trimmed_name);
         let dest_inside_project = is_path_inside_root(&self.project.root, &dest_text);
         let conflict_names = if has_blank_name || has_invalid_name {
             Vec::new()
@@ -310,7 +330,6 @@ impl Workbench {
             copy.has_blank_name = has_blank_name;
             copy.has_invalid_name = has_invalid_name;
             copy.dest_blank = dest_blank;
-            copy.name_is_file = name_is_file;
             copy.dest_inside_project = dest_inside_project;
             copy.conflict_names = conflict_names;
             copy.error = None;
@@ -333,7 +352,6 @@ impl Workbench {
         {
             if copy.submitting
                 || copy.source_paths.len() != 1
-                || !copy.name_is_file
                 || !copy.dest_inside_project
             {
                 return;
@@ -559,7 +577,7 @@ impl Workbench {
                 .text_color(t.tertiary)
                 .child(text)
         };
-        let name_disabled = !is_single || copy.submitting;
+        let name_disabled = copy.submitting;
         let name_invalid = copy.has_invalid_name || !copy.conflict_names.is_empty();
         let name_value = copy.name_input.read(cx).text();
         let dest_value = copy.dest_input.read(cx).text();
@@ -598,10 +616,14 @@ impl Workbench {
                 }),
             );
 
-        let checkbox_disabled =
-            !is_single || !copy.name_is_file || !copy.dest_inside_project || copy.submitting;
-        let checkbox_checked = copy.open_after_copy && copy.dest_inside_project && is_single;
-
+        let checkbox_disabled = copy.submitting;
+        let source_icon = match copy.kind {
+            CopyKind::Multiple => symbol("files", 16.).into_any_element(),
+            kind => {
+                crate::file_icons::icon(&copy.source_paths[0], kind == CopyKind::Folder, false, t)
+                    .into_any_element()
+            }
+        };
         let mut body = ui::col()
             .id("copy-confirm-body")
             .min_h_0()
@@ -611,7 +633,9 @@ impl Workbench {
             .pb_5()
             .gap_4()
             .child(
-                div()
+                ui::row()
+                    .gap_2()
+                    .items_center()
                     .w_full()
                     .rounded(px(tokens::RADIUS_OVERLAY))
                     .px_3()
@@ -622,49 +646,55 @@ impl Workbench {
                     .text_color(t.muted)
                     .whitespace_normal()
                     .min_w_0()
-                    .child(source_summary),
+                    .child(source_icon)
+                    .child(div().flex_1().min_w_0().child(source_summary)),
             )
-            .child(
-                ui::col()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        ui::row()
-                            .w_full()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .w(px(88.))
-                                    .flex_none()
-                                    .text_size(px(tokens::TEXT_BODY))
-                                    .text_color(t.muted)
-                                    .child(label("newName")),
-                            )
-                            .child(div().flex_1().min_w_0().child(if name_disabled {
-                                disabled_field(name_value, name_invalid).into_any_element()
-                            } else {
-                                copy.name_input.clone().into_any_element()
-                            })),
-                    )
-                    .when(copy.has_invalid_name, |d| {
-                        d.child(
-                            div()
+            .when(is_single, |d| {
+                d.child(
+                    ui::col()
+                        .w_full()
+                        .gap_2()
+                        .child(
+                            ui::row()
                                 .w_full()
-                                .pl(px(100.))
-                                .child(ui::form_error(t, label("invalidName"))),
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .w(px(88.))
+                                        .flex_none()
+                                        .text_size(px(tokens::TEXT_BODY))
+                                        .text_color(t.muted)
+                                        .child(label(if copy.kind == CopyKind::Folder {
+                                            "folderName"
+                                        } else {
+                                            "newName"
+                                        })),
+                                )
+                                .child(div().flex_1().min_w_0().child(if name_disabled {
+                                    disabled_field(name_value, name_invalid).into_any_element()
+                                } else {
+                                    copy.name_input.clone().into_any_element()
+                                })),
                         )
-                    })
-                    .when(!copy.conflict_names.is_empty(), |d| {
-                        let msg = if is_single {
-                            label("nameExists")
-                        } else {
-                            label("namesExist")
-                                .replace("{{names}}", &copy.conflict_names.join(", "))
-                        };
-                        d.child(div().w_full().pl(px(100.)).child(ui::form_error(t, msg)))
-                    }),
-            )
+                        .when(copy.has_invalid_name, |d| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .pl(px(100.))
+                                    .child(ui::form_error(t, label("invalidName"))),
+                            )
+                        })
+                        .when(!copy.conflict_names.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .pl(px(100.))
+                                    .child(ui::form_error(t, label("nameExists"))),
+                            )
+                        }),
+                )
+            })
             .child(
                 ui::row()
                     .w_full()
@@ -702,11 +732,14 @@ impl Workbench {
                                             copy.submitting,
                                             symbol("files", 15.),
                                         )
-                                        .when(!copy.submitting, |d| {
-                                            d.on_click(cx.listener(|this, _, _, cx| {
-                                                this.browse_copy_destination(cx);
-                                            }))
-                                        }),
+                                        .when(
+                                            !copy.submitting,
+                                            |d| {
+                                                d.on_click(cx.listener(|this, _, _, cx| {
+                                                    this.browse_copy_destination(cx);
+                                                }))
+                                            },
+                                        ),
                                     ),
                             )
                             .child(
@@ -717,30 +750,36 @@ impl Workbench {
                             ),
                     ),
             )
-            .child(
-                ui::row()
-                    .id("copy-open-after")
-                    .self_start()
-                    .gap_2()
-                    .items_center()
-                    .when(checkbox_disabled, |d| d.cursor_default().opacity(0.55))
-                    .when(!checkbox_disabled, |d| {
-                        d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_copy_open_after(cx);
-                        }))
-                    })
-                    .child(ui::checkbox(t, checkbox_checked))
-                    .child(
-                        div()
-                            .text_size(px(tokens::TEXT_BODY))
-                            .text_color(if checkbox_disabled {
-                                t.tertiary
-                            } else {
-                                t.text
-                            })
-                            .child(label("openAfterCopy")),
-                    ),
-            );
+            .when(is_single && copy.dest_inside_project, |d| {
+                d.child(
+                    ui::row()
+                        .id("copy-open-after")
+                        .self_start()
+                        .gap_2()
+                        .items_center()
+                        .when(checkbox_disabled, |d| d.cursor_default().opacity(0.55))
+                        .when(!checkbox_disabled, |d| {
+                            d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_copy_open_after(cx);
+                            }))
+                        })
+                        .child(ui::checkbox(t, copy.open_after_copy))
+                        .child(
+                            div()
+                                .text_size(px(tokens::TEXT_BODY))
+                                .text_color(if checkbox_disabled {
+                                    t.tertiary
+                                } else {
+                                    t.text
+                                })
+                                .child(label(if copy.kind == CopyKind::Folder {
+                                    "expandAfterCopy"
+                                } else {
+                                    "openAfterCopy"
+                                })),
+                        ),
+                )
+            });
 
         if let Some(error) = &copy.error {
             body = body.child(ui::form_error(t, error.clone()));
@@ -762,12 +801,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copy_form_validation_helpers_match_old_rules() {
-        assert!(is_probably_file_name("report.pptx"));
-        assert!(is_probably_file_name(r"C:\tmp\archive.tar.gz"));
-        assert!(!is_probably_file_name("folder"));
-        assert!(!is_probably_file_name("trailing."));
+    fn copy_kind_uses_source_metadata_and_selects_only_file_stems() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let folder = tmp.path().join("3.图片");
+        let file = tmp.path().join("README");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(&file, b"test")?;
+        let dir_kind = CopyKind::detect(std::slice::from_ref(&folder))?;
+        let file_kind = CopyKind::detect(std::slice::from_ref(&file))?;
+        assert_eq!(dir_kind, CopyKind::Folder);
+        assert_eq!(file_kind, CopyKind::File);
+        assert_eq!(dir_kind.selection_end("3.图片"), "3.图片".len());
+        assert_eq!(file_kind.selection_end("README"), 6);
+        assert_eq!(file_kind.selection_end("说明.tar.gz"), "说明.tar".len());
+        assert_eq!(file_kind.selection_end(".env"), 4);
+        assert_eq!(CopyKind::detect(&[folder, file])?, CopyKind::Multiple);
+        assert!(CopyKind::detect(&[tmp.path().join("missing")]).is_err());
+        Ok(())
+    }
 
+    #[test]
+    fn copy_form_validation_helpers_match_old_rules() {
         assert!(is_invalid_entry_name(""));
         assert!(is_invalid_entry_name("   "));
         assert!(is_invalid_entry_name("."));

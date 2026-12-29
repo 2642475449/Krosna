@@ -17,6 +17,7 @@ pub(super) enum Popup {
     Voice,
     File,
     GitFile,
+    GitMore,
     Commit,
     Branches { above_status: bool },
     CommitProfiles,
@@ -35,6 +36,7 @@ const MENU_ITEM_HEIGHT: f32 = ui::tokens::MENU_ITEM_H;
 pub(super) const MENU_CHROME_VERTICAL: f32 = 10.;
 const BRANCH_MENU_MAX_HEIGHT: f32 = 368.;
 enum Dialog {
+    Remote(crate::tools::git_remote::Form),
     Close(bool),
     Confirm(crate::confirm::ConfirmView),
     OpenProject(crate::project_windows::OpenPrompt),
@@ -54,6 +56,7 @@ pub(crate) enum MenuTrigger {
     New(usize, f32),
     Branches(bool),
     Profiles,
+    GitMore(f32, f32),
     GitActions,
 }
 
@@ -89,6 +92,7 @@ pub(super) struct Chrome {
     pub project_open: Option<crate::project_windows::OpenPrompt>,
     pub menu_key: Option<&'static str>,
     pub aux_menu_tab: Option<usize>,
+    pub branch_picker: Option<crate::branch_picker::Picker>,
     pub menu_scroll: gpui::ScrollHandle,
     pub new_agents: Option<Vec<Agent>>,
     pub new_probe: Option<gpui::Task<()>>,
@@ -212,6 +216,9 @@ fn symbol_svg(key: &str, side: f32, pixels: u32) -> String {
         "git" => {
             r#"<path d="M7 8v8M17 8v1.5c0 3-10 2-10 5"/><circle cx="7" cy="5.5" r="2.5"/><circle cx="7" cy="18.5" r="2.5"/><circle cx="17" cy="5.5" r="2.5"/>"#
         }
+        "branch-star" => r#"<path d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5L7 14.5l-5-5 7-1Z"/>"#,
+        "branch-starred" => r#"<path fill="currentColor" d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5L7 14.5l-5-5 7-1Z"/>"#,
+        "branch-tag" => r#"<path d="M3 3h10l9 9-10 10-9-9Z"/><circle cx="8" cy="8" r="1.5"/>"#,
         "search" => r#"<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>"#,
         "md-source" => r#"<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>"#,
         "split" => {
@@ -450,6 +457,7 @@ impl Workbench {
             Some(MenuTrigger::Projects) => (Popup::Projects, 108., TITLE + 6.),
             Some(MenuTrigger::AuxAdd(top)) => (Popup::AuxAdd, (x - 160.).max(8.), top),
             Some(MenuTrigger::AuxOverflow(top)) => (Popup::AuxOverflow, (x - 200.).max(8.), top),
+            Some(MenuTrigger::GitMore(left, top)) => (Popup::GitMore, left, top),
             Some(MenuTrigger::GitActions) => (Popup::GitActions, x - 202., y + 16.),
             Some(MenuTrigger::Profiles) => (Popup::CommitProfiles, x - 202., y + 14.),
             Some(MenuTrigger::Branches(above_status)) => {
@@ -505,6 +513,9 @@ impl Workbench {
                     }
                 });
             }));
+        }
+        if matches!(menu, Popup::Branches { .. }) {
+            self.open_branch_picker(cx);
         }
         self.chrome.menu = Some((menu, x, y));
         self.chrome.file_copy_submenu = false;
@@ -823,10 +834,9 @@ impl Workbench {
 }
 
 impl Workbench {
-    fn branch_menu_layout(branch_count: usize, h: f32, above_status: bool) -> (f32, Option<f32>) {
-        let rows = 1 + branch_count;
+    pub(super) fn branch_menu_layout(branch_count: usize, h: f32, above_status: bool) -> (f32, Option<f32>) {
         let content_h =
-            (MENU_CHROME_VERTICAL + rows as f32 * MENU_ITEM_HEIGHT).min(BRANCH_MENU_MAX_HEIGHT);
+            (MENU_CHROME_VERTICAL + 37. + branch_count as f32 * MENU_ITEM_HEIGHT).min(BRANCH_MENU_MAX_HEIGHT);
         let max_h = if above_status {
             (h - STATUS - 10.).max(1.).min(BRANCH_MENU_MAX_HEIGHT)
         } else {
@@ -860,6 +870,7 @@ impl Workbench {
         let c = &self.chrome;
         let current = c.close_dialog.map(Dialog::Close)
             .or_else(|| c.confirm.as_ref().map(|d| Dialog::Confirm(d.into())))
+            .or_else(|| self.tools.remote_form.clone().map(Dialog::Remote))
             .or_else(|| c.project_open.as_ref().filter(|p|p.visible).cloned().map(Dialog::OpenProject))
             .or_else(|| c.commands.popup.clone().map(Dialog::Command))
             .or_else(|| c.project_form.clone().map(Dialog::Project))
@@ -870,6 +881,7 @@ impl Workbench {
         let root = root.children(self.chrome.dialog.render(|dialog| {
             let layer = div().absolute().inset_0();
             match dialog {
+                Dialog::Remote(form) => self.remote_modal(form, layer, w, h, cx),
                 Dialog::Close(remember) => self.close_modal(*remember, layer, w, h, cx),
                 Dialog::Confirm(d) => self.confirm_modal(d, layer, w, h, cx),
                 Dialog::OpenProject(p) => self.open_modal(p, layer, w, h, cx),
@@ -944,6 +956,15 @@ impl Workbench {
             248_f32.min((w - 12.).max(1.))
         } else if kind == Popup::AuxAdd {
             192.
+        } else if kind == Popup::GitMore {
+            let tracked = self.tools.git.as_ref().is_some_and(|repo| repo.target.is_some());
+            let preferred: f32 = match (self.project.language, tracked) {
+                (1, true) => 280.,
+                (1, false) => 136.,
+                (_, true) => 352.,
+                (_, false) => 200.,
+            };
+            preferred.min((w - 12.).max(1.))
         } else if kind == Popup::AuxOverflow {
             240.
         } else if matches!(kind, Popup::AuxTab(_)) {
@@ -954,15 +975,13 @@ impl Workbench {
             if self.project.language == 1 { 210. } else { 256. }
         } else if matches!(kind, Popup::Tab(..)) && self.project.language != 1 {
             244.
-        } else if matches!(kind, Popup::Branches { .. }) {
-            320.
         } else {
             220.
         };
         let (height, anchor_bottom) = match kind {
             Popup::Voice => (MENU_CHROME_VERTICAL + MENU_ITEM_HEIGHT, None),
-            Popup::GitActions => (
-                (MENU_CHROME_VERTICAL + crate::tools::git_sidebar::GIT_ACTIONS.len() as f32 * MENU_ITEM_HEIGHT)
+            Popup::GitMore | Popup::GitActions => (
+                (MENU_CHROME_VERTICAL + crate::tools::git_sidebar::git_menu_height(kind))
                     .min((h - 12.).max(1.)), None,
             ),
             Popup::CommitProfiles => (
@@ -971,11 +990,12 @@ impl Workbench {
                     .min((h - 12.).clamp(1., 368.)),
                 None,
             ),
-            Popup::Branches { above_status } => Self::branch_menu_layout(
-                self.tools.git.as_ref().map_or(0, |repo| repo.branches.len()),
-                h,
-                above_status,
-            ),
+            Popup::Branches { above_status } => {
+                return match self.branch_popup(x, y, w, h, above_status, cx) {
+                    Some(menu) => self.panel_menu_layer(root, menu, cx),
+                    None => root,
+                };
+            }
             Popup::Prefs(menu) => return self.quick_settings_view(menu, root, w, h, cx),
             Popup::New => (
                 (MENU_CHROME_VERTICAL + 48. + (2 + self.chrome.new_agents.as_ref().map_or(1, |a| a.len().max(1))) as f32 * MENU_ITEM_HEIGHT)
@@ -1025,7 +1045,7 @@ impl Workbench {
         };
         let mut menu = ui::popup_menu(t, "panel-menu", width, height)
             .when(kind == Popup::AuxOverflow, |menu| menu.track_scroll(&self.chrome.menu_scroll))
-            .when(matches!(kind, Popup::Tab(..) | Popup::File | Popup::GitFile | Popup::Session(_) | Popup::AuxTab(_)), |menu| {
+            .when(matches!(kind, Popup::Tab(..) | Popup::File | Popup::GitFile | Popup::GitMore | Popup::GitActions | Popup::Session(_) | Popup::AuxTab(_)), |menu| {
                 menu.track_scroll(&self.chrome.menu_scroll)
                     .on_mouse_move(cx.listener(|this, _, _, cx| {
                         if this.chrome.menu_key.take().is_some() {
@@ -1089,8 +1109,8 @@ impl Workbench {
                     }
                 }
             }
-            Popup::GitActions => {
-                menu = self.git_actions_menu(menu, cx);
+            Popup::GitMore | Popup::GitActions => {
+                menu = self.git_menu(kind, menu, cx);
             }
             Popup::CommitProfiles => {
                 let settings = &self.project.preferences.git;
@@ -1110,48 +1130,7 @@ impl Workbench {
                     );
                 }
             }
-            Popup::Branches { .. } => {
-                menu = menu.child(
-                    item("create-branch")
-                        .child(symbol("plus", 14.))
-                        .child(self.t("createBranch"))
-                        .on_click(cx.listener(|this, _, _, cx| this.branch_manager(cx))),
-                );
-                if let Some(repo) = &self.tools.git {
-                    for (i, name) in repo.branches.iter().enumerate() {
-                        let selected = repo.branch == *name;
-                        let branch = name.clone();
-                        menu = menu.child(
-                            row()
-                                .id(("checkout", i))
-                                .h(px(31.))
-                                .w_full()
-                                .gap_2()
-                                .px_3()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(if selected { t.active } else { t.hover }))
-                                .when(selected, |d| d.bg(t.active))
-                                .child(symbol("git", 14.))
-                                .child(div().flex_1().truncate().child(name.clone()))
-                                .when(selected, |d| {
-                                    d.child(div().text_color(t.accent).child(symbol("check", 13.)))
-                                })
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.chrome.menu = None;
-                                    cx.notify();
-                                    if !selected {
-                                        this.git_confirm(
-                                            git::Action::Switch(branch.clone()),
-                                            branch.clone(),
-                                            w,
-                                            cx,
-                                        );
-                                    }
-                                })),
-                        );
-                    }
-                }
-            }
+            Popup::Branches { .. } => unreachable!("handled by branch picker"),
             Popup::Commit => {
                 let Some(oid) = self.tools.graph_state.context_oid.clone() else {
                     return root;
@@ -1387,6 +1366,7 @@ impl Workbench {
             Popup::Tab(pane, tab) => self.tab_keys(pane, tab, cx),
             Popup::File if sub => COPY_KEYS.map(Some).to_vec(),
             Popup::File => group_keys(self.file_menu_groups(), |_| true),
+            Popup::GitMore | Popup::GitActions => self.git_menu_keys(kind, cx),
             Popup::GitFile => {
                 let busy = self.tools.git_busy;
                 group_keys(self.git_file_menu_groups(), |k| !busy || !is_git_file_write_key(k))
@@ -1423,6 +1403,7 @@ impl Workbench {
                         self.tab_action(pane, tab, key, w, cx);
                     }
                     Popup::File => self.file_menu_action(key, w, cx),
+                    Popup::GitMore | Popup::GitActions => self.git_menu_action(kind, key, w, cx),
                     Popup::GitFile => self.git_file_menu_action(key, w, cx),
                     _ => return,
                 }
@@ -1708,7 +1689,7 @@ mod tests {
     #[test]
     fn branch_menu_anchors_above_status_bar_using_content_height() {
         let (height, bottom) = Workbench::branch_menu_layout(3, 1080., true);
-        assert_eq!(height, 134.);
+        assert_eq!(height, 140.);
         assert_eq!(bottom, Some(STATUS + 6.));
     }
 
@@ -1723,7 +1704,7 @@ mod tests {
     #[test]
     fn branch_menu_opens_downward_from_sidebar_with_exact_height() {
         let (height, bottom) = Workbench::branch_menu_layout(3, 800., false);
-        assert_eq!(height, 134.);
+        assert_eq!(height, 140.);
         assert_eq!(bottom, None);
     }
 

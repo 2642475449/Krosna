@@ -2,6 +2,7 @@ mod comparison;
 pub(crate) mod git_graph;
 pub(crate) mod git_panel;
 mod git_generation;
+pub(crate) mod git_remote;
 pub(crate) mod git_sidebar;
 mod network;
 mod pages;
@@ -38,6 +39,7 @@ pub(super) struct Tools {
     pub page: Option<Command>,
     pub(crate) inline_diff: bool,
     pub(crate) commit_focus: bool,
+    pub(crate) remote_form: Option<git_remote::Form>,
     graph: bool,
     folded: [bool; 3],
     selected_stage: Option<bool>,
@@ -215,6 +217,7 @@ impl Tools {
             page: None,
             inline_diff: false,
             commit_focus: false,
+            remote_form: None,
             graph: false,
             folded: [false; 3],
             selected_stage: None,
@@ -416,7 +419,9 @@ impl Workbench {
 
     pub(super) fn settings_modal_open(&self) -> bool {
         self.tools.page == Some(Command::Settings)
-            && (self.tools.ext.editor_open() || self.tools.notif_state.modal_open())
+            && (self.tools.ext.editor_open()
+                || self.tools.notif_state.modal_open()
+                || self.agent_panel.details.is_some())
     }
 
     pub(super) fn page_key(
@@ -497,11 +502,16 @@ impl Workbench {
                 cx.notify();
                 return true;
             }
+            if self.tools.page == Some(Command::Settings)
+                && self.current_settings_key(cx) == "agents"
+                && self.agent_panel.details.is_some()
+            {
+                self.close_agent_details(w, cx);
+                return true;
+            }
             if self.tools.page != Some(Command::Settings)
-                || ((self.current_settings_key(cx) != "git"
+                || (self.current_settings_key(cx) != "git"
                     || self.tools.profile_editor.take().is_none())
-                    && (self.current_settings_key(cx) != "agents"
-                        || self.agent_panel.details.take().is_none()))
             {
                 self.tools.page = None;
             }

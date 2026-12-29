@@ -23,6 +23,23 @@ fn button_face_stays_centered_at_all_press_depths() {
 
 /// 按压只缩绘底板，标签与命中区始终保留原来的布局和文字栅格。
 pub(crate) fn plate(normal: Rgba, hover: Rgba, border: Option<(Rgba, Rgba)>) -> impl IntoElement {
+    plate_segment(
+        normal,
+        hover,
+        border,
+        gpui::Corners::all(px(RADIUS_CONTROL)),
+        true,
+    )
+}
+
+/// 支持自定义四角圆角的底板；分段按钮可关闭缩绘，避免按压时与分割线分离。
+pub(crate) fn plate_segment(
+    normal: Rgba,
+    hover: Rgba,
+    border: Option<(Rgba, Rgba)>,
+    radii: gpui::Corners<gpui::Pixels>,
+    shrink_on_press: bool,
+) -> impl IntoElement {
     let inset = if border.is_some() { -1. } else { 0. };
     canvas(
         |b, w, _| w.insert_hitbox(b, HitboxBehavior::Normal),
@@ -72,9 +89,18 @@ pub(crate) fn plate(normal: Rgba, hover: Rgba, border: Option<(Rgba, Rgba)>) -> 
                     cx.notify(view);
                 }
             });
-            let rect = pressed_bounds(b, p);
-            let mut quad =
-                gpui::fill(rect, mix_color(normal, hover, h)).corner_radii(px(RADIUS_CONTROL));
+            let rect = if shrink_on_press {
+                pressed_bounds(b, p)
+            } else {
+                b
+            };
+            let base_bg = mix_color(normal, hover, h);
+            let fill = if shrink_on_press {
+                base_bg
+            } else {
+                mix_color(base_bg, gpui::black().to_rgb(), p * 0.08)
+            };
+            let mut quad = gpui::fill(rect, fill).corner_radii(radii);
             if let Some((a, b)) = border {
                 quad = quad.border_widths(px(1.)).border_color(mix_color(a, b, h));
             }

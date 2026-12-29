@@ -375,6 +375,8 @@ impl Pane {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Model {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub favorite_branches: std::collections::BTreeSet<String>,
     pub sessions: Vec<Session>,
     pub tree: Node,
     pub panes: Vec<Pane>,
@@ -386,6 +388,7 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self {
+            favorite_branches: Default::default(),
             sessions: vec![],
             tree: Node::Leaf(1),
             panes: vec![Pane {

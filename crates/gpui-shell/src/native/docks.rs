@@ -19,6 +19,7 @@ const MIN_MAIN_WIDTH: f32 = 480.;
 const AUX_TAB_MIN_WIDTH: f32 = 96.;
 const AUX_TAB_MAX_WIDTH: f32 = 180.;
 const AUX_BAR_HEIGHT: f32 = 36.;
+pub(crate) const AUX_FILE_ACTIONS_WIDTH: f32 = 98.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum AuxKind {
@@ -439,7 +440,8 @@ impl Docks {
         // 右侧预留 `+` 与溢出按钮的空间。
         let actions_w = match self.active_aux().map(|t| &t.content) {
             Some(AuxContent::File(tab)) if is_html(tab.path.as_deref()) => 130.,
-            Some(AuxContent::File(_)) => 98.,
+            Some(AuxContent::File(tab)) if matches!(tab.preview, Preview::Word(_)) => AUX_FILE_ACTIONS_WIDTH + 280.,
+            Some(AuxContent::File(_)) => AUX_FILE_ACTIONS_WIDTH,
             _ => 62.,
         };
         let available = (dock_width - actions_w).max(0.);
@@ -1215,13 +1217,13 @@ impl Workbench {
         bar
     }
 
-    pub(super) fn aux_dock_view(&self, r: Rect, cx: &Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn aux_dock_view(&self, r: Rect, window: &mut gpui::Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let t = self.theme;
         let docks = &self.chrome.docks;
         let collapse_pending = docks
             .aux_drag_width
             .is_some_and(|w| w < COLLAPSE_AUX_THRESHOLD);
-        let mut panel = div()
+        let panel = div()
             .id("auxiliary-dock")
             .absolute()
             .left(px(r.x))
@@ -1244,7 +1246,7 @@ impl Workbench {
             return panel.child(self.aux_empty_view(cx));
         }
 
-        panel = panel.child(self.aux_tab_bar(r, cx));
+        let mut bar = self.aux_tab_bar(r, cx);
 
         let Some(active) = docks.active_aux() else {
             return panel.child(self.aux_empty_view(cx));
@@ -1263,7 +1265,12 @@ impl Workbench {
                         .min_h_0()
                         .overflow_hidden()
                         .child(self.picture_view(tab, image, r, true, cx)),
-                    Preview::Pdf(_) | Preview::Word(_) | Preview::Spreadsheet(_) | Preview::Slides(_) | Preview::Media(_) | Preview::Markdown(..) => div()
+                    Preview::Word(document) => {
+                        let (actions, body) = document.view(tab.id, r.w, true, self, window, cx);
+                        bar = bar.child(actions);
+                        div().flex_1().min_h_0().overflow_hidden().child(body)
+                    }
+                    Preview::Pdf(_) | Preview::Spreadsheet(_) | Preview::Slides(_) | Preview::Media(_) | Preview::Markdown(..) => div()
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
@@ -1339,12 +1346,12 @@ impl Workbench {
                 }
             }
         };
-        panel.child(body)
+        panel.child(bar).child(body)
     }
 
-    pub(super) fn dock_view(&self, i: usize, r: Rect, cx: &Context<Self>) -> gpui::AnyElement {
+    pub(super) fn dock_view(&self, i: usize, r: Rect, window: &mut gpui::Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if i == 0 {
-            return self.aux_dock_view(r, cx).into_any_element();
+            return self.aux_dock_view(r, window, cx).into_any_element();
         }
         let t = self.theme;
         let id = self.chrome.docks.session[i];

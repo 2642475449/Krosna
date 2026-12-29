@@ -776,6 +776,75 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         });
         return;
     }
+    if std::env::var_os("KROSNA_SMOKE_GIT_MORE").is_some() {
+        use crate::shell::Popup;
+        w.on_next_frame(move |w, cx| {
+            view.update(cx, |this, cx| {
+                this.onboarding.hydrate(true);
+                this.project.model.sidebar = true;
+                this.panel = super::Panel::Git;
+                this.tools.git = Some(crate::git::Snapshot {
+                    branch: "main".into(),
+                    branches: vec!["main".into()],
+                    remotes: vec![("origin".into(), "test".into(), "test".into())],
+                    remote_branches: vec!["origin/main".into()],
+                    ..Default::default()
+                });
+                this.tools.git_busy = false;
+                cx.notify();
+            });
+            w.on_next_frame(move |w, cx| {
+                let side = view.read(cx).chrome.side_rect.expect("Git sidebar");
+                let x = side.x + side.w - 30.;
+                let y = side.y + 28.;
+                drag(w, cx, x, y, 0., 0.);
+                assert!(matches!(view.read(cx).chrome.menu, Some((Popup::GitMore, ..))));
+                w.on_next_frame(move |w, cx| {
+                    keys(w, cx, &["down", "down"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("gitAddRemote"));
+                    keys(w, cx, &["up", "up", "enter"]);
+                    assert!(view.read(cx).tools.remote_form.is_some());
+                    assert!(view.read(cx).chrome.menu.is_none());
+                    w.on_next_frame(move |w, cx| {
+                        keys(w, cx, &["escape"]);
+                        assert!(view.read(cx).tools.remote_form.is_none());
+                        w.on_next_frame(move |w, cx| {
+                            drag(w, cx, x, y, 0., 0.);
+                            w.on_next_frame(move |w, cx| {
+                                let (_, left, top) = view.read(cx).chrome.menu.expect("Git menu");
+                                drag(w, cx, left + 40., top + 3. * crate::ui::tokens::MENU_ITEM_H + 60., 0., 0.);
+                                assert!(view.read(cx).tools.remote_form.is_some());
+                                w.on_next_frame(move |w, cx| {
+                                    keys(w, cx, &["tab", "escape"]);
+                                    assert!(view.read(cx).tools.remote_form.is_none());
+                                    view.update(cx, |this, _| {
+                                        let repo = this.tools.git.as_mut().expect("Git repo");
+                                        repo.target = Some(("origin".into(), "refs/heads/main".into()));
+                                        repo.upstream = Some("origin/main".into());
+                                        repo.upstream_matches_head = true;
+                                    });
+                                    w.on_next_frame(move |w, cx| {
+                                        drag(w, cx, x, y, 0., 0.);
+                                        w.on_next_frame(move |w, cx| {
+                                            let (_, left, top) = view.read(cx).chrome.menu.expect("Git menu");
+                                            drag(w, cx, left + 40., top + 20., 0., 0.);
+                                            let state = view.read(cx);
+                                            assert!(state.chrome.menu.is_none());
+                                            assert!(state.chrome.confirm.is_none());
+                                            assert!(matches!(state.tools.git_active, Some(crate::git::Action::Fetch)));
+                                            println!("GIT_MORE_OK");
+                                            cx.quit();
+                                        });
+                                    });
+                                });
+                            });
+                        });
+                    });
+                });
+            });
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_COMMIT").is_some() {
         w.on_next_frame(move |w, cx| {
             view.update(cx, |this, cx| {
@@ -810,6 +879,17 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                             w.on_next_frame(move |w, cx| {
                                 assert!(matches!(view.read(cx).chrome.menu,
                                     Some((crate::shell::Popup::GitActions, ..))));
+                                view.update(cx, |this, _| {
+                                    let repo = this.tools.git.as_mut().expect("test repo");
+                                    *repo = crate::git::Snapshot::default();
+                                    repo.target = Some(("origin".into(), "refs/heads/main".into()));
+                                    repo.worktree = Some([7; 32]);
+                                    repo.changes.push(crate::git::Change {
+                                        path: "a".into(), staged: false, code: 'M',
+                                    });
+                                });
+                                keys(w, cx, &["down", "down"]);
+                                assert_eq!(view.read(cx).chrome.menu_key, Some("gitCommitAndPush"));
                                 keys(w, cx, &["escape"]);
                                 assert!(view.read(cx).chrome.menu.is_none());
                                 w.on_next_frame(move |w, cx| {

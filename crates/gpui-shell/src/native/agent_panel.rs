@@ -44,6 +44,47 @@ pub(crate) fn configurable(a: Agent) -> bool {
     agent_options::supports_yolo(a)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DetailTab {
+    #[default]
+    Config,
+    Details,
+}
+
+impl DetailTab {
+    pub(crate) fn default_for(installed: bool, configurable: bool) -> Self {
+        if installed && configurable {
+            Self::Config
+        } else {
+            Self::Details
+        }
+    }
+}
+
+pub(crate) fn extra_args_placeholder(labels: &serde_json::Value, agent: Agent) -> String {
+    let key = match agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::OpenCode => "opencode",
+        _ => "generic",
+    };
+    let map = &labels["prefs"]["agents"]["popover"]["extraArgsPlaceholders"];
+    if let Some(s) = map[key].as_str() {
+        return s.to_owned();
+    }
+    if agent == Agent::Codex {
+        if let Some(s) = labels["options"]["extraArgsPlaceholder"].as_str() {
+            return s.to_owned();
+        }
+        return "-c model_reasoning_effort=persistent --enable prevent_idle_sleep".to_owned();
+    }
+    match agent {
+        Agent::Claude => "--verbose --chrome".to_owned(),
+        Agent::OpenCode => "--print-logs".to_owned(),
+        _ => String::new(),
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Defaults {
     agent: Option<Agent>,
@@ -73,7 +114,8 @@ pub(crate) struct Panel {
     pub pending: usize,
     pub details: Option<usize>,
     pub popup_fade: crate::ui::motion::MenuFade<(usize, bool)>,
-    pub show_commands: bool,
+    pub detail_tab: DetailTab,
+    pub show_extra: bool,
     pub show_breakdown: bool,
     pub adding_preset: bool,
     pub extra_input: Option<Entity<Input>>,
@@ -262,13 +304,45 @@ impl Workbench {
         }
         cx.notify();
     }
+    pub(crate) fn open_agent_details(
+        &mut self,
+        i: usize,
+        tab: Option<DetailTab>,
+        cx: &mut Context<Self>,
+    ) {
+        let installed = self.agent_panel.rows[i]
+            .as_ref()
+            .is_some_and(|r| r.installed);
+        self.tools.pref_menu = None;
+        self.agent_panel.details = Some(i);
+        self.agent_panel.detail_tab =
+            tab.unwrap_or_else(|| DetailTab::default_for(installed, configurable(ORDER[i])));
+        self.agent_panel.show_extra = false;
+        self.agent_panel.show_breakdown = false;
+        self.sync_agent_detail_inputs(i, cx);
+        cx.notify();
+    }
+    pub(crate) fn close_agent_details(
+        &mut self,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_panel.details = None;
+        self.agent_panel.adding_preset = false;
+        self.agent_panel.preset_name_input = None;
+        self.tools.pref_menu = None;
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
     pub(crate) fn sync_agent_detail_inputs(&mut self, i: usize, cx: &mut Context<Self>) {
         let text = self.agent_panel.defaults.extra_args[i].clone();
         let theme = self.theme;
+        let placeholder = extra_args_placeholder(&self.labels, ORDER[i]);
         if let Some(input) = &self.agent_panel.extra_input {
             if self.agent_panel.extra_input_index == Some(i) {
                 input.update(cx, |inp, cx| {
                     inp.theme = theme;
+                    inp.placeholder = placeholder;
                     if inp.text() != text {
                         inp.set(&text, cx);
                     }
@@ -276,10 +350,6 @@ impl Workbench {
                 return;
             }
         }
-        let placeholder = self.labels["options"]["extraArgsPlaceholder"]
-            .as_str()
-            .unwrap_or("-c model_reasoning_effort=persistent --enable prevent_idle_sleep")
-            .to_owned();
         let input = cx.new(|cx| {
             let mut inp = Input::multiline(theme, &text, cx);
             inp.monospace = true;
@@ -740,4 +810,22 @@ fn native_defaults_roundtrip_and_legacy_migration() {
     assert_eq!(restored.extra_args(Agent::Codex), "--enable prevent_idle_sleep");
     assert_eq!(restored.all_presets(Agent::Codex).len(), 5);
     assert_eq!(restored.active_preset(Agent::Codex), Some("custom:1"));
+}
+
+#[test]
+fn detail_tab_and_placeholder_adapt_per_agent() {
+    assert_eq!(DetailTab::default_for(true, true), DetailTab::Config);
+    assert_eq!(DetailTab::default_for(true, false), DetailTab::Details);
+    assert_eq!(DetailTab::default_for(false, true), DetailTab::Details);
+    assert_eq!(DetailTab::default_for(false, false), DetailTab::Details);
+
+    let labels = crate::style::locale(1);
+    let claude = extra_args_placeholder(&labels, Agent::Claude);
+    let codex = extra_args_placeholder(&labels, Agent::Codex);
+    let opencode = extra_args_placeholder(&labels, Agent::OpenCode);
+    let grok = extra_args_placeholder(&labels, Agent::Grok);
+    assert!(claude.contains("--verbose") && !claude.contains("prevent_idle_sleep"));
+    assert!(codex.contains("prevent_idle_sleep"));
+    assert!(opencode.contains("--print-logs") && !opencode.contains("prevent_idle_sleep"));
+    assert!(!grok.contains("prevent_idle_sleep"));
 }

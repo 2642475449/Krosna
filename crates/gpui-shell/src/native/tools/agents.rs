@@ -2,7 +2,7 @@ use super::*;
 use crate::ui;
 use crate::ui::JoinRows;
 use crate::{
-    agent_panel::{configurable, ORDER},
+    agent_panel::{configurable, DetailTab, ORDER},
     agent_updates::{UpgradeIntent, VersionCheck},
     agents::AGENT_DEFINITIONS as DEFS,
     shell::{agent_icon, sized_agent_icon, tip},
@@ -366,18 +366,16 @@ impl Workbench {
             let update_visible = active && task.is_some();
             let toggle_update = move |this: &mut Workbench,
                                       _: &MouseDownEvent,
-                                      _: &mut Window,
+                                      w: &mut Window,
                                       cx: &mut Context<Self>| {
-                this.tools.pref_menu = None;
-                this.agent_panel.details = (!update_visible).then_some(i);
-                this.agent_panel.show_commands = false;
-                if !update_visible {
-                    this.sync_agent_detail_inputs(i, cx);
+                if update_visible {
+                    this.close_agent_details(w, cx);
+                } else {
+                    this.open_agent_details(i, Some(DetailTab::Details), cx);
+                    if task_label.is_none() {
+                        this.prepare_update(i, UpgradeIntent::Preview, cx);
+                    }
                 }
-                if !update_visible && task_label.is_none() {
-                    this.prepare_update(i, UpgradeIntent::Preview, cx);
-                }
-                cx.notify();
             };
             let mut meters = row().gap(px(9.));
             let mut hints = Vec::new();
@@ -413,15 +411,13 @@ impl Workbench {
             }
             let toggle = move |this: &mut Workbench,
                                _: &MouseDownEvent,
-                               _: &mut Window,
+                               w: &mut Window,
                                cx: &mut Context<Self>| {
-                this.tools.pref_menu = None;
-                this.agent_panel.details = (!active).then_some(i);
-                this.agent_panel.show_commands = !installed;
-                if !active {
-                    this.sync_agent_detail_inputs(i, cx);
+                if active {
+                    this.close_agent_details(w, cx);
+                } else {
+                    this.open_agent_details(i, None, cx);
                 }
-                cx.notify();
             };
             let line = row_base()
                 .hover(move |s| s.bg(t.hover))
@@ -651,30 +647,28 @@ impl Workbench {
                                 }),
                         ),
                 );
-            // 锚定在行尾，浮层不参与列表布局。上下各留 6px，底部空间不足时向上翻转。
-            let visible = p.popup_fade.key().filter(|(index, _)| *index == i);
-            let line = line.when_some(info.zip(visible), |line, (r, (_, strategies))| {
+            // 升级策略下拉菜单继续锚定在行尾；配置与详情已迁至居中双 Tab 模态弹窗。
+            let visible = p
+                .popup_fade
+                .key()
+                .filter(|(index, strategies)| *index == i && *strategies);
+            let line = line.when_some(info.zip(visible), |line, _| {
                 let target =
                     gpui::Bounds::new(gpui::point(px(-78.), px(-6.)), gpui::size(px(78.), px(64.)));
                 let popup = ui::popup_surface(t)
                     .relative()
-                    .w(px(500.))
+                    .w(px(420.))
                     .rounded(px(10.))
-                    .max_h(px((height - 96.).clamp(140., 620.)))
-                    .id(("agent-details", i))
+                    .max_h(px((height - 96.).clamp(140., 420.)))
+                    .id(("agent-strategies", i))
                     .overflow_y_scroll()
-                    .when((active && self.tools.pref_menu.is_none()) || choosing, |d| {
+                    .when(choosing, |d| {
                         d.on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.agent_panel.details = None;
                             this.tools.pref_menu = None;
                             cx.notify();
                         }))
                     })
-                    .child(if strategies {
-                        self.upgrade_strategies(i, cx)
-                    } else {
-                        self.agent_details(i, r, selected, hints.join(" · "), cx)
-                    });
+                    .child(self.upgrade_strategies(i, cx));
                 line.child(
                     div().absolute().right_0().top_0().child(gpui::deferred(
                         gpui::anchored()
@@ -789,19 +783,26 @@ impl Workbench {
         line.child(control)
     }
 
-    fn agent_details(
+    pub(crate) fn agent_details_modal(
         &self,
-        i: usize,
-        r: &crate::agents::AgentCliInfo,
-        selected: Option<usize>,
-        quota: String,
+        _w: &Window,
+        width: f32,
+        height: f32,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Option<Div> {
+        if self.tools.page != Some(Command::Settings)
+            || self.current_settings_key(cx) != "agents"
+        {
+            return None;
+        }
+        let i = self.agent_panel.details?;
+        let r = self.agent_panel.rows[i].as_ref()?;
+        let agent = ORDER[i];
+        let p = &self.agent_panel;
+        let selected = self.selected_cli();
         let a = &self.labels["prefs"]["agents"];
         let pop = &a["popover"];
         let t = self.theme;
-        let agent = ORDER[i];
-        let p = &self.agent_panel;
         let opts = p.options(agent);
         let mode = p.permission_mode(agent);
         let live_extra = p
@@ -811,6 +812,7 @@ impl Workbench {
             .map(|inp| inp.read(cx).text())
             .unwrap_or_else(|| p.extra_args(agent).to_owned());
         let resolved = crate::agent_options::resolve_launch(agent, mode, &opts, &live_extra, 0);
+        let launch_cmd = resolved.command_preview(r.command);
         let opt_labels = &self.labels["options"];
         let tr_opt = |k: &str| opt_labels[k].as_str().unwrap_or(k).to_owned();
         let mode_label = |m: crate::agent_options::PermissionMode| -> String {
@@ -846,41 +848,93 @@ impl Workbench {
                 .unwrap_or(s.key())
                 .to_owned()
         };
-        let subtitle = if r.installed {
-            format!(
-                "{} · {}",
-                r.version
-                    .as_deref()
-                    .map(version)
-                    .unwrap_or_else(|| label(&a["unknown"])),
-                label(
-                    &pop[if configurable(agent) {
-                        "configSubtitle"
-                    } else {
-                        "cliSubtitle"
-                    }]
-                )
+        let local_ver = r.version.as_deref().map(version);
+        let latest_ver = match &p.versions[i] {
+            VersionCheck::Ready(s, _) => Some(version(s)),
+            _ => None,
+        };
+        let update_available = r.installed
+            && local_ver
+                .as_deref()
+                .zip(latest_ver.as_deref())
+                .is_some_and(|(local, latest)| version_status(local, latest) == "updateAvailable");
+        let task_active = p.update.as_ref().is_some_and(|u| u.index == i);
+        let quota = if !p.quota[i].is_empty() {
+            p.quota[i]
+                .iter()
+                .map(|(title, v)| {
+                    format!(
+                        "{} · {}",
+                        title,
+                        label(&a["quota"]["remainingPercent"]).replace("{{value}}", &v.to_string())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        } else {
+            label(
+                &a["quota"][if p.checking() {
+                    "loading"
+                } else if !r.installed {
+                    "installFirst"
+                } else if agent == Agent::Claude {
+                    "startSession"
+                } else if !configurable(agent) {
+                    "unsupported"
+                } else {
+                    "unavailable"
+                }],
             )
-        } else if let VersionCheck::Ready(latest, _) = &p.versions[i] {
-            label(&pop["uninstalledLatestSubtitle"]).replace("{{version}}", &version(latest))
+        };
+        let version_badge = if r.installed {
+            local_ver.unwrap_or_else(|| label(&a["unknown"]))
+        } else if let Some(latest) = &latest_ver {
+            label(&pop["uninstalledLatestSubtitle"]).replace("{{version}}", latest)
         } else {
             label(&pop["uninstalledSubtitle"])
         };
-        let header = row()
+        let header = ui::modal_header(t)
+            .h(px(50.))
+            .flex_none()
             .child(sized_agent_icon(agent, 20.))
             .child(
-                column()
+                row()
                     .flex_1()
-                    .child(heading(DEFS[i].name.to_owned()))
-                    .child(div().text_color(t.muted).truncate().child(subtitle)),
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(heading(DEFS[i].name.to_owned()).text_size(px(15.)))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.tertiary)
+                            .when(r.installed, |d| d.font_family(style::CODE))
+                            .truncate()
+                            .child(version_badge),
+                    )
+                    .when(r.installed && Some(i) == selected, |d| {
+                        d.child(
+                            row()
+                                .gap(px(4.))
+                                .rounded_md()
+                                .px_2()
+                                .py(px(2.))
+                                .bg(t.active)
+                                .text_color(t.accent)
+                                .text_size(px(11.))
+                                .flex_none()
+                                .child(symbol("check", 11.))
+                                .child(label(&a["defaultBadge"])),
+                        )
+                    }),
             )
             .when(r.installed && Some(i) != selected, |d| {
                 d.child(
-                    button(
+                    ui::button(
                         t,
                         "cli-default",
+                        ui::ButtonVariant::Secondary,
+                        ui::ControlSize::Compact,
                         label(&a["actions"]["setDefaultShort"]),
-                        false,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.select_agent(i, cx))),
                 )
@@ -892,18 +946,15 @@ impl Workbench {
                     ui::ControlSize::IconSm,
                     symbol("close", 15.),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.agent_panel.details = None;
-                    this.tools.pref_menu = None;
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|this, _, w, cx| this.close_agent_details(w, cx))),
             );
-        let copy = |key: &'static str, text: String, title: String| {
+        let copy_row = |key: &'static str, text: String, title: String| {
             let copy_key = format!("agent-{i}-{key}");
             let copied = self.copied(&copy_key);
             row()
                 .flex_1()
                 .min_w_0()
+                .gap(px(6.))
                 .child(
                     div()
                         .id((key, i))
@@ -911,6 +962,7 @@ impl Workbench {
                         .min_w_0()
                         .truncate()
                         .font_family(style::CODE)
+                        .text_size(px(11.5))
                         .child(text.clone())
                         .tooltip(tip(text.clone(), t)),
                 )
@@ -936,52 +988,160 @@ impl Workbench {
                     })),
                 )
         };
+        let cmd_box = |key: &'static str, text: String, title: String| {
+            row()
+                .bg(t.app)
+                .border_1()
+                .border_color(t.card_border)
+                .rounded(px(ui::tokens::RADIUS_CONTROL))
+                .pl(px(10.))
+                .pr(px(4.))
+                .py(px(3.))
+                .min_h(px(32.))
+                .child(copy_row(key, text, title))
+        };
         let section = || {
             column()
                 .flex_none()
                 .border_t_1()
                 .border_color(t.card_border)
-                .pt_2()
-                .gap_1()
+                .pt_3()
+                .gap_2()
         };
         let fact = |key: &str| {
             row()
-                .min_h(px(24.))
-                .child(div().w(px(50.)).child(label(&pop[key])))
+                .min_h(px(26.))
+                .gap(px(10.))
+                .child(div().w(px(48.)).flex_none().text_color(t.tertiary).child(label(&pop[key])))
         };
-        let mut card = column()
-            .flex_none()
-            .p_4()
-            .gap_3()
-            .text_size(px(12.))
-            .child(header);
-        if r.installed {
-            let mut facts = section().text_color(t.muted);
-            if let Some(path) = &r.executable_path {
-                facts = facts.child(fact("pathLabel").child(copy(
-                    "cli-path",
-                    path.clone(),
-                    label(&a["details"]["copyPath"]),
-                )));
-            }
-            card = card.child(
-                facts.child(
-                    fact("quotaLabel").child(
-                        div()
-                            .id("detail-quota")
+        let active_tab = if r.installed {
+            p.detail_tab
+        } else {
+            DetailTab::Details
+        };
+        let tabs = r.installed.then(|| {
+            div()
+                .flex_none()
+                .px_5()
+                .pt_3()
+                .pb_1()
+                .child(
+                    ui::segmented_strip(t)
+                        .w_full()
+                        .gap(px(2.))
+                        .child(
+                            ui::segment_base(t, "agent-tab-config", active_tab == DetailTab::Config)
+                                .flex_1()
+                                .h(px(28.))
+                                .justify_center()
+                                .text_size(px(12.5))
+                                .when(active_tab == DetailTab::Config, |d| {
+                                    d.font_weight(FontWeight::MEDIUM)
+                                })
+                                .child(label(&pop["tabConfig"]))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.tools.pref_menu = None;
+                                    this.agent_panel.detail_tab = DetailTab::Config;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            ui::segment_base(
+                                t,
+                                "agent-tab-details",
+                                active_tab == DetailTab::Details,
+                            )
                             .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(quota.clone())
-                            .tooltip(tip(quota, t)),
-                    ),
-                ),
-            );
+                            .h(px(28.))
+                            .justify_center()
+                            .gap(px(6.))
+                            .text_size(px(12.5))
+                            .when(active_tab == DetailTab::Details, |d| {
+                                d.font_weight(FontWeight::MEDIUM)
+                            })
+                            .child(label(&pop["tabDetails"]))
+                            .when(update_available || task_active, |d| {
+                                d.child(div().size(px(6.)).rounded_full().bg(t.accent))
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tools.pref_menu = None;
+                                this.agent_panel.detail_tab = DetailTab::Details;
+                                cx.notify();
+                            })),
+                        ),
+                )
+        });
+        let mut body = column()
+            .id(("agent-details-body", i))
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_5()
+            .pt_3()
+            .pb_4()
+            .gap_3()
+            .text_size(px(12.));
+        if active_tab == DetailTab::Config {
+            if configurable(agent) {
+                let modes = crate::agent_options::available_modes(agent);
+                let mut mode_strip = strip(t);
+                for (j, &m) in modes.iter().enumerate() {
+                    let selected_m = mode == m;
+                    let mut seg = segment(t, ("cli-mode", j), mode_label(m), selected_m);
+                    if selected_m && m == crate::agent_options::PermissionMode::Yolo {
+                        seg = seg.text_color(t.yellow);
+                    }
+                    mode_strip = mode_strip.child(seg.on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.set_permission_mode(Some(agent), m, cx);
+                        },
+                    )));
+                }
+                let mode_hint = self.launch_permission_hint(agent, mode);
+                let mut settings = column().flex_none().gap_2().child(
+                    row()
+                        .justify_between()
+                        .min_h(px(30.))
+                        .child(tr_opt("permissionModeLabel"))
+                        .child(mode_strip),
+                );
+                if !mode_hint.is_empty() {
+                    settings = settings.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.tertiary)
+                            .child(mode_hint),
+                    );
+                }
+                let managed_perm = mode != crate::agent_options::PermissionMode::Manual;
+                let fields = crate::agent_options::fields(agent);
+                for f in fields
+                    .iter()
+                    .filter(|f| f.2 == ["false", "true"])
+                    .chain(fields.iter().filter(|f| f.2 != ["false", "true"]))
+                {
+                    if managed_perm && matches!(f.0, "approvalMode" | "sandboxMode" | "permissionMode") {
+                        continue;
+                    }
+                    let field_row = self.agent_option(i, f, opts.value(f), cx);
+                    settings = settings.child(if resolved.overridden.contains(f.0) {
+                        field_row.opacity(0.6)
+                    } else {
+                        field_row
+                    });
+                }
+                body = body.child(settings);
+            } else {
+                body = body.child(
+                    div()
+                        .text_color(t.muted)
+                        .child(label(&pop["cliOnlyNote"])),
+                );
+            }
             let presets = p.all_presets(agent);
             let active_preset_id = p.active_preset(agent);
             let dirty = p.is_preset_dirty(agent, mode, &opts, &live_extra);
-            let active_is_custom = active_preset_id
-                .is_some_and(|id| p.custom_preset(agent, id).is_some());
+            let active_is_custom =
+                active_preset_id.is_some_and(|id| p.custom_preset(agent, id).is_some());
             if !presets.is_empty() {
                 let mut preset_actions = row().gap_1().flex_none();
                 if dirty && active_is_custom {
@@ -1079,7 +1239,7 @@ impl Workbench {
                             .child(
                                 row()
                                     .gap(px(6.))
-                                    .child(tr_opt("presetsTitle"))
+                                    .child(label(&pop["presetsShort"]))
                                     .when(dirty, |d| {
                                         d.child(
                                             div()
@@ -1137,186 +1297,161 @@ impl Workbench {
                         );
                     }
                 }
-                card = card.child(preset_sec);
-            }
-            if configurable(agent) {
-                let modes = crate::agent_options::available_modes(agent);
-                let mut mode_strip = strip(t);
-                for (j, &m) in modes.iter().enumerate() {
-                    let selected_m = mode == m;
-                    let mut seg = segment(t, ("cli-mode", j), mode_label(m), selected_m);
-                    if selected_m && m == crate::agent_options::PermissionMode::Yolo {
-                        seg = seg.text_color(t.yellow);
-                    }
-                    mode_strip = mode_strip.child(seg.on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.set_permission_mode(Some(agent), m, cx);
-                        },
-                    )));
-                }
-                let mode_hint = self.launch_permission_hint(agent, mode);
-                let mut settings = section()
-                    .child(
-                        row()
-                            .justify_between()
-                            .min_h(px(28.))
-                            .child(tr_opt("permissionModeLabel"))
-                            .child(mode_strip),
-                    )
-                    .when(!mode_hint.is_empty(), |d| {
-                        d.child(div().text_size(px(11.)).text_color(t.tertiary).child(mode_hint))
-                    });
-                let managed_perm = mode != crate::agent_options::PermissionMode::Manual;
-                let fields = crate::agent_options::fields(agent);
-                for f in fields
-                    .iter()
-                    .filter(|f| f.2 == ["false", "true"])
-                    .chain(fields.iter().filter(|f| f.2 != ["false", "true"]))
-                {
-                    if managed_perm && matches!(f.0, "approvalMode" | "sandboxMode" | "permissionMode") {
-                        continue;
-                    }
-                    let field_row = self.agent_option(i, f, opts.value(f), cx);
-                    settings = settings.child(if resolved.overridden.contains(f.0) {
-                        field_row.opacity(0.6)
-                    } else {
-                        field_row
-                    });
-                }
-                card = card.child(settings);
+                body = body.child(preset_sec);
             }
             let chips = crate::agent_options::quick_chips(agent);
             let parsed_tokens =
                 crate::agent_options::tokenize_extra_args(&live_extra).unwrap_or_default();
-            let mut extra_sec = section()
-                .child(
-                    row()
-                        .justify_between()
-                        .child(
-                            row()
-                                .gap(px(6.))
-                                .child(tr_opt("extraArgsTitle"))
-                                .child(
-                                    div()
-                                        .font_family(style::CODE)
-                                        .text_size(px(11.))
-                                        .text_color(t.tertiary)
-                                        .child("extra_args"),
-                                ),
-                        )
-                        .child(
+            let extra_open = p.show_extra;
+            let has_err_or_warn = resolved.notices.iter().any(|n| {
+                matches!(
+                    n.level,
+                    crate::agent_options::NoticeLevel::Error
+                        | crate::agent_options::NoticeLevel::Warn
+                )
+            });
+            let mut extra_sec = section().child(
+                row()
+                    .id("cli-toggle-extra")
+                    .justify_between()
+                    .min_h(px(26.))
+                    .cursor_pointer()
+                    .text_color(if extra_open { t.text } else { t.muted })
+                    .hover(move |s| s.text_color(t.text))
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .child(symbol(if extra_open { "down" } else { "right" }, 14.))
+                            .child(tr_opt("extraArgsTitle"))
+                            .when(resolved.extra_count > 0, |d| {
+                                d.child(ui::inline_count_badge(t, resolved.extra_count, false))
+                            }),
+                    )
+                    .when(!extra_open && resolved.extra_count == 0, |d| {
+                        d.child(
                             div()
                                 .text_size(px(11.))
                                 .text_color(t.tertiary)
-                                .child(tr_opt("extraArgsStackHint")),
-                        ),
-                );
-            if let Some(inp) = &p.extra_input {
-                if p.extra_input_index == Some(i) {
-                    extra_sec = extra_sec.child(inp.clone());
+                                .child(label(&pop["optionalHint"])),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.agent_panel.show_extra = !this.agent_panel.show_extra;
+                        cx.notify();
+                    })),
+            );
+            if extra_open {
+                if let Some(inp) = &p.extra_input {
+                    if p.extra_input_index == Some(i) {
+                        extra_sec = extra_sec.child(inp.clone());
+                    }
+                }
+                if !chips.is_empty() {
+                    let mut chip_row = row().flex_wrap().gap(px(6.));
+                    for ch in chips {
+                        let active_chip =
+                            crate::agent_options::token_seq_index(&parsed_tokens, ch.tokens)
+                                .is_some();
+                        let chip_text = ch
+                            .label_key
+                            .and_then(|k| opt_labels[k].as_str())
+                            .unwrap_or(ch.label_literal);
+                        let seq = ch.tokens;
+                        chip_row = chip_row.child(
+                            row()
+                                .id(gpui::SharedString::from(format!("cli-chip-{}", ch.id)))
+                                .h(px(23.))
+                                .px(px(7.))
+                                .gap(px(4.))
+                                .rounded(px(ui::tokens::RADIUS_SEGMENT))
+                                .border_1()
+                                .border_color(if active_chip { t.accent } else { t.card_border })
+                                .bg(if active_chip { t.active } else { t.panel })
+                                .text_color(if active_chip { t.accent } else { t.muted })
+                                .font_family(style::CODE)
+                                .text_size(px(11.))
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    if active_chip {
+                                        s
+                                    } else {
+                                        s.bg(t.hover).text_color(t.text)
+                                    }
+                                })
+                                .child(format!(
+                                    "{} {chip_text}",
+                                    if active_chip { "✓" } else { "+" }
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_agent_chip(i, seq, cx);
+                                })),
+                        );
+                    }
+                    extra_sec = extra_sec.child(chip_row);
                 }
             }
-            if !chips.is_empty() {
-                let mut chip_row = row().flex_wrap().gap(px(6.));
-                for ch in chips {
-                    let active_chip =
-                        crate::agent_options::token_seq_index(&parsed_tokens, ch.tokens).is_some();
-                    let chip_text = ch
-                        .label_key
-                        .and_then(|k| opt_labels[k].as_str())
-                        .unwrap_or(ch.label_literal);
-                    let seq = ch.tokens;
-                    chip_row = chip_row.child(
-                        row()
-                            .id(gpui::SharedString::from(format!("cli-chip-{}", ch.id)))
-                            .h(px(23.))
-                            .px(px(7.))
-                            .gap(px(4.))
-                            .rounded(px(ui::tokens::RADIUS_SEGMENT))
-                            .border_1()
-                            .border_color(if active_chip { t.accent } else { t.card_border })
-                            .bg(if active_chip { t.active } else { t.panel })
-                            .text_color(if active_chip { t.accent } else { t.muted })
-                            .font_family(style::CODE)
-                            .text_size(px(11.))
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                if active_chip {
-                                    s
-                                } else {
-                                    s.bg(t.hover).text_color(t.text)
-                                }
-                            })
-                            .child(format!("{} {chip_text}", if active_chip { "✓" } else { "+" }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_agent_chip(i, seq, cx);
-                            })),
+            if extra_open || has_err_or_warn {
+                for notice in &resolved.notices {
+                    if !extra_open
+                        && notice.level == crate::agent_options::NoticeLevel::Info
+                    {
+                        continue;
+                    }
+                    let (fg, bg) = match notice.level {
+                        crate::agent_options::NoticeLevel::Error => {
+                            (t.remove, ui::mix_color(t.panel, t.remove, 0.12))
+                        }
+                        crate::agent_options::NoticeLevel::Warn => {
+                            (t.yellow, ui::mix_color(t.panel, t.yellow, 0.12))
+                        }
+                        crate::agent_options::NoticeLevel::Info => {
+                            (t.muted, ui::mix_color(t.panel, t.accent, 0.08))
+                        }
+                    };
+                    extra_sec = extra_sec.child(
+                        div()
+                            .px(px(9.))
+                            .py(px(6.))
+                            .rounded(px(ui::tokens::RADIUS_CONTROL))
+                            .bg(bg)
+                            .text_color(fg)
+                            .text_size(px(11.5))
+                            .child(notice_text(notice)),
                     );
                 }
-                extra_sec = extra_sec.child(chip_row);
             }
-            for notice in &resolved.notices {
-                let (fg, bg) = match notice.level {
-                    crate::agent_options::NoticeLevel::Error => {
-                        (t.remove, ui::mix_color(t.panel, t.remove, 0.12))
-                    }
-                    crate::agent_options::NoticeLevel::Warn => {
-                        (t.yellow, ui::mix_color(t.panel, t.yellow, 0.12))
-                    }
-                    crate::agent_options::NoticeLevel::Info => {
-                        (t.muted, ui::mix_color(t.panel, t.accent, 0.08))
-                    }
-                };
-                extra_sec = extra_sec.child(
-                    div()
-                        .px(px(9.))
-                        .py(px(6.))
-                        .rounded(px(ui::tokens::RADIUS_CONTROL))
-                        .bg(bg)
-                        .text_color(fg)
-                        .text_size(px(11.5))
-                        .child(notice_text(notice)),
-                );
-            }
-            card = card.child(extra_sec);
-        }
-        let expanded = p.show_commands || !r.installed;
-        let mut commands = section();
-        let updating = p.update.as_ref().is_some_and(|u| u.index == i);
-        if r.installed {
-            commands = commands.child(
-                row()
-                    .justify_between()
-                    .child(
-                        row()
-                            .id("cli-commands")
-                            .cursor_pointer()
-                            .text_color(t.muted)
-                            .hover(move |s| s.text_color(t.text))
-                            .child(symbol("sessions", 13.))
-                            .child(label(
-                                &pop[if expanded {
-                                    "hideCommands"
-                                } else {
-                                    "showCommands"
-                                }],
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.agent_panel.show_commands = !expanded;
-                                cx.notify();
-                            })),
-                    )
-                    .when(!updating, |d| d.child(self.update_controls(i, cx))),
-            );
-        }
-        if expanded {
+            body = body.child(extra_sec);
+        } else {
             if r.installed {
-                let cmd = resolved.command_preview(r.command);
-                commands = commands
+                let mut facts = column().flex_none().gap_1().text_color(t.muted);
+                if let Some(path) = &r.executable_path {
+                    facts = facts.child(fact("pathLabel").child(copy_row(
+                        "cli-path",
+                        path.clone(),
+                        label(&a["details"]["copyPath"]),
+                    )));
+                }
+                facts = facts.child(
+                    fact("quotaLabel").child(
+                        div()
+                            .id("detail-quota")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(quota.clone())
+                            .tooltip(tip(quota, t)),
+                    ),
+                );
+                body = body.child(facts);
+                let mut launch_sec = section()
                     .child(
                         row()
                             .justify_between()
-                            .child(label(&pop["launchCommandLabel"]))
+                            .child(
+                                div()
+                                    .text_color(t.tertiary)
+                                    .child(label(&pop["launchCommandLabel"])),
+                            )
                             .child(
                                 ui::button(
                                     t,
@@ -1336,7 +1471,7 @@ impl Workbench {
                                 })),
                             ),
                     )
-                    .child(copy("cli-launch", cmd, self.t("copy")));
+                    .child(cmd_box("cli-launch", launch_cmd.clone(), self.t("copy")));
                 if p.show_breakdown {
                     let mut tags = row().flex_wrap().gap(px(5.));
                     for tok in resolved.tokens_with_binary(r.command) {
@@ -1367,30 +1502,170 @@ impl Workbench {
                                 .child(div().text_color(t.text).child(tok.text)),
                         );
                     }
-                    commands = commands.child(tags);
+                    launch_sec = launch_sec.child(tags);
                 }
+                body = body.child(launch_sec);
             }
-            commands = commands
-                .child(label(&a["installCommand"]))
-                .child(copy(
-                    "cli-install",
-                    INSTALL[i].into(),
-                    label(&a["copyInstallCommand"]),
-                ))
-                .child(
-                    div()
-                        .text_color(t.muted)
-                        .child(label(&a["details"]["commandHint"])),
-                );
-        }
-        card = card.child(commands);
-        if r.installed && updating {
-            card = card.child(self.update_controls(i, cx));
+            let install_sec = if r.installed {
+                section()
+            } else {
+                column().flex_none().gap_2()
+            }
+            .child(
+                div()
+                    .text_color(t.tertiary)
+                    .child(label(&a["installCommand"])),
+            )
+            .child(cmd_box(
+                "cli-install",
+                INSTALL[i].into(),
+                label(&a["copyInstallCommand"]),
+            ))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(t.muted)
+                    .child(label(&a["details"]["commandHint"])),
+            );
+            body = body.child(install_sec);
+            if r.installed {
+                let version_note = match &p.versions[i] {
+                    VersionCheck::Checking => label(&a["updates"]["checking"]),
+                    VersionCheck::Failed => label(&a["updates"]["failed"]),
+                    VersionCheck::Ready(latest, _) if update_available => {
+                        label(&a["updates"]["updateAvailable"])
+                            .replace("{{version}}", &version(latest))
+                    }
+                    VersionCheck::Ready(latest, _) => {
+                        label(&a["updates"]["upToDate"]).replace("{{version}}", &version(latest))
+                    }
+                    VersionCheck::Missing => r
+                        .version
+                        .as_deref()
+                        .map(version)
+                        .unwrap_or_else(|| label(&a["unknown"])),
+                };
+                let mut upgrade_sec = section();
+                if task_active {
+                    upgrade_sec = upgrade_sec.child(self.update_controls(i, cx));
+                } else {
+                    upgrade_sec = upgrade_sec.child(
+                        row()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_color(if update_available {
+                                        t.accent
+                                    } else {
+                                        t.tertiary
+                                    })
+                                    .child(version_note),
+                            )
+                            .child(self.update_controls(i, cx)),
+                    );
+                }
+                body = body.child(upgrade_sec);
+            }
         }
         if let Some(e) = &r.error {
-            card = card.child(div().text_color(t.remove).child(e.clone()));
+            body = body.child(div().text_color(t.remove).child(e.clone()));
         }
-        card
+        let footer = ui::modal_footer(t)
+            .flex_none()
+            .justify_between()
+            .gap_3()
+            .when(r.installed, |d| {
+                let cmd_copy = launch_cmd.clone();
+                let copy_key = format!("agent-{i}-footer-launch");
+                let copied = self.copied(&copy_key);
+                d.child(
+                    div()
+                        .id("agent-footer-cmd")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(style::CODE)
+                        .text_size(px(11.5))
+                        .text_color(t.tertiary)
+                        .child(launch_cmd.clone())
+                        .tooltip(tip(launch_cmd.clone(), t)),
+                )
+                .child(
+                    row()
+                        .gap_2()
+                        .flex_none()
+                        .child(
+                            ui::button(
+                                t,
+                                "agent-footer-copy",
+                                ui::ButtonVariant::Secondary,
+                                ui::ControlSize::Regular,
+                                if copied {
+                                    label(&self.labels["common"]["copied"])
+                                } else {
+                                    label(&pop["copyLaunchCommand"])
+                                },
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    cmd_copy.clone(),
+                                ));
+                                this.toast_copied(cx);
+                                this.confirm_copy(copy_key.clone(), cx);
+                            })),
+                        )
+                        .child(
+                            ui::button(
+                                t,
+                                "agent-modal-done",
+                                ui::ButtonVariant::Primary,
+                                ui::ControlSize::Regular,
+                                label(&pop["done"]),
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.close_agent_details(w, cx);
+                            })),
+                        ),
+                )
+            })
+            .when(!r.installed, |d| {
+                d.justify_end().child(
+                    ui::button(
+                        t,
+                        "agent-modal-done",
+                        ui::ButtonVariant::Primary,
+                        ui::ControlSize::Regular,
+                        label(&pop["done"]),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.close_agent_details(w, cx);
+                    })),
+                )
+            });
+        let shell = ui::modal_shell(t, (width - 32.).clamp(280., 540.))
+            .relative()
+            .flex()
+            .flex_col()
+            .max_h(px((height - 32.).max(220.)))
+            .child(header)
+            .children(tabs)
+            .child(body)
+            .child(footer)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        Some(
+            ui::modal_backdrop()
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.close_agent_details(w, cx);
+                    }),
+                )
+                .child(shell),
+        )
     }
 }
 #[test]
@@ -1460,11 +1735,7 @@ impl Workbench {
                                 .filter(|u| u.index == i && u.status == "idle")
                             {
                                 u.choice = Some(j);
-                                this.tools.pref_menu = None;
-                                this.agent_panel.details = Some(i);
-                                this.sync_agent_detail_inputs(i, cx);
-                                this.agent_panel.show_commands = false;
-                                cx.notify();
+                                this.open_agent_details(i, Some(DetailTab::Details), cx);
                             }
                         }))
                     }),

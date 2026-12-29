@@ -855,7 +855,7 @@ impl Workbench {
                     .child(files),
             )
     }
-    fn panel(&self, p: &Pane, r: Rect, workspace: Rect, cx: &Context<Self>) -> impl IntoElement {
+    fn panel(&self, p: &Pane, r: Rect, workspace: Rect, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let id = p.id;
         let count = p.tabs.len();
@@ -1130,7 +1130,12 @@ impl Workbench {
             Preview::Markdown(text, blocks) => content
                 .overflow_hidden()
                 .child(self.markdown_body(tab, text, blocks, r.w, cx)),
-            Preview::Pdf(_) | Preview::Word(_) | Preview::Spreadsheet(_) | Preview::Slides(_) | Preview::Media(_) => content
+            Preview::Word(document) => {
+                let (actions, body) = document.view(tab.id, r.w, false, self, window, cx);
+                tab_bar = tab_bar.child(actions);
+                content.overflow_hidden().child(body)
+            }
+            Preview::Pdf(_) | Preview::Spreadsheet(_) | Preview::Slides(_) | Preview::Media(_) => content
                 .overflow_hidden()
                 .child(self.document_view(tab, r, cx)),
             Preview::NativeText | Preview::Loading => content
@@ -1223,7 +1228,7 @@ impl Render for Workbench {
         let popup = if self.tools.pref_menu == Some("agent-strategies") {
             panel.update.as_ref().map(|update| (update.index, true))
         } else {
-            panel.details.map(|i| (i, false))
+            None
         };
         panel.popup_fade.update(popup, w, cx.reduce_motion());
         self.sync_recording(cx);
@@ -1279,10 +1284,28 @@ impl Render for Workbench {
                 .map(|t| gpui::Focusable::focus_handle(t, cx))
                 .unwrap_or_else(|| self.focus.clone())
         };
-        if self.chrome.close_dialog.is_some() || self.chrome.confirm.is_some() {
+        if let Some(copy) = self
+            .chrome
+            .confirm
+            .as_ref()
+            .and_then(|d| d.copy.as_ref())
+            .filter(|copy| !copy.submitting && self.chrome.close_dialog.is_none())
+        {
+            let name = gpui::Focusable::focus_handle(&copy.name_input, cx);
+            let dest = gpui::Focusable::focus_handle(&copy.dest_input, cx);
+            if !name.is_focused(w) && !dest.is_focused(w) {
+                if copy.source_paths.len() == 1 {
+                    name.focus(w, cx);
+                } else {
+                    dest.focus(w, cx);
+                }
+            }
+        } else if self.chrome.close_dialog.is_some() || self.chrome.confirm.is_some() {
             if !self.focus.is_focused(w) {
                 self.focus.focus(w, cx);
             }
+        } else if let Some(form) = &self.tools.remote_form {
+            form.focus(&self.focus, w, cx);
         } else if self.chrome.commands.popup.is_some() {
             self.command_focus(w, cx);
         } else if let Some(form) = &self.chrome.project_form {
@@ -1307,6 +1330,13 @@ impl Render for Workbench {
             let focus = gpui::Focusable::focus_handle(&q.input, cx);
             if !focus.is_focused(w) {
                 focus.focus(w, cx);
+            }
+        } else if matches!(self.chrome.menu, Some((Popup::Branches { .. }, ..))) {
+            if let Some(picker) = &self.chrome.branch_picker {
+                let focus = gpui::Focusable::focus_handle(&picker.input, cx);
+                if !focus.is_focused(w) {
+                    focus.focus(w, cx);
+                }
             }
         } else if self.chrome.menu.is_some() || self.chrome.links.visible() {
             if !self.focus.is_focused(w) {
@@ -1502,6 +1532,7 @@ impl Render for Workbench {
                         w: right,
                         h: dock_h,
                     },
+                    w,
                     cx,
                 ));
                 root = root.child(self.aux_resize_handle(dock_x, TITLE, dock_h, cx));
@@ -1516,6 +1547,7 @@ impl Render for Workbench {
                         w: main_width - x - INSET,
                         h: bottom,
                     },
+                    w,
                     cx,
                 ));
             }
@@ -1541,7 +1573,7 @@ impl Render for Workbench {
                     h: height - bottom - TITLE - STATUS,
                 };
                 for (id, r) in frame.panes {
-                    root = root.child(self.panel(m.pane(id), r, workspace, cx));
+                    root = root.child(self.panel(m.pane(id), r, workspace, w, cx));
                 }
             }
             if !self.tools.inline_diff {
@@ -1830,7 +1862,8 @@ impl Render for Workbench {
         }
         root = root
             .children(self.ext_modal(w, width, height, cx))
-            .children(self.notification_webhook_modal(w, width, height, cx));
+            .children(self.notification_webhook_modal(w, width, height, cx))
+            .children(self.agent_details_modal(w, width, height, cx));
         self.overlay(root, w, width, height, cx)
             .children(self.onboarding_modal(w, width, height, cx))
             .child(self.toast_layer(cx))

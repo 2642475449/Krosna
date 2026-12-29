@@ -308,14 +308,11 @@ impl Workbench {
 
     fn ensure_launcher_extra_input(&mut self, cx: &mut Context<Self>) {
         let theme = self.theme;
-        let placeholder = self.labels["options"]["extraArgsPlaceholder"]
-            .as_str()
-            .unwrap_or("-c model_reasoning_effort=persistent --enable prevent_idle_sleep")
-            .to_owned();
         let Some(l) = self.chrome.launch.as_mut() else {
             return;
         };
         let agent = l.agent;
+        let placeholder = crate::agent_panel::extra_args_placeholder(&self.labels, agent);
         let initial = agent_pos(agent)
             .and_then(|i| l.extra_drafts[i].clone())
             .unwrap_or_else(|| self.agent_panel.extra_args(agent).to_owned());

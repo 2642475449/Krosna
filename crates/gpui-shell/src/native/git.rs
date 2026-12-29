@@ -1,4 +1,5 @@
 pub mod conflict;
+pub(crate) mod branch;
 pub(super) mod details;
 pub(super) mod log;
 pub(super) mod file_history;
@@ -7,7 +8,7 @@ pub(super) mod history_file;
 mod process;
 #[cfg(test)]
 mod tests;
-use git2::{BranchType, Repository, RepositoryState, Status, StatusOptions};
+use git2::{BranchType, Repository, RepositoryState};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -46,7 +47,12 @@ pub enum Action {
     },
     Create(String),
     Switch(String),
+    Branch(branch::Operation),
     Fetch,
+    AddRemote(String, String),
+    SetRemoteUrl(String, String),
+    SetUpstream(String),
+    Publish(String),
     Pull,
     Push,
     Sync,
@@ -89,7 +95,12 @@ impl Action {
             Self::RebaseAbort => "gitAbortRebase",
             Self::Create(_) => "createBranch",
             Self::Switch(_) => "switchBranch",
-            Self::Fetch => "fetch",
+            Self::Branch(op) => op.kind.label(),
+            Self::Fetch => "gitFetchUpdates",
+            Self::AddRemote(..) => "gitAddRemote",
+            Self::SetRemoteUrl(..) => "gitManageRemote",
+            Self::SetUpstream(_) => "gitSetUpstream",
+            Self::Publish(_) => "gitPublish",
             Self::Pull => "pull",
             Self::Push => "push",
         }
@@ -101,6 +112,8 @@ pub struct Snapshot {
     pub branch: String,
     pub head_oid: Option<git2::Oid>,
     pub branches: Vec<String>,
+    pub tags: Vec<String>,
+    pub tips: std::collections::HashMap<String, git2::Oid>,
     pub history: Vec<(String, String)>,
     pub changes: Vec<Change>,
     pub stats: std::collections::HashMap<(bool, String), (usize, usize)>,
@@ -108,6 +121,9 @@ pub struct Snapshot {
     pub graph_more: bool,
     pub changed_files: usize,
     pub upstream: Option<String>,
+    pub remotes: Vec<(String, String, String)>,
+    pub remote_branches: Vec<String>,
+    pub upstream_matches_head: bool,
     pub ahead: usize,
     pub behind: usize,
     pub blocked: bool,
@@ -255,6 +271,126 @@ fn run_with_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<Stri
         Err(format!("{err}{out}").trim().to_owned())
     }
 }
+const MAX_STATUS_BYTES: usize = 16 * 1024 * 1024;
+
+fn run_status_bytes(dir: &Path) -> Result<Vec<u8>, String> {
+    let mut command = git_command(
+        dir,
+        &["status", "--porcelain=v1", "-z", "-uall", "--no-renames"],
+    );
+    // 后台刷新只读状态，不争用索引锁，避免与外部 Git 操作冲突。
+    command.env("GIT_OPTIONAL_LOCKS", "0");
+    let mut child = command.spawn().map_err(error)?;
+    let read_limited = |mut pipe: Box<dyn Read + Send>, limit: usize| -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        pipe.by_ref()
+            .take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(error)?;
+        let overflow = bytes.len() > limit;
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        if overflow {
+            return Err("git status output too large".into());
+        }
+        Ok(bytes)
+    };
+    let mut err = child.stderr.take().ok_or("stderr")?;
+    let stderr = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = err.by_ref().take(256 * 1024).read_to_end(&mut bytes);
+        let _ = std::io::copy(&mut err, &mut std::io::sink());
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let out = read_limited(
+        Box::new(child.stdout.take().ok_or("stdout")?),
+        MAX_STATUS_BYTES,
+    );
+    let status = child.wait().map_err(error)?;
+    let err = stderr.join().map_err(|_| "stderr")?;
+    let out = out?;
+    if status.success() {
+        Ok(out)
+    } else {
+        Err(if err.trim().is_empty() {
+            String::from_utf8_lossy(&out).trim().to_owned()
+        } else {
+            err.trim().to_owned()
+        })
+    }
+}
+
+fn parse_porcelain_status(data: &[u8]) -> Result<(Vec<Change>, usize, bool), String> {
+    let mut changes = Vec::new();
+    let mut changed_files = 0usize;
+    let mut blocked = false;
+    let mut parts = data.split(|&b| b == 0);
+    while let Some(entry) = parts.next() {
+        if entry.is_empty() {
+            continue;
+        }
+        if entry.len() < 4 || entry[2] != b' ' {
+            return Err("Invalid git status output".into());
+        }
+        let (x, y) = (entry[0], entry[1]);
+        let path = std::str::from_utf8(&entry[3..])
+            .map_err(|_| "UTF-8".to_owned())?
+            .to_owned();
+        if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+            let _ = parts.next();
+        }
+        if (x, y) == (b'!', b'!') {
+            continue;
+        }
+        if (x, y) == (b'?', b'?') {
+            changed_files += 1;
+            changes.push(Change {
+                path,
+                staged: false,
+                code: 'A',
+            });
+            continue;
+        }
+        if matches!((x, y), (b'U', _) | (_, b'U') | (b'D', b'D') | (b'A', b'A')) {
+            changed_files += 1;
+            blocked = true;
+            changes.push(Change {
+                path,
+                staged: false,
+                code: 'U',
+            });
+            continue;
+        }
+        let map_code = |byte: u8| match byte {
+            b'A' | b'C' => Some('A'),
+            b'D' => Some('D'),
+            b'M' => Some('M'),
+            b'R' => Some('R'),
+            b'T' => Some('T'),
+            _ => None,
+        };
+        let staged_code = map_code(x);
+        let worktree_code = map_code(y);
+        if staged_code.is_some() || worktree_code.is_some() {
+            changed_files += 1;
+            if let Some(code) = staged_code {
+                changes.push(Change {
+                    path: path.clone(),
+                    staged: true,
+                    code,
+                });
+            }
+            if let Some(code) = worktree_code {
+                changes.push(Change {
+                    path,
+                    staged: false,
+                    code,
+                });
+            }
+        }
+    }
+    Ok((changes, changed_files, blocked))
+}
+
 pub fn inspect(path: &Path) -> Result<Snapshot, String> {
     inspect_inner(path, false)
 }
@@ -289,51 +425,13 @@ fn inspect_inner(path: &Path, details: bool) -> Result<Snapshot, String> {
         blocked: repo.state() != RepositoryState::Clean,
         ..Default::default()
     };
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(false);
-    for entry in repo.statuses(Some(&mut opts)).map_err(error)?.iter() {
-        let status = entry.status();
-        let path = entry.path().ok_or("UTF-8")?.to_owned();
-        s.changed_files += 1;
-        if status.is_conflicted() {
-            s.blocked = true;
-            s.changes.push(Change {
-                path,
-                staged: false,
-                code: 'U',
-            });
-            continue;
-        }
-        for (staged, flags) in [
-            (
-                true,
-                [
-                    Status::INDEX_NEW,
-                    Status::INDEX_DELETED,
-                    Status::INDEX_MODIFIED,
-                    Status::INDEX_TYPECHANGE,
-                ],
-            ),
-            (
-                false,
-                [
-                    Status::WT_NEW,
-                    Status::WT_DELETED,
-                    Status::WT_MODIFIED,
-                    Status::WT_TYPECHANGE,
-                ],
-            ),
-        ] {
-            if let Some(i) = flags.iter().position(|flag| status.intersects(*flag)) {
-                s.changes.push(Change {
-                    path: path.clone(),
-                    staged,
-                    code: ['A', 'D', 'M', 'T'][i],
-                });
-            }
-        }
+    // 统一使用 git CLI 查询状态，避免 libgit2 在大小写不敏感索引场景下误报删除。
+    let status_bytes = run_status_bytes(&s.root)?;
+    let (changes, changed_files, has_conflicts) = parse_porcelain_status(&status_bytes)?;
+    s.changes = changes;
+    s.changed_files = changed_files;
+    if has_conflicts {
+        s.blocked = true;
     }
     for branch in repo.branches(Some(BranchType::Local)).map_err(error)? {
         let (b, _) = branch.map_err(error)?;
@@ -341,6 +439,7 @@ fn inspect_inner(path: &Path, details: bool) -> Result<Snapshot, String> {
             if let Ok(u) = b.upstream() {
                 s.upstream = u.name().ok().flatten().map(str::to_owned);
                 if let (Some(local), Some(remote)) = (b.get().target(), u.get().target()) {
+                    s.upstream_matches_head = local == remote;
                     if let Ok((ahead, behind)) = repo.graph_ahead_behind(local, remote) {
                         s.ahead = ahead;
                         s.behind = behind;
@@ -349,10 +448,33 @@ fn inspect_inner(path: &Path, details: bool) -> Result<Snapshot, String> {
             }
         }
         if let Some(name) = b.name().map_err(error)? {
+            if let Some(oid) = b.get().target() {
+                s.tips.insert(format!("refs/heads/{name}"), oid);
+            }
             s.branches.push(name.into())
         }
     }
     s.branches.sort();
+    if let Ok(names) = repo.remotes() {
+        for name in names.iter().flatten() {
+            let Ok(remote) = repo.find_remote(name) else { continue };
+            let url = remote.url().unwrap_or_default();
+            s.remotes.push((name.into(), url.into(), remote.pushurl().unwrap_or(url).into()));
+        }
+    }
+    // 状态栏也能打开分支选择器，轻量快照同样需要远程引用和标签。
+    for (prefix, names) in [("refs/remotes/", &mut s.remote_branches), ("refs/tags/", &mut s.tags)] {
+        for reference in repo.references_glob(&format!("{prefix}*")).map_err(error)? {
+            let reference = reference.map_err(error)?;
+            if let (Some(full), Some(oid)) = (reference.name(), reference.target()) {
+                if let Some(name) = full.strip_prefix(prefix) {
+                    names.push(name.to_owned());
+                    s.tips.insert(full.to_owned(), oid);
+                }
+            }
+        }
+        names.sort();
+    }
     if head.is_some() {
         let head_oid = head.as_ref().and_then(|h| h.target());
         let (history, graph, more) = collect_graph(&repo, &s.branch, head_oid, GRAPH_PAGE_SIZE)?;
@@ -399,6 +521,7 @@ fn inspect_inner(path: &Path, details: bool) -> Result<Snapshot, String> {
         }
     }
     (&s.root, &s.branch, &s.target, head.and_then(|h| h.target())).hash(&mut stamp);
+    s.remotes.hash(&mut stamp);
     for entry in index.iter() {
         (entry.path, entry.mode, entry.id).hash(&mut stamp);
     }
@@ -525,6 +648,13 @@ pub fn workflow(
     (result, remote.err().map(|e| (created, e)))
 }
 
+pub(super) fn valid_remote(name: &str, url: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && !name.contains('\0')
+        && git2::Remote::is_valid_name(name)
+        && !url.is_empty() && !url.starts_with('-') && !url.contains(['\r', '\n', '\0'])
+        && !url.split_once("::").is_some_and(|(prefix, _)| !prefix.contains(['/', ':']))
+}
+
 pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, String> {
     if matches!(action, Action::Init) {
         return run(path, &["init"]);
@@ -578,6 +708,9 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
         {
             return Err("dirty".into());
         }
+        if let Action::Branch(op) = action {
+            return op.execute(&repo, &now);
+        }
         if let Action::Toggle(c) = action {
             if !now.changes.contains(c) {
                 return Err("stale".into());
@@ -611,11 +744,45 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
                 return Err("stale".into());
             }
         }
+        match action {
+            Action::AddRemote(name, url) | Action::SetRemoteUrl(name, url) => {
+                if !valid_remote(name, url) {
+                    return Err("gitInvalidRemote".into());
+                }
+                let op = if matches!(action, Action::AddRemote(..)) { "add" } else { "set-url" };
+                return run(dir, &["remote", op, "--", name, url]);
+            }
+            Action::SetUpstream(_) | Action::Publish(_) => {
+                let head = repo.head().map_err(|_| "gitConnectRemoteDetached")?;
+                if !head.is_branch() || head.shorthand() != Some(&now.branch) {
+                    return Err("gitConnectRemoteDetached".into());
+                }
+                if let Action::SetUpstream(name) = action {
+                    let reference = format!("refs/remotes/{name}");
+                    let upstream = repo.find_reference(&reference).map_err(|_| "stale")?;
+                    if upstream.symbolic_target().is_some() {
+                        return Err("stale".into());
+                    }
+                    return run(dir, &["branch", &format!("--set-upstream-to={reference}"), "--", &now.branch]);
+                }
+                if let Action::Publish(name) = action {
+                    let (_, _, push_url) = now.remotes.iter().find(|r| &r.0 == name).ok_or("stale")?;
+                    let urls = run(dir, &["remote", "get-url", "--push", "--all", "--", name])?;
+                    if urls.lines().collect::<Vec<_>>() != [push_url.as_str()] {
+                        return Err("gitPushTargetChanged".into());
+                    }
+                    let branch = format!("refs/heads/{}", now.branch);
+                    return run(dir, &["push", "--set-upstream", "--", name, &format!("{branch}:{branch}")]);
+                }
+            }
+            _ => {}
+        }
         target = now.target;
         upstream_ref = now.upstream_ref;
     }
     match action {
-        Action::Resolve(..) => Err("stale".into()),
+        Action::Branch(_) | Action::Resolve(..) | Action::AddRemote(..) | Action::SetRemoteUrl(..)
+        | Action::SetUpstream(_) | Action::Publish(_) => Err("stale".into()),
         Action::Init | Action::Refresh => Ok(String::new()),
         Action::Toggle(c) => {
             if c.staged {

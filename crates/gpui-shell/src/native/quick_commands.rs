@@ -1021,7 +1021,6 @@ impl Workbench {
                     let highlighted = i == self.chrome.commands.index;
                     let id = c.id.clone();
                     let edit = c.clone();
-                    let run = c.clone();
                     let kind_prefix = if c.action == "agent-prompt" {
                         match agent(&c) {
                             Some(a) => format!("{} · {} · ", self.qc("actionAgent"), a.name()),
@@ -1091,15 +1090,6 @@ impl Workbench {
                             .child(
                                 super::ui::row()
                                     .gap(px(2.))
-                                    .child(
-                                        ui::icon_button(t, ("run-command", i), ControlSize::IconSm, symbol("play", 13.))
-                                            .when(!highlighted, |d| d.invisible())
-                                            .tooltip(tip(format!("{} · Ctrl+Enter", self.t("runCommand")), t))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.run_command(run.clone(), cx);
-                                            })),
-                                    )
                                     .child(
                                         super::ui::row()
                                             .id(("edit-command", i))

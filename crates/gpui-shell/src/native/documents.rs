@@ -211,9 +211,6 @@ impl Workbench {
         if let Preview::Media(item) = &tab.preview {
             return item.view(id, area, self);
         }
-        if let Preview::Word(document) = &tab.preview {
-            return document.view(id, width, self);
-        }
         if let Preview::Spreadsheet(book) = &tab.preview {
             return book.view(id, t);
         }

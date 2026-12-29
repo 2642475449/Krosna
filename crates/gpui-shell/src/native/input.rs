@@ -374,6 +374,9 @@ impl Input {
         self.follow_caret.set(false);
         cx.notify();
     }
+    pub(super) fn select_prefix(&mut self, end: usize) {
+        self.buffer.selection = 0..self.buffer.value.floor_char_boundary(end);
+    }
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.buffer.selection = 0..self.buffer.value.len();
         cx.notify();
