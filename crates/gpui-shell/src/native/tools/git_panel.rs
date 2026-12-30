@@ -98,7 +98,8 @@ impl Workbench {
             Some(description),
             cancel,
             label,
-            if matches!(&action, Action::Branch(op) if matches!(op.kind, git::branch::Kind::Delete)) {
+            if matches!(&action, Action::RemoveTree(_))
+                || matches!(&action, Action::Branch(op) if matches!(op.kind, git::branch::Kind::Delete)) {
                 crate::confirm::ConfirmTone::Danger
             } else {
                 crate::confirm::ConfirmTone::Primary
@@ -347,6 +348,11 @@ impl Workbench {
                             if let Action::Branch(ref op) = action {
                                 if op.update_favorites(&mut this.project.model.favorite_branches) {
                                     this.changed(cx);
+                                }
+                                if let git::branch::Kind::Worktree { path, open: true, .. } = &op.kind {
+                                    this.open_project(path.clone(), cx);
+                                    cx.notify();
+                                    return;
                                 }
                             }
                             let submitted = match action {

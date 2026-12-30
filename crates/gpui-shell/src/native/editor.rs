@@ -231,6 +231,10 @@ impl Drop for Editor {
     }
 }
 impl Editor {
+    pub(super) fn request_focus(&mut self) {
+        self.focus = true;
+    }
+
     pub(super) fn close(&mut self) {
         if self.closing {
             return;
@@ -389,13 +393,13 @@ impl Workbench {
                                 column,
                                 read_only,
                                 cursor_count,
-                                chars, crlf, tab_size, insert_spaces,
+                                chars, selected, complete, crlf, tab_size, insert_spaces,
                             } => {
                                 ed.dirty = dirty;
                                 ed.read_only = read_only;
                                 ed.position = Some((line, column));
                                 ed.stats = Some(crate::status_bar::Stats {
-                                    chars, crlf, read_only, indent: Some((insert_spaces, tab_size)),
+                                    chars, selected, complete, crlf, read_only, indent: Some((insert_spaces, tab_size)),
                                 });
                                 ed.blame.single = cursor_count == 1;
                                 ed.sync_blame(epoch, cx);
@@ -417,7 +421,9 @@ impl Workbench {
                                 ed.saved = true;
                                 DIRTY.lock().remove(&path);
                                 ed.error = None;
-                                if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
+                                if path.extension().is_some_and(|ext| {
+                                    ["svg", "md", "markdown"].iter().any(|s| ext.eq_ignore_ascii_case(s))
+                                }) {
                                     this.load_file(path.clone(), cx);
                                 }
                             }
@@ -532,11 +538,19 @@ impl Workbench {
                         }
                     }
                 }
-                if ed.close_tab.is_none() && this.editors.exit.is_none()
-                    && this.project.model.panes.iter().any(|p| p.tabs.iter().any(|t|
-                        t.path.as_ref() == Some(&path) && matches!(t.preview, model::Preview::Markdown(..))))
-                {
-                    this.load_file(path.clone(), cx);
+                if ed.close_tab.is_none() && this.editors.exit.is_none() {
+                    let mut reload = false;
+                    for tab in this.project.model.panes.iter().flat_map(|p| &p.tabs) {
+                        if tab.path.as_ref() == Some(&path)
+                            && matches!(tab.preview, model::Preview::Markdown(..))
+                        {
+                            this.tools.markdown.remove(&tab.id);
+                            reload = true;
+                        }
+                    }
+                    if reload {
+                        this.load_file(path.clone(), cx);
+                    }
                 }
                 drop(ed);
                 if this.editors.exit.is_some() && !this.drain_editors() {
@@ -593,9 +607,18 @@ impl Workbench {
         m.close(id, i);
         self.changed(cx)
     }
+    pub(super) fn editor_children_visible(&self) -> bool {
+        editor_children_visible(
+            &self.chrome,
+            self.tools.page.is_some(),
+            self.tools.inline_diff,
+            self.onboarding.open,
+        )
+    }
+
     pub(super) fn sync_editors(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        // 隐藏子窗口不会自动转交 Win32 键盘焦点，菜单打开时交还给当前工作台。
-        if self.chrome.menu.is_some() {
+        // 隐藏子窗口不会自动转交 Win32 键盘焦点，菜单或引导打开时交还给当前工作台。
+        if self.chrome.menu.is_some() || self.onboarding.open {
             use windows::Win32::UI::{
                 Input::KeyboardAndMouse::{GetFocus, SetFocus},
                 WindowsAndMessaging::IsChild,
@@ -631,9 +654,7 @@ impl Workbench {
             .frame(width - right, height - bottom, m.sidebar.then_some(m.width));
         let mut visible = HashMap::<PathBuf, (usize, Rect)>::new();
         let mut copies = HashMap::new();
-        let show = self.tools.page.is_none()
-            && !self.tools.inline_diff
-            && !editor_obscures_overlay(&self.chrome);
+        let show = self.editor_children_visible();
         let active = m.pane(m.active).tab().path.clone();
         let open: HashSet<_> = m
             .panes
@@ -649,6 +670,10 @@ impl Workbench {
                     let r = if let model::Preview::Image(pic) = &tab.preview {
                         let Some(source) = pic.editor_rect(r) else { continue };
                         source
+                    } else if matches!(tab.preview, model::Preview::Markdown(..))
+                        && self.tools.markdown.get(&tab.id).is_some_and(|state| state.split())
+                    {
+                        Rect { w: r.w * 0.5, ..r }
                     } else {
                         r
                     };
@@ -758,7 +783,26 @@ impl Workbench {
     }
 }
 // 原生子窗口位于 GPUI 绘制层之上。退出确认时标签仍在，需阻止重建编辑器和分屏副本。
-pub(super) fn editor_obscures_overlay(chrome: &super::shell::Chrome) -> bool {
+pub(super) fn editor_children_visible(
+    chrome: &super::shell::Chrome,
+    page_open: bool,
+    inline_diff: bool,
+    onboarding_open: bool,
+) -> bool {
+    !onboarding_open && !page_open && !inline_diff && !editor_obscures_overlay(chrome)
+}
+
+#[test]
+fn onboarding_hides_editor_children_until_skipped() {
+    let chrome = super::shell::Chrome::default();
+    let mut onboarding = super::onboarding::OnboardingState::default();
+    onboarding.hydrate(false);
+    assert!(!editor_children_visible(&chrome, false, false, onboarding.open));
+    onboarding.hydrate(true);
+    assert!(editor_children_visible(&chrome, false, false, onboarding.open));
+}
+
+fn editor_obscures_overlay(chrome: &super::shell::Chrome) -> bool {
     chrome.close_dialog.is_some()
         || chrome.confirm.is_some()
         || chrome.project_open.is_some()

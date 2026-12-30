@@ -898,6 +898,8 @@ fn main() -> std::io::Result<()> {
                 cx.new(move |cx| {
                     let mut this = Workbench::new(root, database, w, cx);
                     if !initial_files.is_empty() {
+                        // 指定文件的临时预览直接进入编辑器，不影响正式库的首次引导。
+                        this.onboarding.hydrate(true);
                         this.project.model.sidebar = false;
                         for path in initial_files {
                             this.file(path, cx);

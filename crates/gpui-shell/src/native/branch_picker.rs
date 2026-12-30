@@ -1,4 +1,5 @@
 //! 分支选择器。两处触发器共享搜索、目录展开和命令处理。
+mod worktrees;
 use crate::{
     git::{
         self,
@@ -11,11 +12,13 @@ use crate::{
     ui::{self, tokens, ControlSize},
     Workbench,
 };
+use git::worktree::Tree;
 use gpui::{
     div, prelude::*, px, uniform_list, App, Context, Div, Entity, KeyDownEvent, ScrollStrategy,
     Stateful, UniformListScrollHandle, Window,
 };
 use std::collections::{BTreeMap, BTreeSet};
+pub(super) use worktrees::smoke_worktrees;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Group {
@@ -47,6 +50,7 @@ type Folders = BTreeSet<(Group, String)>;
 enum Mode {
     Browse,
     More(String),
+    TreeMore(Tree),
     Create,
     Rename(String),
     Worktree(Option<String>),
@@ -60,7 +64,7 @@ impl Mode {
             Self::Worktree(_) => "branchWorktree",
             Self::Checkout(Group::Tags, _) => "branchFromTag",
             Self::Checkout(..) => "gitCheckoutRemoteBranch",
-            Self::More(_) => "branchMore",
+            Self::More(_) | Self::TreeMore(_) => "branchMore",
             Self::Browse => "gitBranchSearchPlaceholder",
         }
     }
@@ -72,10 +76,14 @@ enum Row {
     Edit(Mode),
     Delete(String),
     Merge(String),
+    Tree(Tree),
+    Copy(&'static str, String),
+    Remove(Tree),
     Submit,
     Empty,
 }
 pub(super) struct Picker {
+    trees: Option<worktrees::State>,
     input: Entity<Input>,
     open: Folders,
     mode: Mode,
@@ -85,17 +93,17 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    pub(super) fn directory(&self) -> Option<&Entity<Input>> {
+        self.trees.as_ref()?.directory.as_ref()
+    }
+
     pub(super) fn visible_input(&self) -> Option<&Entity<Input>> {
-        (!matches!(self.mode, Mode::More(_))).then_some(&self.input)
+        (!matches!(self.mode, Mode::More(_) | Mode::TreeMore(_))).then_some(&self.input)
     }
 }
 
 fn open_path(name: &str) -> Folders {
-    let mut open = Folders::from([
-        (Group::Local, String::new()),
-        (Group::Remote, String::new()),
-        (Group::Stars, String::new()),
-    ]);
+    let mut open = Folders::from([(Group::Local, String::new()), (Group::Stars, String::new())]);
     for (i, _) in name.match_indices('/') {
         open.insert((Group::Local, name[..i].to_owned()));
     }
@@ -214,6 +222,7 @@ impl Workbench {
         })
         .detach();
         self.chrome.branch_picker = Some(Picker {
+            trees: None,
             input,
             open: open_path(current),
             mode: Mode::Browse,
@@ -228,6 +237,8 @@ impl Workbench {
             return vec![];
         };
         match &p.mode {
+            Mode::Browse if p.trees.is_some() => self.tree_rows(p, repo, cx),
+            Mode::TreeMore(tree) => worktrees::actions(tree, repo),
             Mode::Browse => browse_rows(
                 repo,
                 &self.project.model.favorite_branches,
@@ -249,14 +260,27 @@ impl Workbench {
     }
 
     fn picker_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        let placeholder = self.t(if mode == Mode::Browse {
+        let placeholder = self.t(if mode == Mode::Browse && self.tree_picker_open() {
+            "treeSearch"
+        } else if mode == Mode::Browse {
             "gitBranchSearchPlaceholder"
         } else {
             "gitBranchNamePlaceholder"
         });
+        let directory = (self.tree_picker_open() && matches!(mode, Mode::Worktree(_))).then(|| {
+            cx.new(|cx| {
+                let mut field = Input::new(self.theme, "", cx);
+                field.placeholder = self.t("treeDirectory");
+                field.height = Some(30.);
+                field
+            })
+        });
         let Some(p) = &mut self.chrome.branch_picker else {
             return;
         };
+        if let Some(trees) = &mut p.trees {
+            trees.directory = directory;
+        }
         if p.mode == Mode::Browse {
             p.query = p.input.read(cx).text();
         }
@@ -326,8 +350,14 @@ impl Workbench {
                         format!("{n} → {name}"),
                     ),
                     Mode::Worktree(base) => {
-                        let path =
-                            git::branch::worktree_path(repo, &name).ok_or("branchPathTaken")?;
+                        let directory =
+                            p.directory().map(|d| d.read(cx).text()).unwrap_or_default();
+                        let path = if directory.trim().is_empty() {
+                            git::branch::worktree_path(repo, &name)
+                        } else {
+                            git::branch::sibling_path(repo, directory.trim())
+                        }
+                        .ok_or("branchPathTaken")?;
                         let source = base
                             .as_ref()
                             .map_or_else(|| "HEAD".into(), |n| format!("refs/heads/{n}"));
@@ -336,7 +366,15 @@ impl Workbench {
                             base.as_ref().unwrap_or(&repo.branch),
                             path.display()
                         );
-                        op(source, Kind::Worktree { name, path }, detail)
+                        op(
+                            source,
+                            Kind::Worktree {
+                                name,
+                                path,
+                                open: p.trees.is_some(),
+                            },
+                            detail,
+                        )
                     }
                     _ => Err("stale"),
                 }
@@ -359,6 +397,12 @@ impl Workbench {
                     cx.notify();
                 }
             }
+            Row::Tree(tree) => self.pick_tree(tree, cx),
+            Row::Copy(_, value) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value));
+                self.chrome.menu = None;
+                self.toast(ui::Toast::Success, self.t("treeCopied"), cx);
+            }
             Row::Edit(mode) => self.picker_mode(mode, cx),
             Row::Branch(group, n, _) if group != Group::Local => {
                 self.picker_mode(Mode::Checkout(group, n), cx)
@@ -369,6 +413,7 @@ impl Workbench {
             }
             Row::Empty => {}
             _ if self.tools.git_busy => self.toast(ui::Toast::Info, self.t("loading"), cx),
+            Row::Remove(tree) => self.remove_tree(tree, w, cx),
             _ => match self.branch_submit(row, cx) {
                 Ok((action, detail)) => {
                     self.chrome.menu = None;
@@ -388,10 +433,24 @@ impl Workbench {
         let Some(p) = &self.chrome.branch_picker else {
             return;
         };
-        if p.input.read(cx).composing() {
+        if p.input.read(cx).composing() || p.directory().is_some_and(|d| d.read(cx).composing()) {
             return;
         }
         let k = e.keystroke.key.as_str();
+        if k == "tab" {
+            if let Some(dir) = p.directory() {
+                use gpui::Focusable;
+                let next = if dir.focus_handle(cx).is_focused(w) {
+                    &p.input
+                } else {
+                    dir
+                };
+                next.focus_handle(cx).focus(w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+        }
         match k {
             "escape" if p.mode != Mode::Browse => self.picker_mode(Mode::Browse, cx),
             "escape" if !p.input.read(cx).text().is_empty() => {
@@ -454,7 +513,7 @@ impl Workbench {
             .branch_picker
             .as_ref()
             .expect("active branch picker");
-        let mut item = if matches!(row, Row::Delete(_)) {
+        let mut item = if matches!(row, Row::Delete(_) | Row::Remove(_)) {
             ui::danger_menu_item(t, ("branch-item", i))
         } else {
             ui::menu_item_with_disabled(t, ("branch-item", i), matches!(row, Row::Empty))
@@ -612,8 +671,16 @@ impl Workbench {
                     text,
                 )
             }
+            Row::Tree(tree) => {
+                item = self.tree_item(item, i, tree, p, cx);
+                ("", String::new())
+            }
+            Row::Copy(label, _) => ("copy", self.t(label)),
+            Row::Remove(tree) => ("trash", self.t(tree.remove_label())),
             Row::Merge(_) => ("git", self.t("gitMergeBranch")),
             Row::Delete(_) => ("trash", self.t("gitDeleteBranch")),
+            Row::Submit if p.trees.is_some() => ("check", self.t("treeCreateSwitch")),
+            Row::Empty if p.trees.is_some() => ("search", self.t("treeEmpty")),
             Row::Submit => ("check", self.t(p.mode.label())),
             Row::Empty => ("search", self.t("gitBranchNoMatch")),
         };
@@ -637,8 +704,19 @@ impl Workbench {
     ) -> Option<Stateful<Div>> {
         let p = self.chrome.branch_picker.as_ref()?;
         let rows = self.branch_rows(cx);
-        let width = 320f32.min((w - 12.).max(1.));
-        let (height, bottom) = Self::branch_menu_layout(rows.len(), h, above);
+        let trees = p.trees.is_some() && p.mode == Mode::Browse;
+        let width = (if p.trees.is_some() { 420f32 } else { 320f32 }).min((w - 12.).max(1.));
+        let (mut height, bottom) = Self::branch_menu_layout(rows.len(), h, above);
+        if trees || p.directory().is_some() {
+            let extra = if trees {
+                36. + rows.len() as f32 * (32. - tokens::MENU_ITEM_H)
+            } else {
+                35.
+            };
+            height = (height + extra)
+                .min((h - crate::layout::STATUS - 10.).max(1.))
+                .min(crate::shell::BRANCH_MENU_MAX_HEIGHT);
+        }
         let t = self.theme;
         let top = bottom
             .map_or(y.min(h - height - 6.), |b| h - height - b)
@@ -661,10 +739,35 @@ impl Workbench {
             );
         }
         head = match &p.mode {
+            Mode::TreeMore(tree) => head.child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .child(tree.path.display().to_string()),
+            ),
             Mode::More(n) => head.child(div().flex_1().truncate().child(n.clone())),
             _ => head.child(div().flex_1().min_w_0().child(p.input.clone())),
         };
+        if trees && !p.input.read(cx).text().is_empty() {
+            head = head.child(
+                ui::icon_button(t, "tree-clear", ControlSize::IconSm, symbol("close", 14.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(p) = &this.chrome.branch_picker {
+                            p.input.update(cx, |field, cx| field.set("", cx));
+                        }
+                    })),
+            );
+        }
         menu = menu.child(head);
+        if let Some(directory) = p.directory() {
+            menu = menu.child(
+                ui::row()
+                    .pl(px(30.))
+                    .pr(px(3.))
+                    .h(px(30.))
+                    .child(div().flex_1().min_w_0().child(directory.clone())),
+            );
+        }
         if !rows.is_empty() {
             let list = uniform_list(
                 "branch-list",
@@ -679,6 +782,19 @@ impl Workbench {
             .flex_1()
             .min_h_0();
             menu = menu.child(list);
+        }
+        if trees {
+            menu = menu.child(
+                ui::menu_item(t, "tree-new")
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(t.card_border)
+                    .child(symbol("plus", 14.))
+                    .child(self.t("branchWorktree"))
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.picker_mode(Mode::Worktree(None), cx)),
+                    ),
+            );
         }
         Some(menu)
     }
@@ -703,6 +819,11 @@ mod tests {
         let rows = browse_rows(&repo, &stars, &open, "");
         assert!(rows.contains(&Row::Folder(Group::Stars, String::new(), 1)));
         assert!(rows.contains(&Row::Folder(Group::Remote, String::new(), 1)));
+        let origin = Row::Folder(Group::Remote, "origin".into(), 2);
+        assert!(!rows.contains(&origin));
+        let mut expanded = open.clone();
+        expanded.insert((Group::Remote, String::new()));
+        assert!(browse_rows(&repo, &stars, &expanded, "").contains(&origin));
         assert!(rows.contains(&Row::Branch(Group::Local, current.into(), false)));
         assert!(!rows.contains(&Row::Branch(Group::Local, "release/v1".into(), false)));
         assert!(!rows

@@ -1,5 +1,6 @@
 pub mod conflict;
 pub(crate) mod branch;
+pub(crate) mod worktree;
 pub(super) mod details;
 pub(super) mod log;
 pub(super) mod file_history;
@@ -48,6 +49,7 @@ pub enum Action {
     Create(String),
     Switch(String),
     Branch(branch::Operation),
+    RemoveTree(worktree::Tree),
     Fetch,
     AddRemote(String, String),
     SetRemoteUrl(String, String),
@@ -96,6 +98,7 @@ impl Action {
             Self::Create(_) => "createBranch",
             Self::Switch(_) => "switchBranch",
             Self::Branch(op) => op.kind.label(),
+            Self::RemoveTree(tree) => tree.remove_label(),
             Self::Fetch => "gitFetchUpdates",
             Self::AddRemote(..) => "gitAddRemote",
             Self::SetRemoteUrl(..) => "gitManageRemote",
@@ -112,7 +115,7 @@ pub struct Snapshot {
     pub branch: String,
     pub head_oid: Option<git2::Oid>,
     pub branches: Vec<String>,
-    pub worktrees: Vec<PathBuf>,
+    pub worktrees: Vec<worktree::Tree>,
     pub tags: Vec<String>,
     pub tips: std::collections::HashMap<String, git2::Oid>,
     pub history: Vec<(String, String)>,
@@ -428,12 +431,9 @@ fn inspect_inner(path: &Path, details: bool) -> Result<Snapshot, String> {
     };
     // 统一使用 git CLI 查询状态，避免 libgit2 在大小写不敏感索引场景下误报删除。
     if repo.is_worktree() || repo.worktrees().is_ok_and(|trees| !trees.is_empty()) {
-        // 使用 NUL 分隔以保留路径中的空格与非 ASCII 字符。首项为主工作树。
-        if let Ok(list) = run(&s.root, &["worktree", "list", "--porcelain", "-z"]) {
-            s.worktrees = list.split_terminator("\0\0")
-                .filter_map(|record| record.split('\0').next()?.strip_prefix("worktree "))
-                .map(PathBuf::from).filter(|p| p.is_dir()).collect();
-        }
+        s.worktrees = worktree::list(&s.root).unwrap_or_default();
+    } else {
+        s.worktrees.push(worktree::Tree::main(&s));
     }
     let status_bytes = run_status_bytes(&s.root)?;
     let (changes, changed_files, has_conflicts) = parse_porcelain_status(&status_bytes)?;
@@ -717,6 +717,9 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
         {
             return Err("dirty".into());
         }
+        if let Action::RemoveTree(tree) = action {
+            return tree.remove(&now);
+        }
         if let Action::Branch(op) = action {
             return op.execute(&repo, &now);
         }
@@ -790,7 +793,7 @@ pub fn execute(path: &Path, action: &Action, expected: &str) -> Result<String, S
         upstream_ref = now.upstream_ref;
     }
     match action {
-        Action::Branch(_) | Action::Resolve(..) | Action::AddRemote(..) | Action::SetRemoteUrl(..)
+        Action::RemoveTree(_) | Action::Branch(_) | Action::Resolve(..) | Action::AddRemote(..) | Action::SetRemoteUrl(..)
         | Action::SetUpstream(_) | Action::Publish(_) => Err("stale".into()),
         Action::Init | Action::Refresh => Ok(String::new()),
         Action::Toggle(c) => {

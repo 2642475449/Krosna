@@ -449,7 +449,7 @@ impl Docks {
     }
 }
 
-fn is_html(path: Option<&Path>) -> bool {
+pub(super) fn is_html(path: Option<&Path>) -> bool {
     path.and_then(|p| p.extension())
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
@@ -462,6 +462,19 @@ fn file_title(path: Option<&Path>) -> String {
 }
 
 impl Workbench {
+    pub(super) fn browser_button(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        path: &Path,
+        size: ControlSize,
+    ) -> gpui::Stateful<Div> {
+        let path = path.to_owned();
+        ui::icon_button(self.theme, id, size, symbol("globe", 15.))
+            .flex_none()
+            .tooltip(tip(self.t("openInBrowser"), self.theme))
+            .on_click(move |_, _, cx| cx.open_with_system(&path))
+    }
+
     pub(crate) fn aux_label(&self, key: &str) -> String {
         self.labels["auxiliaryDock"][key]
             .as_str()
@@ -1164,7 +1177,6 @@ impl Workbench {
             if let AuxContent::File(file) = &active_tab.content {
                 if let Some(path) = file.path.clone() {
                     let tab_id = active_tab.id;
-                    let path_browser = path.clone();
                     let path_assoc = path.clone();
                     bar = bar.child(
                         row()
@@ -1172,18 +1184,7 @@ impl Workbench {
                             .pr_1()
                             .gap(px(2.))
                             .when(is_html(Some(&path)), |d| {
-                                d.child(
-                                    ui::icon_button(
-                                        t,
-                                        "aux-file-browser",
-                                        ControlSize::IconSm,
-                                        symbol("globe", 13.),
-                                    )
-                                    .tooltip(tip(self.t("openInAssociatedApp"), t))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.open_with_system(&path_browser);
-                                    })),
-                                )
+                                d.child(self.browser_button("aux-file-browser", &path, ControlSize::IconSm))
                             })
                             .child(
                                 ui::icon_button(
@@ -1275,7 +1276,7 @@ impl Workbench {
                         .min_h_0()
                         .overflow_hidden()
                         .child(self.document_view(tab, r, cx)),
-                    Preview::Text(text) | Preview::Office(text) => div()
+                    Preview::Text(text) | Preview::Office(text, _) => div()
                         .flex_1()
                         .min_h_0()
                         .flex()
@@ -1436,6 +1437,14 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_action_only_for_html_paths() {
+        assert!(is_html(Some(Path::new("index.html"))));
+        assert!(is_html(Some(Path::new("test page.HTM"))));
+        assert!(!is_html(Some(Path::new("index.html.txt"))));
+        assert!(!is_html(None));
+    }
 
     #[test]
     fn hiding_and_restoring_dock_preserves_session() {

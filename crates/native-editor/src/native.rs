@@ -599,6 +599,9 @@ impl Window {
                     self.session.clear_extra_ranges();
                     self.view.fold_at(&mut self.session, y)?;
                     self.status()?;
+                } else if let Some(gap) = self.view.diff_fold_gap_at(&mut self.session, x, y)? {
+                    self.view.unfold_diff_gap(&self.session, gap);
+                    self.emit(EmbeddedEvent::DiffUnfoldGap(gap));
                 } else if x < self.view.gutter {
                     let row = self.view.row_at_y(y);
                     let anchor = if pressed(VK_SHIFT) {

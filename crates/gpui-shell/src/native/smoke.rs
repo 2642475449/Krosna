@@ -740,6 +740,16 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         });
         return;
     }
+    if std::env::var_os("KROSNA_SMOKE_WORKTREE_PICKER").is_some() {
+        let window = w.window_handle();
+        w.on_next_frame(move |_, cx| {
+            cx.spawn(async move |cx| {
+                crate::branch_picker::smoke_worktrees(view, window, cx).await;
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_BRANCH_PICKER").is_some() {
         let window = w.window_handle();
         w.on_next_frame(move |_, cx| {

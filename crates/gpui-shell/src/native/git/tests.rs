@@ -904,10 +904,18 @@ fn picker_creates_isolated_worktree_and_checks_out_remote_and_tag() -> Result<()
     let oid = s.head_oid.ok_or("missing commit")?;
     let path = branch::worktree_path(&s, "feature/test").ok_or("path")?;
     assert_eq!(path, root.join("project-feature-test"));
+    assert_eq!(
+        branch::sibling_path(&s, "custom dir"),
+        Some(root.join("custom dir"))
+    );
+    for invalid in ["", "..", "../sibling", "x/y", "C:\\work", "."] {
+        assert!(branch::sibling_path(&s, invalid).is_none());
+    }
     let work = Action::Branch(Operation {
         source: "HEAD".into(),
         oid,
         kind: Kind::Worktree {
+            open: false,
             name: "feature/test".into(),
             path: path.clone(),
         },
@@ -915,10 +923,27 @@ fn picker_creates_isolated_worktree_and_checks_out_remote_and_tag() -> Result<()
     apply(&nested, work.clone());
     let linked = inspect(&path)?;
     assert_eq!(linked.branch, "feature/test");
-    assert_eq!(linked.worktrees, [nested.clone(), path.clone()]);
+    assert_eq!(
+        linked.worktrees.iter().map(|t| &t.path).collect::<Vec<_>>(),
+        [&nested, &path]
+    );
     assert_eq!(inspect(&nested)?.worktrees, linked.worktrees);
     assert_eq!(inspect(&nested)?.branch, "main");
     assert!(execute(&nested, &work, &inspect(&nested)?.stamp).is_err());
+    let custom = root.join("custom dir");
+    apply(
+        &nested,
+        Action::Branch(Operation {
+            source: "HEAD".into(),
+            oid,
+            kind: Kind::Worktree {
+                name: "custom/test".into(),
+                path: custom.clone(),
+                open: true,
+            },
+        }),
+    );
+    assert_eq!(inspect(&custom)?.branch, "custom/test");
     for (source, name) in [
         ("refs/remotes/origin/feature/demo", "feature/demo"),
         ("refs/tags/release/v1", "from-tag"),
@@ -937,5 +962,57 @@ fn picker_creates_isolated_worktree_and_checks_out_remote_and_tag() -> Result<()
             assert_eq!(current.upstream.as_deref(), Some("origin/feature/demo"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn worktree_picker_preserves_missing_and_detached_entries_and_removes_only_clean_targets(
+) -> Result<(), String> {
+    let (_tmp, root) = repo();
+    run(&root, &["commit", "--allow-empty", "-m", "base"])?;
+    assert!(inspect(&root)?.worktrees[0].main);
+    for name in ["linked space", "gone", "other"] {
+        run(&root, &["worktree", "add", "--detach", name])?;
+    }
+    for name in ["gone", "other"] {
+        fs::rename(root.join(name), root.join(format!("{name}-moved"))).map_err(error)?;
+    }
+    let s = inspect(&root)?;
+    let find = |name: &str| {
+        s.worktrees
+            .iter()
+            .find(|t| t.path == root.join(name))
+            .cloned()
+            .ok_or("missing")
+    };
+    let live = find("linked space")?;
+    assert!(live.branch.is_none() && !live.oid.is_empty());
+    assert!(!live.removable(&live.path));
+    assert!(!s.worktrees[0].removable(&root));
+    let gone = find("gone")?;
+    assert!(gone.missing);
+    apply(&root, Action::RemoveTree(gone));
+    let after = inspect(&root)?;
+    assert!(after.worktrees.contains(&find("other")?));
+    assert_eq!(after.worktrees.len(), 3);
+    let file = live.path.join("local.txt");
+    fs::write(&file, "save").map_err(error)?;
+    assert_eq!(live.changes(), Some(1));
+    let action = Action::RemoveTree(live.clone());
+    assert!(execute(&root, &action, &inspect(&root)?.stamp).is_err());
+    assert!(file.exists());
+    fs::write(root.join(".git/info/exclude"), "local.txt\n").map_err(error)?;
+    assert_eq!(live.changes(), Some(0));
+    assert_eq!(
+        execute(&root, &action, &inspect(&root)?.stamp),
+        Err("treeDirty".into())
+    );
+    assert!(file.exists());
+    fs::remove_file(file).map_err(error)?;
+    run(&root, &["worktree", "lock", "linked space"])?;
+    assert!(execute(&root, &action, &inspect(&root)?.stamp).is_err());
+    run(&root, &["worktree", "unlock", "linked space"])?;
+    apply(&root, action);
+    assert!(!live.path.exists());
     Ok(())
 }

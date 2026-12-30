@@ -14,7 +14,38 @@ use std::{ops::Range, sync::Arc};
 
 pub(crate) use parse::read;
 
+// 回退到文本预览时，排除 XML 缩进、元数据和预览附加的换行。
+pub(crate) fn fallback_chars(source: &str, odf: bool) -> Option<u64> {
+    let doc = super::ooxml::xml(source)?;
+    let body = super::ooxml::child(doc.root_element(), "body")?;
+    let mut count = 0;
+    for node in body.descendants() {
+        if odf && node.has_tag_name("s") {
+            count += super::ooxml::attr(node, "c").unwrap_or("1").parse::<u32>().ok()? as u64;
+        } else if node.is_text() {
+            let visible = if odf {
+                node.ancestors().any(|n| n.has_tag_name("p") || n.has_tag_name("h"))
+            } else {
+                node.parent()?.has_tag_name("t")
+            };
+            if visible {
+                count += node.text()?.chars().count() as u64;
+            }
+        }
+    }
+    Some(count)
+}
+
+fn body_chars(pages: &[Page]) -> u64 {
+    pages.iter().flat_map(|page| &page.blocks).map(|block| match block {
+        Block::Text(p) => p.text.chars().count() as u64,
+        Block::Row(cells) => cells.iter().flat_map(|cell| &cell.paragraphs)
+            .map(|p| p.text.chars().count() as u64).sum(),
+    }).sum()
+}
+
 pub struct Document {
+    pub(crate) body_chars: u64,
     width: f32,
     height: f32,
     // 上、右、下、左页边距

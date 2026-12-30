@@ -32,6 +32,48 @@ impl View {
         self.rows().min(60) as f64 * 0.30
     }
 
+    pub fn apply_diff_fold(&mut self, s: &Session, collapsed: bool) {
+        let Some(d) = &s.diff else { return };
+        if collapsed {
+            let ctx = crate::native::diff::DIFF_FOLD_CONTEXT;
+            self.folds
+                .set_ranges(d.unchanged_gaps(ctx, false).into_iter().map(|(_, a, b)| (a, b)));
+            self.peer_folds
+                .set_ranges(d.unchanged_gaps(ctx, true).into_iter().map(|(_, a, b)| (a, b)));
+        } else {
+            self.folds = Default::default();
+            self.peer_folds = Default::default();
+        }
+        self.top = self.folds.logical(self.folds.visual(self.top));
+        self.cache.clear();
+        self.seek(s, self.scroll_position());
+    }
+
+    pub fn unfold_diff_gap(&mut self, s: &Session, gap: usize) -> bool {
+        let Some(d) = &s.diff else { return false };
+        let ctx = crate::native::diff::DIFF_FOLD_CONTEXT;
+        let mine = d
+            .unchanged_gaps(ctx, false)
+            .into_iter()
+            .find(|&(g, _, _)| g == gap);
+        let peer = d
+            .unchanged_gaps(ctx, true)
+            .into_iter()
+            .find(|&(g, _, _)| g == gap);
+        let mut changed = false;
+        if let Some((_, first, _)) = mine {
+            changed |= self.folds.unfold(first);
+        }
+        if let Some((_, first, _)) = peer {
+            changed |= self.peer_folds.unfold(first);
+        }
+        if changed {
+            self.cache.clear();
+            self.seek(s, self.scroll_position());
+        }
+        changed
+    }
+
     // Keep a real source row near the upper third of the viewport in sync.
     // The seam needs both offsets, including independent EOF clamps.
     pub fn sync_diff(&mut self, s: &Session, from_peer: bool, position: f64) {
@@ -39,7 +81,17 @@ impl View {
             return;
         };
         let anchor = self.anchor_rows();
-        let target = d.map_row(position + anchor, from_peer) - anchor;
+        let logical_pos = if from_peer {
+            self.peer_folds.logical_f64(position + anchor)
+        } else {
+            self.folds.logical_f64(position + anchor)
+        };
+        let mapped = d.map_row(logical_pos, from_peer);
+        let target = if from_peer {
+            self.folds.visual_f64(mapped) - anchor
+        } else {
+            self.peer_folds.visual_f64(mapped) - anchor
+        };
         if from_peer {
             self.peer_scroll = position;
             self.sticky.protect = false;
@@ -50,23 +102,26 @@ impl View {
     }
 
     fn clamp_peer(&self, d: &DiffSide, position: f64) -> f64 {
-        let limit = d.peer_lines as f64
+        let limit = self.peer_folds.visual(d.peer_lines) as f64
             + (2. * TOP - self.content_height()) as f64 / f64::from(self.face.height);
         position.clamp(0., limit.max(0.))
     }
 
     pub fn jump_diff(&mut self, s: &Session, row: u64) {
         self.left = 0;
+        self.folds.reveal(row);
         let anchor = self.anchor_rows();
         if let Some(d) = &s.diff {
             if let Ok(i) = d.jumps.binary_search(&row) {
                 if let Some(b) = d.bands.get(i) {
                     let other = if d.left { b.new.start } else { b.old.start };
-                    self.peer_scroll = self.clamp_peer(d, other as f64 - anchor);
+                    let other_vis = self.peer_folds.visual(other as u64);
+                    self.peer_scroll = self.clamp_peer(d, other_vis as f64 - anchor);
                 }
             }
         }
-        self.seek(s, (row as f64 - anchor) * f64::from(self.face.height));
+        let vis = self.folds.visual(row);
+        self.seek(s, (vis as f64 - anchor) * f64::from(self.face.height));
         self.sticky.protect = true;
     }
 
@@ -132,7 +187,9 @@ impl View {
         unsafe { ink.SetOpacity(0.60) };
         for band in &diff.bands[first..] {
             let y = self.snap(
-                (band.old.start as u64 - self.top) as f32 * self.face.height
+                (self.folds.visual(band.old.start as u64) as i64
+                    - self.folds.visual(self.top) as i64) as f32
+                    * self.face.height
                     - self.snap(self.offset as f32),
             );
             if y > self.content_height() {
@@ -162,10 +219,13 @@ impl View {
         self.fill(rect(0., 0., w, self.content_height()), FOOTER);
         self.fill(rect(w - pixel, 0., w, self.content_height()), RULE);
         let old_y = |row: usize| {
-            self.snap(((row as f64 - self.peer_scroll) * h as f64 + TOP as f64) as f32)
+            let vis = self.peer_folds.visual(row as u64) as f64;
+            self.snap(((vis - self.peer_scroll) * h as f64 + TOP as f64) as f32)
         };
-        let new_y =
-            |row: usize| (row as i64 - self.top as i64) as f32 * h - self.snap(self.offset as f32);
+        let new_y = |row: usize| {
+            (self.folds.visual(row as u64) as i64 - self.folds.visual(self.top) as i64) as f32 * h
+                - self.snap(self.offset as f32)
+        };
         let first = diff
             .bands
             .partition_point(|b| old_y(b.old.end).max(new_y(b.new.end)) < -pixel);
@@ -213,10 +273,12 @@ impl View {
 
     pub(super) fn draw_overview(&self, diff: &DiffSide) {
         // At most one marker per two DIPs, even when every second line changed.
-        let unit = self.content_height() / diff.rows.len().max(1) as f32;
+        let total_vis = self.folds.visual(diff.rows.len() as u64).max(1) as f32;
+        let unit = self.content_height() / total_vis;
         let mut jumps = diff.jumps.as_slice();
         while let Some(&row) = jumps.first() {
-            let y = self.snap(row as f32 * unit);
+            let vis_row = self.folds.visual(row);
+            let y = self.snap(vis_row as f32 * unit);
             let i = diff.jumps.len() - jumps.len();
             let kind = if diff.bands.get(i).is_some_and(|b| b.new.is_empty()) {
                 Some(DiffKind::Removed)
@@ -237,7 +299,7 @@ impl View {
                 );
             }
             jumps = &jumps[jumps
-                .partition_point(|r| (*r as f32) * unit < y + 2.)
+                .partition_point(|r| (self.folds.visual(*r) as f32) * unit < y + 2.)
                 .max(1)..];
         }
     }

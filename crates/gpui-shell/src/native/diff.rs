@@ -1,10 +1,20 @@
-use super::{editor, git, layout::Rect, tools::button, Workbench};
-use gpui::{div, prelude::*, px, Context, Div, Window};
+use super::{
+    editor, file_icons, git,
+    layout::Rect,
+    shell::{symbol, MenuTrigger, Popup},
+    style::CODE,
+    ui::{self, ButtonVariant, ControlSize},
+    Workbench,
+};
+use gpui::{div, prelude::*, px, Context, Div, FontWeight, MouseButton, Window};
 use krosna_native_editor::native::{
     control, run_diff, DiffPlan, EmbeddedAction as Action, EmbeddedEvent as Event,
 };
 use parking_lot::Mutex;
-use std::{path::PathBuf, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
+
+const TOOLBAR_H: f32 = 38.;
+const TAB_BAR_OFFSET: f32 = 38.;
 
 type Snapshot = Arc<git::content::GitDiffContentResult>;
 type Undo = (Snapshot, [usize; 4]);
@@ -20,6 +30,7 @@ impl Drop for Children {
 pub(super) struct Position {
     index: usize,
     split: bool,
+    collapse: bool,
     undo: Option<Undo>,
 }
 pub(super) struct Diff {
@@ -27,6 +38,7 @@ pub(super) struct Diff {
     pub(super) root: PathBuf,
     pub(super) change: git::Change,
     split: bool,
+    collapse: bool,
     images: Option<[Option<Arc<gpui::Image>>; 2]>,
     source: Option<Snapshot>,
     plan: Option<DiffPlan>,
@@ -92,6 +104,7 @@ impl Workbench {
                     Position {
                         index: d.index,
                         split: d.split,
+                        collapse: d.collapse,
                         undo: d.undo,
                     },
                 );
@@ -112,6 +125,7 @@ impl Workbench {
         let state = self.chrome.diff_state.remove(&tab).unwrap_or(Position {
             index: 0,
             split: !self.project.preferences.unified_diff,
+            collapse: true,
             undo: None,
         });
         self.diff = Some(Diff {
@@ -119,6 +133,7 @@ impl Workbench {
             root: repo.root.clone(),
             change,
             split: state.split,
+            collapse: state.collapse,
             images: None,
             source: None,
             plan: None,
@@ -262,6 +277,7 @@ impl Workbench {
         let Some(plan) = &mut d.plan else { return };
         for (i, mut side) in plan.sides.drain(..).enumerate() {
             side.actions = (d.change.code == 'M').then_some(d.change.staged);
+            side.fold_unchanged = d.collapse;
             let config = config.clone();
             let path = d.root.join(&d.change.path);
             let weak = Arc::downgrade(&d.children);
@@ -294,6 +310,12 @@ impl Workbench {
                                 Event::DiffScroll(v) => {
                                     if let Some(h) = children.lock().0[1 - i] {
                                         let _ = control(h, Action::DiffScroll(v));
+                                    }
+                                    return;
+                                }
+                                Event::DiffUnfoldGap(gap) => {
+                                    if let Some(h) = children.lock().0[1 - i] {
+                                        let _ = control(h, Action::DiffUnfoldGap(gap));
                                     }
                                     return;
                                 }
@@ -412,28 +434,150 @@ impl Workbench {
         );
     }
 
+    fn diff_label(&self, key: &str) -> String {
+        self.labels["diffTools"][key]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.labels[key].as_str().unwrap_or(key).to_owned())
+    }
+
+    pub(super) fn diff_menu_groups(&self) -> Vec<Vec<(&'static str, &'static str)>> {
+        let Some(d) = self.diff.as_ref() else {
+            return Vec::new();
+        };
+        let mut groups = Vec::new();
+        let has_hunks = d.plan.as_ref().is_some_and(|p| p.count > 0);
+        let mut primary = Vec::new();
+        if has_hunks && d.change.code == 'M' {
+            if d.change.staged {
+                primary.push(("unstage", "min"));
+            } else {
+                primary.push(("stage", "plus"));
+                primary.push(("revert", "trash"));
+            }
+        }
+        if d.undo.is_some() {
+            primary.push(("undo", "undo"));
+        }
+        if !primary.is_empty() {
+            groups.push(primary);
+        }
+        let mut utils = Vec::new();
+        if has_hunks && d.source.is_some() {
+            utils.push(("copyHunk", "copy"));
+        }
+        utils.push(("copy", "file"));
+        if !(!d.change.staged && d.change.code == 'D') {
+            utils.push(("openFile", "external"));
+        }
+        groups.push(utils);
+        groups
+    }
+
+    pub(super) fn diff_more_menu(&self, mut menu: gpui::Stateful<Div>, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let t = self.theme;
+        let busy = self.tools.git_busy;
+        let hunk_num = self.diff.as_ref().map_or(1, |d| d.index + 1);
+        let multi = self
+            .diff
+            .as_ref()
+            .and_then(|d| d.plan.as_ref())
+            .is_some_and(|p| p.count > 1);
+        for (gi, group) in self.diff_menu_groups().into_iter().enumerate() {
+            if gi > 0 {
+                menu = menu.child(div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(t.card_border));
+            }
+            for (key, icon) in group {
+                let danger = key == "revert";
+                let disabled = busy && matches!(key, "stage" | "unstage" | "revert" | "undo");
+                let mut label = self.diff_label(key);
+                if multi && matches!(key, "stage" | "unstage" | "revert" | "copyHunk") {
+                    label = format!("{label} #{hunk_num}");
+                }
+                let row = if danger {
+                    ui::danger_menu_item(t, key)
+                } else {
+                    ui::menu_item(t, key)
+                };
+                let mut item_el = row
+                    .flex_shrink_0()
+                    .text_size(px(ui::tokens::TEXT_BODY))
+                    .when(!disabled && self.chrome.menu_key == Some(key), |d| d.bg(t.hover))
+                    .when(disabled, |d| d.text_color(t.tertiary).cursor_default())
+                    .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        if this.chrome.menu_key.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .text_color(if disabled {
+                                t.tertiary
+                            } else if danger {
+                                ui::button::danger_outline(t)
+                            } else {
+                                t.muted
+                            })
+                            .child(symbol(icon, 14.)),
+                    )
+                    .child(div().flex_1().truncate().child(label));
+                if !disabled {
+                    item_el = item_el.on_click(cx.listener(move |this, _, w, cx| {
+                        this.diff_menu_action(key, w, cx);
+                    }));
+                }
+                menu = menu.child(item_el);
+            }
+        }
+        menu
+    }
+
+    pub(super) fn diff_menu_action(&mut self, key: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        self.chrome.menu = None;
+        if self.tools.git_busy && matches!(key, "stage" | "unstage" | "revert" | "undo") {
+            return;
+        }
+        match key {
+            "stage" | "unstage" | "undo" => self.apply_diff(key, cx),
+            "revert" => self.diff_prompt(key, w, cx),
+            "copy" => {
+                if let Some(d) = self.diff.as_ref() {
+                    self.copy_path(Path::new(&d.change.path), cx);
+                }
+            }
+            "copyHunk" => {
+                if let Some(patch) = self.diff.as_ref().and_then(format_current_hunk) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(patch));
+                    self.toast_copied(cx);
+                }
+            }
+            "openFile" => {
+                if let Some(path) = self
+                    .diff
+                    .as_ref()
+                    .map(|d| crate::tools::git_panel::repo_entry_path(&d.root, &d.change.path))
+                {
+                    if path.exists() {
+                        self.file(path, cx);
+                    }
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     pub(super) fn diff_view(&mut self, r: Rect, w: &mut Window, cx: &mut Context<Self>) -> Div {
         self.mount_diff(w, cx);
         let t = self.theme;
-        let mut bar = div()
-            .w_full()
-            .h(px(36.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .overflow_hidden();
         let scale = w.scale_factor();
         let left = ((r.x + 1.) * scale).round() as i32;
-        let y = ((r.y + 74.) * scale).round() as i32;
+        let y = ((r.y + TAB_BAR_OFFSET + TOOLBAR_H) * scale).round() as i32;
         let width = ((r.x + r.w - 1.) * scale).round() as i32 - left;
         let height = ((r.y + r.h - 2.) * scale).round() as i32 - y;
-        let visible = diff_child_visible(
-            &self.chrome,
-            self.tools.page.is_some(),
-            self.tools.inline_diff,
-        );
+        let visible = self.editor_children_visible();
         let d = self.diff.as_mut().expect("diff");
         let handles = d.children.lock().0;
         let count = if d.split { 2 } else { 1 };
@@ -460,80 +604,388 @@ impl Workbench {
             }
             d.bounds = Some((width, height, y, left, visible));
         }
-        let mut keys = vec!["refresh"];
-        let mut title = d.change.path.clone();
-        if let Some(plan) = &d.plan {
-            title = format!(
-                "{}  +{} −{}  {}/{}",
-                title,
-                plan.added,
-                plan.removed,
-                (d.index + 1).min(plan.count),
-                plan.count
+        let change_path = d.change.path.clone();
+        let is_modified = d.change.code == 'M';
+        let is_staged = d.change.staged;
+        let split = d.split;
+        let collapse = d.collapse;
+        let hunk_index = d.index;
+        let has_undo = d.undo.is_some();
+        let loading = d.plan.is_none() && d.error.is_none() && d.images.is_none();
+        let error = d.error.clone();
+        let plan_stats = d.plan.as_ref().map(|p| (p.added, p.removed, p.count));
+        let pair_labels = d
+            .source
+            .as_ref()
+            .filter(|s| !s.original_label.is_empty() || !s.modified_label.is_empty())
+            .map(|s| (s.original_label.clone(), s.modified_label.clone()));
+        let images_pair = d.images.clone().zip(d.source.clone());
+
+        let (dir_part, file_name) = split_rel_path(&change_path);
+        let dir_part = dir_part.to_owned();
+        let file_name = file_name.to_owned();
+        let wide_actions = r.w >= 900.;
+        let show_dir = r.w >= 920.;
+        let show_pair = r.w >= 680.;
+        let show_seg_labels = r.w >= 760.;
+
+        let tabular = gpui::FontFeatures(vec![("tnum".into(), 1)].into());
+        let bar_bg = ui::mix_color(t.panel, t.app, 0.45);
+        let mut left_info = ui::row()
+            .flex_1()
+            .min_w_0()
+            .gap(px(7.))
+            .overflow_hidden()
+            .child(div().flex_none().child(file_icons::icon(Path::new(&change_path), false, false, t)));
+
+        if let Some(err) = error {
+            left_info = left_info
+                .child(div().flex_none().text_color(ui::button::danger_outline(t)).child(symbol("warning", 14.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(ui::tokens::TEXT_LABEL))
+                        .text_color(ui::button::danger_outline(t))
+                        .child(err),
+                );
+        } else {
+            left_info = left_info.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child(file_name),
             );
-            keys.extend([if d.split { "unified" } else { "split" }, "find"]);
-            if plan.count > 0 {
-                keys.extend(["gitPreviousChange", "gitNextChange"]);
-                if d.change.code == 'M' {
-                    if d.change.staged {
-                        keys.push("unstage")
-                    } else {
-                        keys.extend(["stage", "revert"])
-                    }
+            if show_dir && !dir_part.is_empty() {
+                left_info = left_info.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(CODE)
+                        .text_size(px(ui::tokens::TEXT_LABEL))
+                        .text_color(t.tertiary)
+                        .child(dir_part),
+                );
+            }
+            if show_pair {
+                if let Some((orig, modified)) = pair_labels {
+                    left_info = left_info.child(
+                        ui::row()
+                            .flex_none()
+                            .h(px(20.))
+                            .px(px(6.))
+                            .rounded(px(ui::tokens::RADIUS_SEGMENT))
+                            .bg(t.app)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .font_family(CODE)
+                            .text_size(px(ui::tokens::TEXT_MICRO))
+                            .text_color(t.muted)
+                            .whitespace_nowrap()
+                            .child(format!("{orig} → {modified}")),
+                    );
                 }
             }
-        } else if d.error.is_none() && d.images.is_none() {
-            title = self.labels["loading"].as_str().unwrap_or_default().into()
+            if let Some((added, removed, _)) = plan_stats {
+                left_info = left_info.child(
+                    ui::row()
+                        .flex_none()
+                        .gap(px(6.))
+                        .font_family(CODE)
+                        .font_features(tabular.clone())
+                        .text_size(px(ui::tokens::TEXT_LABEL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .child(div().text_color(t.diff_stat_add).child(format!("+{added}")))
+                        .child(div().text_color(t.diff_stat_del).child(format!("−{removed}"))),
+                );
+            } else if loading {
+                left_info = left_info.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(ui::tokens::TEXT_LABEL))
+                        .text_color(t.muted)
+                        .child(self.labels["loading"].as_str().unwrap_or_default().to_owned()),
+                );
+            }
         }
-        if d.undo.is_some() {
-            keys.push("undo")
-        }
-        if let Some(e) = &d.error {
-            title = e.clone()
-        }
-        bar = bar.child(div().flex_1().min_w_0().truncate().child(title));
-        for key in keys {
-            let label = self.labels["diffTools"][key]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.labels[key].as_str().unwrap_or(key).to_owned());
-            let short = match key {
-                "gitPreviousChange" => crate::shell::symbol("arrow-up", 13.).into_any_element(),
-                "gitNextChange" => crate::shell::symbol("arrow-down", 13.).into_any_element(),
-                "refresh" => crate::shell::symbol("reload", 13.).into_any_element(),
-                _ => label.clone().into_any_element(),
-            };
-            bar = bar.child(
-                button(t, key, short, false)
-                    .tooltip(super::shell::tip(label, t))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.tools.git_busy {
-                            return;
-                        }
-                        let Some(d) = &mut this.diff else { return };
-                        match key {
-                            "refresh" => this.reload_diff(cx),
-                            "unified" | "split" => {
-                                d.split = !d.split;
-                                this.reload_diff(cx)
-                            }
-                            "find" => {
-                                if let Some(h) = d.children.lock().0.into_iter().flatten().last() {
-                                    let _ = control(h, Action::DiffFind);
+
+        let sep = || div().flex_none().w(px(1.)).h(px(14.)).mx(px(4.)).bg(t.card_border);
+        let mut right_tools = ui::row().flex_none().gap(px(4.));
+
+        // 组 1｜差异块导航与当前块操作
+        if let Some((_, _, count)) = plan_stats {
+            if count > 0 {
+                let nav = ui::row()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(
+                        ui::icon_button(t, "diff-prev", ControlSize::IconSm, symbol("arrow-up", 13.))
+                            .text_color(t.muted)
+                            .hover(move |s| s.text_color(t.text))
+                            .tooltip(super::shell::tip(self.t("gitPreviousChange"), t))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(d) = &mut this.diff {
+                                    d.jump(false);
+                                    cx.notify();
                                 }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(34.))
+                            .px(px(2.))
+                            .text_center()
+                            .font_family(CODE)
+                            .font_features(tabular)
+                            .text_size(px(ui::tokens::TEXT_LABEL))
+                            .text_color(t.muted)
+                            .whitespace_nowrap()
+                            .child(format!("{}/{}", (hunk_index + 1).min(count), count)),
+                    )
+                    .child(
+                        ui::icon_button(t, "diff-next", ControlSize::IconSm, symbol("arrow-down", 13.))
+                            .text_color(t.muted)
+                            .hover(move |s| s.text_color(t.text))
+                            .tooltip(super::shell::tip(self.t("gitNextChange"), t))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(d) = &mut this.diff {
+                                    d.jump(true);
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                right_tools = right_tools.child(nav);
+            }
+            if wide_actions && ((count > 0 && is_modified) || has_undo) {
+                let mut actions = ui::row().flex_none().gap(px(2.)).ml(px(4.));
+                let tag = if count > 1 {
+                    format!(" #{}", hunk_index + 1)
+                } else {
+                    String::new()
+                };
+                if count > 0 && is_modified {
+                    let (op, short_key, icon_key) = if is_staged {
+                        ("unstage", "unstageShort", "min")
+                    } else {
+                        ("stage", "stageShort", "plus")
+                    };
+                    let tip_label = format!("{} #{}", self.diff_label(op), hunk_index + 1);
+                    let accent_bg = ui::mix_color(t.panel, t.accent, 0.09);
+                    let accent_border = ui::mix_color(t.panel, t.accent, 0.28);
+                    let accent_hover_bg = ui::mix_color(t.panel, t.accent, 0.16);
+                    let accent_hover_border = ui::mix_color(t.panel, t.accent, 0.45);
+                    actions = actions.child(
+                        ui::row()
+                            .id(op)
+                            .h(px(ControlSize::IconSm.height()))
+                            .px(px(8.))
+                            .gap(px(4.))
+                            .rounded(px(ui::tokens::RADIUS_CONTROL))
+                            .cursor_pointer()
+                            .bg(accent_bg)
+                            .border_1()
+                            .border_color(accent_border)
+                            .text_size(px(ui::tokens::TEXT_LABEL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text)
+                            .whitespace_nowrap()
+                            .hover(move |s| s.bg(accent_hover_bg).border_color(accent_hover_border))
+                            .tooltip(super::shell::tip(tip_label, t))
+                            .child(div().flex_none().text_color(t.accent).child(symbol(icon_key, 12.)))
+                            .child(format!("{}{tag}", self.diff_label(short_key)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.apply_diff(op, cx);
+                                cx.notify();
+                            })),
+                    );
+                    if !is_staged {
+                        let danger_bg = ui::mix_color(bar_bg, t.danger, 0.10);
+                        let danger_ink = danger_ink_on(t, danger_bg);
+                        let tip_label = format!("{} #{} · Ctrl+Alt+Z", self.diff_label("revert"), hunk_index + 1);
+                        actions = actions.child(
+                            ui::row()
+                                .id("diff-revert")
+                                .h(px(ControlSize::IconSm.height()))
+                                .px(px(8.))
+                                .rounded(px(ui::tokens::RADIUS_CONTROL))
+                                .cursor_pointer()
+                                .text_size(px(ui::tokens::TEXT_LABEL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.muted)
+                                .whitespace_nowrap()
+                                .hover(move |s| s.bg(danger_bg).text_color(danger_ink))
+                                .tooltip(super::shell::tip(tip_label, t))
+                                .child(self.diff_label("revertShort"))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.diff_prompt("revert", w, cx);
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                }
+                if has_undo {
+                    actions = actions.child(
+                        ui::button(
+                            t,
+                            "diff-undo",
+                            ButtonVariant::Secondary,
+                            ControlSize::IconSm,
+                            ui::row()
+                                .gap(px(4.))
+                                .text_size(px(ui::tokens::TEXT_LABEL))
+                                .child(symbol("undo", 12.))
+                                .child(self.diff_label("undoShort")),
+                        )
+                        .px(px(8.))
+                        .tooltip(super::shell::tip(self.diff_label("undo"), t))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.apply_diff("undo", cx);
+                            cx.notify();
+                        })),
+                    );
+                }
+                right_tools = right_tools.child(actions);
+            }
+            if count > 0 || (wide_actions && has_undo) {
+                right_tools = right_tools.child(sep());
+            }
+
+            // 组 2｜视图模式（折叠未改动行 + 并排/单栏分段器）
+            let active_bg = ui::mix_color(t.panel, t.accent, 0.12);
+            right_tools = right_tools
+                .child(
+                    ui::icon_button(t, "diff-collapse", ControlSize::IconSm, symbol("fold-unchanged", 14.))
+                        .when(collapse, |b| b.bg(active_bg).text_color(t.accent))
+                        .when(!collapse, |b| b.text_color(t.muted).hover(move |s| s.text_color(t.text)))
+                        .tooltip(super::shell::tip(self.diff_label("collapse"), t))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(d) = &mut this.diff {
+                                d.collapse = !d.collapse;
+                                let next = d.collapse;
+                                for h in d.children.lock().0.iter().flatten() {
+                                    let _ = control(*h, Action::DiffFold(next));
+                                }
+                                cx.notify();
                             }
-                            "gitPreviousChange" | "gitNextChange" => d.jump(key == "gitNextChange"),
-                            "revert" => this.diff_prompt(key, w, cx),
-                            _ => this.apply_diff(key, cx),
+                        })),
+                )
+                .child(
+                    ui::segmented_strip(t)
+                        .h(px(ControlSize::IconSm.height()))
+                        .p(px(2.))
+                        .gap(px(1.))
+                        .border_1()
+                        .border_color(t.card_border)
+                        .child(
+                            ui::segment_base(t, "diff-split", split)
+                                .h(px(20.))
+                                .px(px(if show_seg_labels { 7. } else { 5. }))
+                                .gap(px(4.))
+                                .text_size(px(11.5))
+                                .tooltip(super::shell::tip(self.diff_label("split"), t))
+                                .child(symbol("diff-split", 13.))
+                                .when(show_seg_labels, |s| s.child(self.diff_label("splitShort")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.tools.git_busy {
+                                        return;
+                                    }
+                                    if let Some(d) = &mut this.diff {
+                                        if !d.split {
+                                            d.split = true;
+                                            this.reload_diff(cx);
+                                        }
+                                    }
+                                })),
+                        )
+                        .child(
+                            ui::segment_base(t, "diff-unified", !split)
+                                .h(px(20.))
+                                .px(px(if show_seg_labels { 7. } else { 5. }))
+                                .gap(px(4.))
+                                .text_size(px(11.5))
+                                .tooltip(super::shell::tip(self.diff_label("unified"), t))
+                                .child(symbol("diff-unified", 13.))
+                                .when(show_seg_labels, |s| s.child(self.diff_label("unifiedShort")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.tools.git_busy {
+                                        return;
+                                    }
+                                    if let Some(d) = &mut this.diff {
+                                        if d.split {
+                                            d.split = false;
+                                            this.reload_diff(cx);
+                                        }
+                                    }
+                                })),
+                        ),
+                )
+                .child(sep());
+        }
+
+        // 组 3｜辅助工具（查找、刷新、更多操作）
+        let more_open = matches!(self.chrome.menu, Some((Popup::DiffMore, ..)));
+        let menu_w = if self.project.language == 1 { 204. } else { 236. };
+        let menu_left = (r.x + r.w - menu_w - 8.).max(4.);
+        let menu_top = r.y + TAB_BAR_OFFSET + TOOLBAR_H + 4.;
+        let mut util_group = ui::row().flex_none().gap(px(2.));
+        if plan_stats.is_some() {
+            util_group = util_group.child(
+                ui::icon_button(t, "diff-find", ControlSize::IconSm, symbol("search", 14.))
+                    .text_color(t.muted)
+                    .hover(move |s| s.text_color(t.text))
+                    .tooltip(super::shell::tip(format!("{} · Ctrl+F", self.diff_label("find")), t))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(d) = &this.diff {
+                            if let Some(h) = d.children.lock().0.into_iter().flatten().last() {
+                                let _ = control(h, Action::DiffFind);
+                            }
                         }
                         cx.notify();
                     })),
             );
         }
+        let more_btn = ui::icon_button(t, "diff-more", ControlSize::IconSm, symbol("more", 14.))
+            .when(more_open, |b| b.bg(t.hover).text_color(t.text))
+            .when(!more_open, |b| b.text_color(t.muted).hover(move |s| s.text_color(t.text)))
+            .tooltip(super::shell::tip(self.diff_label("more"), t));
+        util_group = util_group
+            .child(
+                ui::icon_button(t, "diff-refresh", ControlSize::IconSm, symbol("reload", 14.))
+                    .text_color(t.muted)
+                    .hover(move |s| s.text_color(t.text))
+                    .tooltip(super::shell::tip(self.diff_label("refresh"), t))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.tools.git_busy {
+                            this.reload_diff(cx);
+                        }
+                    })),
+            )
+            .child(self.menu_button(more_btn, MenuTrigger::DiffMore(menu_left, menu_top), cx));
+        right_tools = right_tools.child(util_group);
+
+        let bar = ui::row()
+            .w_full()
+            .h(px(TOOLBAR_H))
+            .flex_none()
+            .gap(px(6.))
+            .pl(px(12.))
+            .pr(px(10.))
+            .bg(bar_bg)
+            .border_b_1()
+            .border_color(t.card_border)
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(left_info)
+            .child(right_tools);
+
         let mut body = div()
             .absolute()
             .left(px(r.x + 1.))
-            .top(px(r.y + 38.))
+            .top(px(r.y + TAB_BAR_OFFSET))
             .w(px((r.w - 2.).max(0.)))
             .h(px((r.h - 40.).max(0.)))
             .flex()
@@ -541,7 +993,7 @@ impl Workbench {
             .overflow_hidden()
             .bg(t.panel)
             .child(bar);
-        if let (Some(images), Some(source)) = (&d.images, &d.source) {
+        if let Some((images, source)) = images_pair {
             let mut cols = div().flex().flex_1().min_h_0();
             for (image, label) in images
                 .iter()
@@ -576,6 +1028,42 @@ impl Workbench {
         body
     }
 }
+fn danger_ink_on(t: crate::style::Theme, background: gpui::Rgba) -> gpui::Rgba {
+    (0..=100)
+        .map(|i| ui::mix_color(t.danger, t.text, i as f32 / 100.))
+        .find(|ink| ui::button::contrast(*ink, background) >= 4.5)
+        .unwrap_or(t.text)
+}
+
+fn split_rel_path(path: &str) -> (&str, &str) {
+    match path.rsplit_once(['/', '\\']) {
+        Some((_, name)) => (&path[..path.len() - name.len()], name),
+        None => ("", path),
+    }
+}
+
+fn format_current_hunk(d: &Diff) -> Option<String> {
+    let source = d.source.as_ref()?;
+    let range = *d.plan.as_ref()?.ranges.get(d.index)?;
+    let [old_start, old_len, new_start, new_len] = range;
+    let old: Vec<&str> = source.original_content.lines().collect();
+    let new: Vec<&str> = source.modified_content.lines().collect();
+    let old_h = if old_len == 0 { old_start } else { old_start + 1 };
+    let new_h = if new_len == 0 { new_start } else { new_start + 1 };
+    let mut out = format!("@@ -{old_h},{old_len} +{new_h},{new_len} @@\n");
+    for line in old.iter().skip(old_start).take(old_len) {
+        out.push('-');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in new.iter().skip(new_start).take(new_len) {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+    Some(out)
+}
+
 fn picture(url: Option<&str>) -> Result<Option<Arc<gpui::Image>>, String> {
     use base64::Engine;
     use gpui::ImageFormat::*;
@@ -762,16 +1250,11 @@ pub(super) async fn smoke(
     Err("image diff timeout".into())
 }
 
-fn diff_child_visible(
-    chrome: &super::shell::Chrome,
-    page_open: bool,
-    inline_diff: bool,
-) -> bool {
-    !editor::editor_obscures_overlay(chrome) && !page_open && !inline_diff
-}
-
 #[test]
 fn diff_child_hides_for_confirm_and_modal_overlays() {
+    let diff_child_visible = |chrome: &super::shell::Chrome, page, inline| {
+        editor::editor_children_visible(chrome, page, inline, false)
+    };
     let mut chrome = super::shell::Chrome::default();
     assert!(diff_child_visible(&chrome, false, false));
     chrome.menu = Some((crate::shell::Popup::Status(crate::status_bar::Menu::Notices), 0., 0.));
@@ -859,4 +1342,122 @@ fn native_plan_stages_only_selected_range() -> Result<(), Box<dyn std::error::Er
     assert_eq!(staged.original_content, original);
     assert_eq!(staged.modified_content, remaining.original_content);
     Ok(())
+}
+
+#[test]
+fn split_rel_path_and_hunk_formatting() {
+    assert_eq!(
+        split_rel_path("crates/gpui-shell/src/native/model.rs"),
+        ("crates/gpui-shell/src/native/", "model.rs")
+    );
+    assert_eq!(split_rel_path("src\\main.rs"), ("src\\", "main.rs"));
+    assert_eq!(split_rel_path("README.md"), ("", "README.md"));
+
+    let source = Arc::new(git::content::GitDiffContentResult {
+        file_path: "demo.rs".into(),
+        original_content: "a\nold\nc\n".into(),
+        modified_content: "a\nnew\nnew2\nc\n".into(),
+        is_binary: false,
+        content_kind: Some("text".into()),
+        original_image: None,
+        modified_image: None,
+        original_label: "HEAD".into(),
+        modified_label: "index".into(),
+    });
+    let plan = DiffPlan::compare(
+        source.original_content.clone(),
+        source.modified_content.clone(),
+        true,
+        false,
+    )
+    .expect("plan");
+    let diff = Diff {
+        tab: 1,
+        root: PathBuf::from("."),
+        change: git::Change {
+            path: "demo.rs".into(),
+            staged: false,
+            code: 'M',
+        },
+        split: true,
+        collapse: true,
+        images: None,
+        source: Some(source),
+        plan: Some(plan),
+        children: Default::default(),
+        bounds: None,
+        index: 0,
+        error: None,
+        undo: None,
+    };
+    let patch = format_current_hunk(&diff).expect("hunk");
+    assert_eq!(patch, "@@ -2,1 +2,2 @@\n-old\n+new\n+new2\n");
+}
+
+#[test]
+fn diff_toolbar_contrast_and_locale_keys_hold_across_themes() {
+    for idx in 0..crate::style::THEMES.len() {
+        let t = crate::style::Theme::load(idx);
+        let bar_bg = ui::mix_color(t.panel, t.app, 0.45);
+        assert!(
+            ui::button::contrast(t.text, bar_bg) >= 4.5,
+            "theme {idx} text on bar_bg"
+        );
+        assert!(
+            ui::button::contrast(t.muted, bar_bg) >= 4.5,
+            "theme {idx} muted on bar_bg"
+        );
+        assert!(
+            ui::button::contrast(t.tertiary, bar_bg) >= 4.5,
+            "theme {idx} tertiary on bar_bg"
+        );
+        assert!(
+            ui::button::contrast(t.diff_stat_add, bar_bg) >= 4.5,
+            "theme {idx} diff_stat_add on bar_bg"
+        );
+        assert!(
+            ui::button::contrast(t.diff_stat_del, bar_bg) >= 4.5,
+            "theme {idx} diff_stat_del on bar_bg"
+        );
+        let accent_bg = ui::mix_color(t.panel, t.accent, 0.09);
+        assert!(
+            ui::button::contrast(t.text, accent_bg) >= 4.5,
+            "theme {idx} text on accent_bg"
+        );
+        let danger_bg = ui::mix_color(bar_bg, t.danger, 0.10);
+        let danger_ink = danger_ink_on(t, danger_bg);
+        assert!(
+            ui::button::contrast(danger_ink, danger_bg) >= 4.5,
+            "theme {idx} danger_ink on danger_bg"
+        );
+    }
+
+    let required = [
+        "stage",
+        "stageShort",
+        "unstage",
+        "unstageShort",
+        "revert",
+        "revertShort",
+        "undo",
+        "undoShort",
+        "split",
+        "splitShort",
+        "unified",
+        "unifiedShort",
+        "collapse",
+        "find",
+        "refresh",
+        "more",
+        "copyHunk",
+        "copy",
+        "openFile",
+    ];
+    for lang in 0..crate::style::LOCALES.len() {
+        let labels = crate::style::locale(lang);
+        for key in required {
+            let value = labels["diffTools"][key].as_str().unwrap_or_default();
+            assert!(!value.is_empty(), "locale {lang} missing diffTools.{key}");
+        }
+    }
 }

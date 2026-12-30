@@ -195,6 +195,7 @@ pub(super) struct View {
     pub popup: Option<popup::Popup>,
     pub blame: blame::Blame,
     folds: folding::Folds,
+    peer_folds: folding::Folds,
     offset: f64,
     peer_scroll: f64,
     dw: IDWriteFactory,
@@ -287,6 +288,7 @@ impl View {
         self.popup = None;
         self.offset = -f64::from(TOP);
         self.folds = Default::default();
+        self.peer_folds = Default::default();
         self.scope = Default::default();
         self.sticky = Default::default();
         self.fold_hover_y = None;
@@ -356,6 +358,7 @@ impl View {
                 popup: None,
                 blame: Default::default(),
                 folds: Default::default(),
+                peer_folds: Default::default(),
                 offset: -f64::from(TOP),
                 peer_scroll: 0.,
                 code_font,
@@ -380,6 +383,9 @@ impl View {
                 cache_left: 0,
                 caret: POINT::default(),
             };
+            if s.diff.as_ref().is_some_and(|d| d.fold_unchanged) {
+                view.apply_diff_fold(s, true);
+            }
             view.resize(hwnd)?;
             Ok(view)
         }
@@ -807,6 +813,8 @@ impl View {
             }
             if s.diff.is_none() {
                 self.draw_fold(i, line, y)?;
+            } else if self.folds.end(i).is_some() {
+                self.draw_diff_fold(i, line, y)?;
             }
             if focused && s.prompt.is_none() {
                 for range in &extra {

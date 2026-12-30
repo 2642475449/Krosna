@@ -1078,26 +1078,13 @@ impl Workbench {
             .border_b_1()
             .border_color(t.card_border)
             .child(tabs);
-        if let Some(path) = tab.path.as_ref().filter(|p| markdown && self.editors.open.contains_key(*p)) {
-            let path = path.clone();
-            let tab_id = tab.id;
-            tab_bar = tab_bar.child(
-                ui::icon_button(t, "markdown-return", ui::ControlSize::Compact, symbol("eye", 16.))
-                    .mx(px(4.)).rounded_full()
-                    .tooltip(ui::tooltip(self.t("previewModePreview"), t))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(editor) = this.editors.open.get_mut(&path) {
-                            editor.close();
-                            this.tools.markdown.remove(&tab_id);
-                            cx.notify();
-                        }
-                    })),
-            );
-        } else if markdown {
-            tab_bar = tab_bar.child(self.markdown_actions(tab, r.w < 500., cx).mx(px(4.)));
-            if let (Some(path), Preview::Markdown(_, _, info)) = (&tab.path, &tab.preview) {
-                if !info.read_only {
-                    let path = path.clone();
+        let editing_markdown = markdown && tab.path.as_ref().is_some_and(|p| self.editors.open.contains_key(p));
+        if let Preview::Markdown(_, _, info) = &tab.preview {
+            let editable = tab.path.as_deref().filter(|_| !info.read_only || editing_markdown);
+            tab_bar = tab_bar.child(self.markdown_actions(tab, r.w < 500., editable, cx).mx(px(4.)));
+            if !editing_markdown {
+                if let Some(path) = editable {
+                    let path = path.to_owned();
                     tab_bar = tab_bar.child(
                         ui::icon_button(t, "edit-file", ui::ControlSize::Compact, symbol("edit-icon", 15.))
                             .mr(px(4.)).rounded_full()
@@ -1106,6 +1093,14 @@ impl Workbench {
                     );
                 }
             }
+        } else if let Some(path) = tab.path.as_deref().filter(|path| {
+            matches!(tab.preview, Preview::NativeText | Preview::Text(_))
+                && crate::docks::is_html(Some(path))
+        }) {
+            tab_bar = tab_bar.child(
+                self.browser_button(("file-browser", tab.id), path, ui::ControlSize::Compact)
+                    .mx(px(4.)),
+            );
         } else if let Some(path) = tab.path.as_ref().filter(|p| crate::documents::is_csv(p)) {
             let path = path.clone();
             tab_bar = tab_bar.child(
@@ -1155,7 +1150,7 @@ impl Workbench {
             ),
             Preview::Markdown(text, blocks, _) => content
                 .overflow_hidden()
-                .child(self.markdown_body(tab, text, blocks, r.w, cx)),
+                .child(self.markdown_body(tab, text, blocks, r.w, editing_markdown, cx)),
             Preview::Word(document) => {
                 let (actions, body) = document.view(tab.id, r.w, false, self, window, cx);
                 tab_bar = tab_bar.child(actions);
@@ -1168,7 +1163,7 @@ impl Workbench {
                 .when_some(self.file_wait_label(tab.id), |d, text| d.child(text)),
             Preview::Image(image) => content.overflow_hidden()
                 .child(self.picture_view(tab, image, r, false, cx)),
-            Preview::Office(text) => content.child(text.clone()),
+            Preview::Office(text, _) => content.child(text.clone()),
             Preview::Unsupported => content.child(
                 ui::col()
                     .size_full()
@@ -1359,7 +1354,9 @@ impl Render for Workbench {
             }
         } else if matches!(self.chrome.menu, Some((Popup::Branches { .. }, ..))) {
             let focus = self.chrome.branch_picker.as_ref()
-                .and_then(|picker| picker.visible_input())
+                .and_then(|picker| picker.directory()
+                    .filter(|field| gpui::Focusable::focus_handle(*field, cx).is_focused(w))
+                    .or_else(||picker.visible_input()))
                 .map(|input| gpui::Focusable::focus_handle(input, cx))
                 .unwrap_or_else(|| self.focus.clone());
             if !focus.is_focused(w) {
@@ -1721,7 +1718,7 @@ impl Render for Workbench {
                 let open = matches!(
                     self.chrome.menu,
                     Some((Popup::Branches { above_status: true }, ..))
-                );
+                ) && !self.tree_picker_open();
                 d.child(
                     row()
                         .id("branch")

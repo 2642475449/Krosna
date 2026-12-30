@@ -48,6 +48,7 @@ fn docx_keeps_styles_columns_images_and_page_fields() -> Result<(), Box<dyn std:
     let Preview::Word(doc) = preview else {
         panic!("structured preview")
     };
+    assert_eq!(doc.body_chars, 22);
     assert_eq!(doc.pages.len(), 3);
     let [Block::Text(title), Block::Row(cells), Block::Text(before)] =
         doc.pages[0].blocks.as_slice()
@@ -79,7 +80,7 @@ fn docx_large_layout_preserves_text_fallback() -> Result<(), Box<dyn std::error:
         "<p><r><t>正文</t></r></p>".repeat(3001)
     );
     assert!(
-        matches!(sample(&[("word/document.xml",document.as_bytes())])?,Preview::Office(text) if text.contains("正文"))
+        matches!(sample(&[("word/document.xml",document.as_bytes())])?,Preview::Office(text, Some(6002)) if text.contains("正文"))
     );
     Ok(())
 }

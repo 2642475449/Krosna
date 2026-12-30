@@ -557,6 +557,8 @@ fn embedded_editor_is_a_hidden_child_and_obeys_host_commands() -> Result<()> {
             column: 1,
             dirty: false,
             chars: 15,
+            selected: 0,
+            complete: true,
             crlf: true,
             tab_size: 4,
             cursor_count: 1,

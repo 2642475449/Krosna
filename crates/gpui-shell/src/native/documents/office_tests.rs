@@ -19,6 +19,17 @@ pub(super) fn fixture(
 }
 
 #[test]
+fn odf_counts_only_body_text() -> Result<(), Box<dyn std::error::Error>> {
+    let xml = "<document><meta>skip</meta><body><text><h>标题</h>
+        <p>A&amp;<span>🦀</span><s c='2'/>B</p></text></body></document>";
+    for ext in ["odt", "ott"] {
+        assert!(matches!(fixture(ext, &[("content.xml", xml.as_bytes())])?,
+            Preview::Office(_, Some(8))));
+    }
+    Ok(())
+}
+
+#[test]
 fn relationships_only_name_internal_parts() {
     let links = ooxml::relationships(
         r#"<Relationships>
@@ -53,10 +64,10 @@ fn csv_keeps_source_editable_and_side_preview_scoped() -> io::Result<()> {
 #[test]
 fn incomplete_office_packages_still_show_text() -> Result<(), Box<dyn std::error::Error>> {
     assert!(
-        matches!(fixture("pptx",&[("ppt/slides/slide1.xml",b"<p><t>one</t></p>")])?,Preview::Office(s) if s.contains("one"))
+        matches!(fixture("pptx",&[("ppt/slides/slide1.xml",b"<p><t>one</t></p>")])?,Preview::Office(s, _) if s.contains("one"))
     );
     assert!(
-        matches!(fixture("xlsx",&[("xl/worksheets/sheet1.xml",b"<row><c><v>123</v></c></row>")])?,Preview::Office(s) if s.contains("123"))
+        matches!(fixture("xlsx",&[("xl/worksheets/sheet1.xml",b"<row><c><v>123</v></c></row>")])?,Preview::Office(s, _) if s.contains("123"))
     );
     Ok(())
 }

@@ -4,7 +4,11 @@ use std::{collections::BTreeSet, path::PathBuf};
 #[derive(Clone, Debug)]
 pub(crate) enum Kind {
     Checkout(String),
-    Worktree { name: String, path: PathBuf },
+    Worktree {
+        name: String,
+        path: PathBuf,
+        open: bool,
+    },
     Rename(String),
     Delete,
     Merge,
@@ -14,6 +18,7 @@ impl Kind {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Checkout(_) => "createBranch",
+            Self::Worktree { open: true, .. } => "treeCreateSwitch",
             Self::Worktree { .. } => "branchWorktree",
             Self::Rename(_) => "branchRename",
             Self::Delete => "gitDeleteBranch",
@@ -34,6 +39,16 @@ pub(crate) fn worktree_path(repo: &Snapshot, name: &str) -> Option<PathBuf> {
     dir.push("-");
     dir.push(name.replace('/', "-"));
     Some(repo.root.with_file_name(dir))
+}
+
+pub(crate) fn sibling_path(repo: &Snapshot, directory: &str) -> Option<PathBuf> {
+    if crate::confirm::is_invalid_entry_name(directory)
+        || directory.ends_with('.')
+        || directory.contains('\0')
+    {
+        return None;
+    }
+    Some(repo.root.parent()?.join(directory))
 }
 
 pub(crate) fn valid_name(name: &str) -> bool {
@@ -98,8 +113,16 @@ impl Operation {
                 run(dir, &["switch", "--no-track", "-c", name, source])
             }
             Kind::Checkout(_) => Err("stale".into()),
-            Kind::Worktree { name, path } => {
-                if worktree_path(now, name).as_ref() != Some(path)
+            Kind::Worktree { name, path, open } => {
+                let expected = if *open {
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| sibling_path(now, s))
+                } else {
+                    worktree_path(now, name)
+                };
+                if expected.as_ref() != Some(path)
+                    || path.symlink_metadata().is_ok()
                     || path.try_exists().unwrap_or(true)
                 {
                     return Err("branchPathTaken".into());

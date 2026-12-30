@@ -431,6 +431,7 @@ pub(crate) fn read(archive: &mut Archive) -> Option<Document> {
         }
     }
     Some(Document {
+        body_chars: super::body_chars(&pages),
         width,
         height,
         margins,

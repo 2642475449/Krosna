@@ -327,6 +327,7 @@ fn parse(word: &[u8], table: &[u8]) -> Option<Document> {
     }
     body.finish_page()?;
     (!body.pages.is_empty()).then_some(Document {
+        body_chars: super::body_chars(&body.pages),
         width: 794.,
         height: 1122.,
         margins: [80., 72., 80., 72.],

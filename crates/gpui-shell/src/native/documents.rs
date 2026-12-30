@@ -226,11 +226,11 @@ impl Workbench {
                 .justify_end()
                 .border_b_1()
                 .border_color(t.card_border)
-                .child(self.markdown_actions(tab, false, cx));
+                .child(self.markdown_actions(tab, false, None, cx));
             return crate::ui::col()
                 .size_full()
                 .child(toolbar)
-                .child(div().flex_1().min_h_0().child(self.markdown_body(tab, text, blocks, width, cx)));
+                .child(div().flex_1().min_h_0().child(self.markdown_body(tab, text, blocks, width, false, cx)));
         }
         let mut top = div()
             .flex()

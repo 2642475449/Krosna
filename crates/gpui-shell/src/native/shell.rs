@@ -19,6 +19,7 @@ pub(super) enum Popup {
     File,
     GitFile,
     GitMore,
+    DiffMore,
     Commit,
     Branches { above_status: bool },
     CommitProfiles,
@@ -35,7 +36,7 @@ pub(super) enum Popup {
 
 const MENU_ITEM_HEIGHT: f32 = ui::tokens::MENU_ITEM_H;
 pub(super) const MENU_CHROME_VERTICAL: f32 = 10.;
-const BRANCH_MENU_MAX_HEIGHT: f32 = 368.;
+pub(super) const BRANCH_MENU_MAX_HEIGHT: f32 = 368.;
 const NEW_MENU_HEADING_HEIGHT: f32 = 24.;
 
 fn installed_shells() -> impl Iterator<Item = &'static crate::shells::ShellProfile> {
@@ -61,8 +62,10 @@ pub(crate) enum MenuTrigger {
     Commands,
     New(usize, f32),
     Branches(bool),
+    Worktrees,
     Profiles,
     GitMore(f32, f32),
+    DiffMore(f32, f32),
     GitActions,
 }
 
@@ -303,6 +306,11 @@ fn symbol_svg(key: &str, side: f32, pixels: u32) -> String {
         "diff" => {
             r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M12 10v6M9 13h6M9 18h6"/>"#
         }
+        "diff-split" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>"#,
+        "diff-unified" => r#"<path d="M4 6h16M4 12h16M4 18h10"/>"#,
+        "fold-unchanged" => {
+            r#"<path d="M12 3v5m0 0-3-3m3 3 3-3M12 21v-5m0 0-3 3m3-3 3 3M4 12h16"/>"#
+        }
         "list" => r#"<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>"#,
         "file-plus" => {
             r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M12 18v-6M9 15h6"/>"#
@@ -437,6 +445,7 @@ impl Workbench {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let was_trees = self.tree_picker_open();
         let previous = self.chrome.menu.take().map(|(kind, ..)| kind);
         self.chrome.file_copy_submenu = false;
         let commands = matches!(
@@ -467,8 +476,15 @@ impl Workbench {
             Some(MenuTrigger::AuxAdd(top)) => (Popup::AuxAdd, (x - 160.).max(8.), top),
             Some(MenuTrigger::AuxOverflow(top)) => (Popup::AuxOverflow, (x - 200.).max(8.), top),
             Some(MenuTrigger::GitMore(left, top)) => (Popup::GitMore, left, top),
+            Some(MenuTrigger::DiffMore(left, top)) => (Popup::DiffMore, left, top),
             Some(MenuTrigger::GitActions) => (Popup::GitActions, x - 202., y + 16.),
             Some(MenuTrigger::Profiles) => (Popup::CommitProfiles, x - 202., y + 14.),
+            Some(MenuTrigger::Worktrees) => {
+                if !was_trees {
+                    self.open_tree_picker(x, cx);
+                }
+                return;
+            }
             Some(MenuTrigger::Branches(above_status)) => {
                 let (x, y) = if above_status {
                     (x, y)
@@ -487,7 +503,7 @@ impl Workbench {
                 return;
             }
         };
-        if previous != Some(kind) {
+        if previous != Some(kind) || was_trees {
             self.popup(kind, x, y, cx);
         }
     }
@@ -973,6 +989,8 @@ impl Workbench {
             248_f32.min((w - 12.).max(1.))
         } else if kind == Popup::AuxAdd {
             192.
+        } else if kind == Popup::DiffMore {
+            if self.project.language == 1 { 204. } else { 236. }
         } else if kind == Popup::GitMore {
             let tracked = self.tools.git.as_ref().is_some_and(|repo| repo.target.is_some());
             let preferred: f32 = match (self.project.language, tracked) {
@@ -1001,6 +1019,16 @@ impl Workbench {
                 (MENU_CHROME_VERTICAL + crate::tools::git_sidebar::git_menu_height(kind))
                     .min((h - 12.).max(1.)), None,
             ),
+            Popup::DiffMore => {
+                let groups = self.diff_menu_groups();
+                let count = groups.iter().map(Vec::len).sum::<usize>() as f32;
+                let dividers = groups.len().saturating_sub(1) as f32 * 9.;
+                (
+                    (MENU_CHROME_VERTICAL + count * MENU_ITEM_HEIGHT + dividers)
+                        .min((h - 12.).clamp(48., 360.)),
+                    None,
+                )
+            }
             Popup::CommitProfiles => (
                 (MENU_CHROME_VERTICAL
                     + self.project.preferences.git.profiles.len() as f32 * MENU_ITEM_HEIGHT)
@@ -1068,7 +1096,7 @@ impl Workbench {
         };
         let mut menu = ui::popup_menu(t, "panel-menu", width, height)
             .when(kind == Popup::AuxOverflow, |menu| menu.track_scroll(&self.chrome.menu_scroll))
-            .when(matches!(kind, Popup::Tab(..) | Popup::File | Popup::GitFile | Popup::GitMore | Popup::GitActions | Popup::Session(_) | Popup::AuxTab(_)), |menu| {
+            .when(matches!(kind, Popup::Tab(..) | Popup::File | Popup::GitFile | Popup::GitMore | Popup::GitActions | Popup::DiffMore | Popup::Session(_) | Popup::AuxTab(_)), |menu| {
                 menu.track_scroll(&self.chrome.menu_scroll)
                     .on_mouse_move(cx.listener(|this, _, _, cx| {
                         if this.chrome.menu_key.take().is_some() {
@@ -1306,6 +1334,9 @@ impl Workbench {
                     }
                 }
             }
+            Popup::DiffMore => {
+                menu = self.diff_more_menu(menu, cx);
+            }
             Popup::Session(id) => menu = self.session_menu(menu, id, cx),
             Popup::Tab(pane, tab) => {
                 menu = self.tab_menu(menu, pane, tab, cx);
@@ -1398,6 +1429,10 @@ impl Workbench {
                 let busy = self.tools.git_busy;
                 group_keys(self.git_file_menu_groups(), |k| !busy || !is_git_file_write_key(k))
             }
+            Popup::DiffMore => {
+                let busy = self.tools.git_busy;
+                group_keys(self.diff_menu_groups(), |k| !busy || !matches!(k, "stage" | "unstage" | "revert" | "undo"))
+            }
             _ => return,
         };
         let current = self.chrome.menu_key.filter(|key| keys.contains(&Some(*key)));
@@ -1432,6 +1467,7 @@ impl Workbench {
                     Popup::File => self.file_menu_action(key, w, cx),
                     Popup::GitMore | Popup::GitActions => self.git_menu_action(kind, key, w, cx),
                     Popup::GitFile => self.git_file_menu_action(key, w, cx),
+                    Popup::DiffMore => self.diff_menu_action(key, w, cx),
                     _ => return,
                 }
             }

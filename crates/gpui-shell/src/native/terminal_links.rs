@@ -387,7 +387,7 @@ impl Workbench {
             _ if request.mode == Mode::Side
                 || matches!(
                     preview,
-                    Preview::Pdf(_) | Preview::Image(_) | Preview::Office(_) | Preview::Word(_)
+                    Preview::Pdf(_) | Preview::Image(_) | Preview::Office(_, _) | Preview::Word(_)
                         | Preview::Spreadsheet(_) | Preview::Slides(_) | Preview::Media(_)
                 )
                 || (location.is_none() && matches!(preview, Preview::Markdown(..))) =>

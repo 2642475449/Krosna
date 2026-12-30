@@ -208,7 +208,7 @@ fn danger_colors(t: Theme) -> (Rgba, Rgba) {
     )
 }
 
-fn danger_outline(t: Theme) -> Rgba {
+pub(crate) fn danger_outline(t: Theme) -> Rgba {
     (0..=100)
         .map(|i| mix_color(t.danger, t.text, i as f32 / 100.))
         .find(|ink| contrast(*ink, t.panel) >= 4.5)

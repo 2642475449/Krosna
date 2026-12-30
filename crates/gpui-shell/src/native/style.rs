@@ -59,6 +59,8 @@ pub struct Theme {
     pub window_close_text: Rgba,
     pub add: Rgba,
     pub remove: Rgba,
+    pub diff_stat_add: Rgba,
+    pub diff_stat_del: Rgba,
 }
 impl Theme {
     pub fn is_light(&self) -> bool {
@@ -144,6 +146,8 @@ impl Theme {
                 "code-number"
             }),
             remove: color(if index < 2 { "danger" } else { "code-string" }),
+            diff_stat_add: color("diff-stat-add"),
+            diff_stat_del: color("diff-stat-del"),
             panel: color("bg-card-solid"),
             hover: color("bg-hover"),
             border: color("border"),
@@ -205,7 +209,7 @@ fn parse_locale(index: usize) -> serde_json::Value {
         ("tabBar", "allTabs restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
         ("sidebar", "openSession copyProjectPath renameSession pinSession unpinSession pinnedSection sessionsSection archiveSession sessionArchived gitFileHistory"),
         ("common", "openInFileManager openInExplorer openInAssociatedApp"),
-        ("fileTabs", "previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut mediaPlay mediaPause mediaMute mediaUnmute mediaVolume mediaSeek mediaLoading mediaUnavailable pdfPreviousPage pdfNextPage openFailed binaryUnsupported"),
+        ("fileTabs", "openInBrowser previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut mediaPlay mediaPause mediaMute mediaUnmute mediaVolume mediaSeek mediaLoading mediaUnavailable pdfPreviousPage pdfNextPage openFailed binaryUnsupported"),
     ] {
         for key in keys.split_whitespace() {
             labels[key] = json[group][key].clone();

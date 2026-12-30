@@ -13,6 +13,17 @@ fn overlap(a: &Range<u64>, b: &Range<u64>) -> bool {
 }
 
 impl Session {
+    pub fn selected_chars(&mut self) -> Result<u64> {
+        self.validate_cursors();
+        let mut count = 0;
+        for range in std::iter::once(self.range()).chain(self.extra.iter().cloned()) {
+            if !range.is_empty() {
+                count += self.doc.prefix(range.end)?.chars - self.doc.prefix(range.start)?.chars;
+            }
+        }
+        Ok(count)
+    }
+
     pub fn cursor_count(&self) -> usize {
         if self.extra_revision == self.doc.revision() {
             1 + self.extra.len()
@@ -317,6 +328,18 @@ mod tests {
         assert_eq!(text(&mut s)?, "猫 猫 猫");
         press(&mut s, VK_Y, true)?;
         assert_eq!(text(&mut s)?, "中🦀 中🦀 中🦀");
+        Ok(())
+    }
+
+    #[test]
+    fn selected_chars_counts_unicode_across_ranges() -> Result<()> {
+        let (_dir, mut s) = sample("中🦀 abc")?;
+        assert_eq!(s.selected_chars()?, 0);
+        s.anchor = 7;
+        s.head = 0;
+        assert_eq!(s.selected_chars()?, 2);
+        s.add_selection(8..11)?;
+        assert_eq!(s.selected_chars()?, 5);
         Ok(())
     }
 

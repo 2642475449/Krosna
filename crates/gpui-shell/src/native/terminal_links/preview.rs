@@ -199,11 +199,11 @@ fn office(path: &Path, ext: &str) -> Option<Preview> {
         "xlsx" | "xlsm" => spreadsheet::read(&mut archive).map(|book| Preview::Spreadsheet(Arc::new(book))),
         "pptx" | "pptm" => slides::read(&mut archive).map(|deck| Preview::Slides(Arc::new(deck))),
         _ => None,
-    }.or_else(|| office_text(&mut archive).map(Preview::Office))
+    }.or_else(|| office_text(&mut archive, ext))
 }
 
 // 其他 Office 格式及无法排版的文档仍可提取正文。
-fn office_text(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<gpui::SharedString> {
+fn office_text(archive: &mut zip::ZipArchive<std::fs::File>, ext: &str) -> Option<Preview> {
     use quick_xml::events::Event;
     let mut names: Vec<_> = archive
         .file_names()
@@ -217,6 +217,7 @@ fn office_text(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<gpui::Sha
         .map(str::to_owned)
         .collect();
     names.sort_by_key(|s| (s.len(), s.clone()));
+    let mut body_chars = None;
     let mut remaining = LIMIT;
     let mut text = String::new();
     let mut strings = vec![];
@@ -229,6 +230,11 @@ fn office_text(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<gpui::Sha
             .read_to_string(&mut xml)
             .ok()?;
         remaining = remaining.checked_sub(xml.len() as u64)?;
+        if matches!(ext, "docx" | "docm") && name == "word/document.xml"
+            || matches!(ext, "odt" | "ott") && name == "content.xml"
+        {
+            body_chars = crate::documents::word::fallback_chars(&xml, name == "content.xml");
+        }
         let mut reader = quick_xml::Reader::from_str(&xml);
         let mut shared = false;
         let mut item = String::new();
@@ -268,8 +274,9 @@ fn office_text(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<gpui::Sha
         }
         text.push('\n')
     }
-    (!text.trim().is_empty()).then(|| text.into())
+    (!text.trim().is_empty()).then(|| Preview::Office(text.into(), body_chars))
 }
+
 pub(crate) fn special(path: &Path) -> Option<Preview> {
     if image_name(&path.to_string_lossy()) {
         return Some(Preview::Image(Picture::load(path)));
@@ -287,7 +294,7 @@ pub(crate) fn special(path: &Path) -> Option<Preview> {
     }
     if matches!(
         ext.as_str(),
-        "docx" | "pptx" | "xlsx" | "docm" | "pptm" | "xlsm" | "odt" | "odp" | "ods"
+        "docx" | "pptx" | "xlsx" | "docm" | "pptm" | "xlsm" | "odt" | "ott" | "odp" | "ods"
     ) {
         return Some(office(path, &ext).unwrap_or(Preview::Unsupported));
     }
@@ -358,7 +365,7 @@ mod tests {
                 .as_bytes(),
         )?;
         writer.finish()?;
-        assert!(matches!(special(&path),Some(Preview::Office(v)) if v.contains("第一行\nhello")));
+        assert!(matches!(special(&path),Some(Preview::Office(v, _)) if v.contains("第一行\nhello")));
         let image = d.path().join("图片.png");
         std::fs::write(
             &image,

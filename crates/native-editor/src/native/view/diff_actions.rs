@@ -114,7 +114,9 @@ impl View {
     }
 
     fn diff_y(&self, row: u64) -> f32 {
-        (row as i64 - self.top as i64) as f32 * self.face.height - self.snap(self.offset as f32)
+        (self.folds.visual(row) as i64 - self.folds.visual(self.top) as i64) as f32
+            * self.face.height
+            - self.snap(self.offset as f32)
     }
 
     fn diff_at(&self, s: &Session, x: f32, y: f32) -> Option<Bar> {

@@ -83,12 +83,32 @@ impl Folds {
         self.closed.insert(first, last);
         self.rebuild();
     }
-    fn unfold(&mut self, row: u64) -> bool {
+    pub(super) fn unfold(&mut self, row: u64) -> bool {
         if self.closed.remove(&row).is_none() {
             return false;
         }
         self.rebuild();
         true
+    }
+    pub(super) fn set_ranges(&mut self, ranges: impl IntoIterator<Item = (u64, u64)>) {
+        self.closed.clear();
+        for (first, last) in ranges {
+            if last > first {
+                self.closed.insert(first, last);
+            }
+        }
+        self.rebuild();
+    }
+    pub(super) fn visual_f64(&self, row: f64) -> f64 {
+        let row = row.max(0.);
+        let base = row.floor() as u64;
+        let frac = row - base as f64;
+        self.visual(base) as f64 + if self.hidden(base) { 0. } else { frac }
+    }
+    pub(super) fn logical_f64(&self, visual: f64) -> f64 {
+        let visual = visual.max(0.);
+        let base = visual.floor() as u64;
+        self.logical(base) as f64 + (visual - base as f64)
     }
 }
 
@@ -214,7 +234,7 @@ fn extent(source: &str, eof: bool) -> Option<u64> {
 }
 
 impl View {
-    pub(super) fn draw_fold(&self, row: u64, line: &Line, y: f32) -> Result<()> {
+    fn draw_fold_inner(&self, row: u64, line: &Line, y: f32, diff_mode: bool) -> Result<()> {
         let last = self.folds.end(row);
         if last.is_none() {
             if self.fold_hover_y.is_none() || self.left > 0 {
@@ -242,7 +262,8 @@ impl View {
             }
         }
         // The inline hidden-line count stays visible when the rail is idle.
-        let Some(pointer_y) = self.fold_hover_y else {
+        let show_diff_chevron = diff_mode && last.is_some();
+        let Some(pointer_y) = self.fold_hover_y.or(show_diff_chevron.then_some(-1.)) else {
             return Ok(());
         };
         let hovered = (y..y + h).contains(&pointer_y);
@@ -273,6 +294,46 @@ impl View {
             }
         }
         Ok(())
+    }
+    pub(super) fn draw_fold(&self, row: u64, line: &Line, y: f32) -> Result<()> {
+        self.draw_fold_inner(row, line, y, false)
+    }
+    pub(super) fn draw_diff_fold(&self, row: u64, line: &Line, y: f32) -> Result<()> {
+        self.draw_fold_inner(row, line, y, true)
+    }
+    pub fn diff_fold_gap_at(&mut self, s: &mut Session, x: f32, y: f32) -> Result<Option<usize>> {
+        let Some(diff) = s.diff.as_ref() else {
+            return Ok(None);
+        };
+        if self.folds.closed.is_empty() || y < 0. || y >= self.content_height() {
+            return Ok(None);
+        }
+        let row = self.row_at_y(y);
+        let Some(last) = self.folds.end(row) else {
+            return Ok(None);
+        };
+        let hit = (self.gutter - 22. ..self.gutter).contains(&x) || {
+            let line = self.cache.get(&row);
+            match line {
+                Some(line) => {
+                    let pill_x = self.snap(
+                        self.gutter + line.x(line.start + line.text.len() as u64)? + self.face.cell,
+                    );
+                    let text = format!("… {}", last - row);
+                    let pill_right = pill_x + self.measure(&text) + 12.;
+                    (pill_x..=pill_right).contains(&x)
+                }
+                None => false,
+            }
+        };
+        if !hit {
+            return Ok(None);
+        }
+        Ok(diff
+            .unchanged_gaps(super::super::diff::DIFF_FOLD_CONTEXT, false)
+            .into_iter()
+            .find(|&(_, first, _)| first == row)
+            .map(|(gap, _, _)| gap))
     }
     pub fn next_visible(&self, row: u64, delta: i64) -> u64 {
         self.folds

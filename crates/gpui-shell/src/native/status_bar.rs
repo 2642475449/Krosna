@@ -14,6 +14,8 @@ use std::path::Path;
 #[derive(Clone, Copy)]
 pub struct Stats {
     pub chars: u64,
+    pub selected: u64,
+    pub complete: bool,
     pub crlf: bool,
     pub indent: Option<(bool, usize)>,
     pub read_only: bool,
@@ -22,6 +24,8 @@ impl Stats {
     pub fn preview(text: &str, read_only: bool) -> Self {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         Self {
+            selected: 0,
+            complete: true,
             chars: text.chars().count() as u64,
             crlf: text
                 .split_once('\n')
@@ -34,7 +38,6 @@ impl Stats {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
     Options,
-    Trees,
     Notices,
 }
 const OPTIONS: [&str; 10] = [
@@ -105,7 +108,41 @@ impl History {
         self.items.iter().any(|n| n.unread)
     }
 }
-fn tree_name(path: &Path) -> String {
+fn writing_document(path: &Path) -> bool {
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        return matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "txt" | "text" | "asc" | "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx"
+                | "adoc" | "asciidoc" | "ascdoc" | "rst" | "rest" | "tex" | "latex" | "ltx"
+                | "typ" | "org" | "wiki" | "mediawiki" | "textile" | "fountain" | "journal" | "norg"
+        );
+    }
+    path.file_name().and_then(|s| s.to_str()).is_some_and(|name| {
+        matches!(
+            name.to_ascii_uppercase().as_str(),
+            "README" | "LICENSE" | "LICENCE" | "CHANGELOG" | "CONTRIBUTING" | "AUTHORS"
+                | "NOTICE" | "TODO" | "COPYING" | "INSTALL" | "NEWS"
+        )
+    })
+}
+
+fn character_count(path: &Path, stats: Option<Stats>, preview: &Preview) -> Option<(&'static str, u64)> {
+    if let Some(s) = stats {
+        if s.selected > 0 {
+            return Some(("statusSelectedCharacters", s.selected));
+        }
+        return (s.complete && writing_document(path)).then_some(("statusCharacters", s.chars));
+    }
+    // 仅使用后台解析出的正文，避免将格式标记或分页时重复的页眉计入。
+    let count = match preview {
+        Preview::Word(doc) => doc.body_chars,
+        Preview::Office(_, Some(count)) => *count,
+        _ => return None,
+    };
+    Some(("statusCharacters", count))
+}
+
+pub(super) fn tree_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -171,18 +208,19 @@ impl Workbench {
             .tools
             .git
             .as_ref()
-            .filter(|r| r.worktrees.len() > 1 && visible("statusTree"));
+            .filter(|r| !r.root.as_os_str().is_empty() && visible("statusTree"));
         let room = w - if repo.is_some() { 120. } else { 0. };
         let mut label =
             |text: String| items.push(div().flex_shrink_0().child(text).into_any_element());
         if let Some(e) = ed.and_then(|e| e.error.clone()) {
             label(e)
         }
-        if let Some(s) = stats.filter(|_| !mirror && room >= 720. && visible("statusCount")) {
-            label(
-                self.t("statusCharacters")
-                    .replace("{{count}}", &s.chars.to_string()),
-            );
+        if !mirror && room >= 720. && visible("statusCount") {
+            if let Some((key, count)) = tab.path.as_deref().and_then(|path| {
+                character_count(path, stats, &tab.preview)
+            }) {
+                label(self.t(key).replace("{{count}}", &count.to_string()));
+            }
         }
         if let Some((line, col)) = ed
             .and_then(|e| e.position)
@@ -229,7 +267,8 @@ impl Workbench {
             items.push(div().flex_shrink_0().child(lang).into_any_element());
         }
         if let Some(repo) = repo {
-            let name = if repo.worktrees.first() == Some(&repo.root) {
+            let open = self.tree_picker_open();
+            let name = if repo.worktrees.iter().any(|tree| tree.main && tree.path == repo.root) {
                 self.t("statusMainTree")
             } else {
                 tree_name(&repo.root)
@@ -240,17 +279,18 @@ impl Workbench {
                     .h(px(22.))
                     .px_1()
                     .rounded_md()
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .gap_1()
-                    .hover(move |s| s.bg(t.hover))
+                    .when(open, |d| d.bg(t.active))
+                    .hover(move |s| s.bg(if open { t.active } else { t.hover }))
                     .child(symbol("files", 14.))
                     .when(w >= 810., |d| {
                         d.child(div().max_w(px(112.)).truncate().child(name))
                     })
+                    .child(symbol(if open { "up" } else { "down" }, 11.))
                     .tooltip(tip(repo.root.display().to_string(), t))
-                    .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
-                        this.popup(Popup::Status(Menu::Trees), e.position().x.into(), 0., cx)
-                    }))
+                    .map(|d| self.menu_button(d, crate::shell::MenuTrigger::Worktrees, cx))
                     .into_any_element(),
             )
         }
@@ -292,7 +332,6 @@ impl Workbench {
         let t = self.theme;
         let width = (match kind {
             Menu::Notices => 362f32,
-            Menu::Trees => 300.,
             Menu::Options => 206.,
         })
         .min((w - 16.).max(1.));
@@ -343,37 +382,6 @@ impl Workbench {
                             this.changed(cx);
                         })),
                 );
-            }
-            Menu::Trees => {
-                if let Some(repo) = &self.tools.git {
-                    for (i, path) in repo.worktrees.iter().enumerate() {
-                        let active = path == &repo.root;
-                        let label = if i == 0 {
-                            self.t("statusMainTree")
-                        } else {
-                            tree_name(path)
-                        };
-                        let target = path.clone();
-                        menu = menu.child(
-                            ui::menu_item(t, ("worktree", i))
-                                .flex_shrink_0()
-                                .child(
-                                    div()
-                                        .w(px(16.))
-                                        .when(active, |d| d.child(symbol("check", 14.))),
-                                )
-                                .child(div().truncate().child(label))
-                                .tooltip(tip(path.display().to_string(), t))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.chrome.menu = None;
-                                    if !active {
-                                        this.open_project(target.clone(), cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                }
             }
             Menu::Notices => {
                 let history = &self.chrome.notices;
@@ -542,6 +550,25 @@ impl Workbench {
 }
 
 #[test]
+fn status_count_follows_selection_and_file_type() {
+    let mut stats = Stats::preview("中文🦀", false);
+    let count = |name: &str, s| character_count(Path::new(name), Some(s), &Preview::NativeText);
+    stats.complete = false;
+    assert_eq!(count("loading.txt", stats), None);
+    stats.complete = true;
+    for name in ["notes.MD", "a.Txt", "readme", "LICENCE", "a.typ", "a.norg"] {
+        assert_eq!(count(name, stats), Some(("statusCharacters", 3)));
+    }
+    for name in [".gitignore", "README.rs", "a.toml", "a.log", "a.rtf", "a.csv", "a.unknown"] {
+        assert_eq!(count(name, stats), None);
+        stats.selected = 2;
+        assert_eq!(count(name, stats), Some(("statusSelectedCharacters", 2)));
+        stats.selected = 0;
+        assert_eq!(count(name, stats), None);
+    }
+}
+
+#[test]
 fn preview_status_counts_scalars_and_excludes_bom() {
     let s = Stats::preview("\u{feff}中🦀\r\n", true);
     assert_eq!(s.chars, 4);
@@ -698,6 +725,87 @@ pub(super) async fn smoke_markdown(
             })?;
         }
     }
+    // 从源码入口输入，再切换分栏，确认复用同一缓冲区并在保存后刷新预览。
+    use krosna_native_editor::native::{control, EmbeddedAction};
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        UI::WindowsAndMessaging::{GetWindowRect, PostMessageW, WM_CHAR},
+    };
+    let tick = std::time::Duration::from_millis(75);
+    view.update(cx, |this, cx| {
+        this.project.language = 1;
+        this.labels = crate::style::locale(1);
+        cx.notify();
+    });
+    cx.background_executor().timer(tick * 3).await;
+    let click_mode = |offset: f32, cx: &mut gpui::AsyncApp| {
+        window.update(cx, |_, w, cx| {
+            let x = f32::from(w.viewport_size().width) - offset;
+            crate::smoke::drag(w, cx, x, 58., 0., 0.);
+        })
+    };
+    click_mode(150., cx)?;
+    let mut handle = None;
+    for _ in 0..70 {
+        cx.background_executor().timer(tick).await;
+        handle = view.update(cx, |v, _| {
+            v.editors
+                .open
+                .get(&path)
+                .filter(|ed| ed.position.is_some())
+                .and_then(|ed| ed.hwnd)
+        });
+        if handle.is_some() {
+            break;
+        }
+    }
+    let hwnd = handle.ok_or("Markdown source editor missing")?;
+    let width = || -> windows::core::Result<i32> {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(HWND(hwnd as _), &mut rect)? };
+        Ok(rect.right - rect.left)
+    };
+    let full_width = width()?;
+    unsafe { PostMessageW(HWND(hwnd as _), WM_CHAR, WPARAM('X' as usize), LPARAM(1))? };
+    for _ in 0..40 {
+        cx.background_executor().timer(tick).await;
+        if crate::editor::dirty_file(&path) {
+            break;
+        }
+    }
+    assert!(crate::editor::dirty_file(&path));
+    click_mode(80., cx)?;
+    cx.background_executor().timer(tick * 3).await;
+    assert!(
+        (width()? * 2 - full_width).abs() < 6,
+        "Markdown split width"
+    );
+    assert!(crate::editor::dirty_file(&path));
+    control(hwnd, EmbeddedAction::Save)?;
+    for _ in 0..70 {
+        cx.background_executor().timer(tick).await;
+        if view.update(cx, |v, _| {
+            let m = &v.project.model;
+            matches!(&m.pane(m.active).tab().preview, Preview::Markdown(raw, _, _) if raw.contains('X'))
+        }) {
+            break;
+        }
+    }
+    let saved = std::fs::read_to_string(&path)?;
+    assert_eq!(saved.replace('X', ""), text);
+    assert!(saved.contains('X'));
+    view.update(cx, |v, _| {
+        let m = &v.project.model;
+        assert!(matches!(&m.pane(m.active).tab().preview, Preview::Markdown(raw, _, _) if raw.as_ref() == saved));
+    });
+    click_mode(30., cx)?;
+    for _ in 0..40 {
+        cx.background_executor().timer(tick).await;
+        if view.update(cx, |v, _| !v.editors.open.contains_key(&path)) {
+            break;
+        }
+    }
+    assert!(view.update(cx, |v, _| !v.editors.open.contains_key(&path)));
     println!("STATUS_MARKDOWN_OK");
     Ok(())
 }

@@ -389,16 +389,34 @@ pub(crate) struct ViewState {
     metadata_open: Option<bool>,
 }
 
+impl ViewState {
+    pub(crate) fn split(&self) -> bool {
+        self.mode == Mode::Split
+    }
+
+    fn displayed_mode(self, editing: bool) -> Mode {
+        // 铅笔、F2 和跳转到指定行也能直接启动编辑器。
+        if editing && !self.split() {
+            Mode::Source
+        } else {
+            self.mode
+        }
+    }
+}
+
 impl Workbench {
     pub(crate) fn markdown_actions(
         &self,
         tab: &model::Tab,
         compact: bool,
+        editable: Option<&Path>,
         cx: &Context<Self>,
     ) -> Div {
         let t = self.theme;
         let id = tab.id;
         let state = self.tools.markdown.get(&id).copied().unwrap_or_default();
+        let editing = editable.is_some_and(|path| self.editors.open.contains_key(path));
+        let current = state.displayed_mode(editing);
         let mut modes = ui::segmented_strip(t);
         for (key, mode, icon) in [
             ("previewModeSource", Mode::Source, "md-source"),
@@ -406,23 +424,36 @@ impl Workbench {
             ("previewModePreview", Mode::Preview, "eye"),
         ] {
             let button = if compact {
-                ui::segment_base(t, key, mode == state.mode)
+                ui::segment_base(t, key, mode == current)
                     .px_0()
                     .w(px(24.))
                     .justify_center()
                     .child(symbol(icon, 16.))
                     .tooltip(tip(self.t(key), t))
             } else {
-                ui::segment(t, key, self.t(key), mode == state.mode)
+                ui::segment(t, key, self.t(key), mode == current)
             };
-            modes = modes.child(
-                button.on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.tools.markdown.entry(id).or_default().mode = mode;
+            let path = editable.map(Path::to_owned);
+            modes = modes.child(button.on_click(cx.listener(move |this, _, w, cx| {
+                this.tools.md_selection = None;
+                if let Some(path) = &path {
+                    if mode == Mode::Preview {
+                        // 关闭可能被用户取消，等编辑器真正退出后再切换视图。
+                        if let Some(editor) = this.editors.open.get_mut(path) {
+                            editor.close();
+                        }
                         cx.notify();
-                    },
-                )),
-            );
+                        return;
+                    }
+                    if let Some(editor) = this.editors.open.get_mut(path) {
+                        editor.request_focus();
+                    } else {
+                        this.edit(path.clone(), 1, w, cx);
+                    }
+                }
+                this.tools.markdown.entry(id).or_default().mode = mode;
+                cx.notify();
+            })));
         }
         ui::row()
             .gap(px(if compact { 2. } else { 6. }))
@@ -435,13 +466,23 @@ impl Workbench {
         text: &SharedString,
         blocks: &Arc<Vec<Block>>,
         width: f32,
+        editing: bool,
         cx: &Context<Self>,
     ) -> Div {
         let t = self.theme;
         let id = tab.id;
         let state = self.tools.markdown.get(&id).copied().unwrap_or_default();
+        let mode = state.displayed_mode(editing);
         let mut body = div().flex().flex_1().min_h_0().min_w_0();
-        if state.mode != Mode::Preview {
+        if editing {
+            // 原生编辑器子窗口覆盖此区域，右侧预览仍由 GPUI 排版。
+            let error = tab
+                .path
+                .as_ref()
+                .and_then(|p| self.editors.open.get(p))
+                .and_then(|ed| ed.error.clone());
+            body = body.child(div().flex_1().min_w_0().when_some(error, |d, e| d.child(e)));
+        } else if mode != Mode::Preview {
             let mut source = selection::TextMap::new(self, id, true, blocks);
             let raw = source.text(0, text, std::iter::empty());
             body = body.child(
@@ -451,7 +492,7 @@ impl Workbench {
                         .flex_1()
                         .min_w_0()
                         .overflow_scroll()
-                        .when(state.mode == Mode::Split, |d| {
+                        .when(mode == Mode::Split, |d| {
                             d.border_r_1().border_color(t.card_border)
                         })
                         .p_4()
@@ -464,9 +505,9 @@ impl Workbench {
                 ),
             );
         }
-        if state.mode != Mode::Source {
+        if mode != Mode::Source {
             let mut map = selection::TextMap::new(self, id, false, blocks);
-            let pane = if state.mode == Mode::Split {
+            let pane = if mode == Mode::Split {
                 width * 0.5
             } else {
                 width

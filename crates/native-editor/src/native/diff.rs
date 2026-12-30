@@ -26,12 +26,14 @@ pub struct DiffRow {
 pub struct DiffSide {
     /// None for history, Some(true) for index changes, Some(false) for worktree changes.
     pub actions: Option<bool>,
+    pub fold_unchanged: bool,
     pub text: String,
     pub rows: Vec<DiffRow>,
     pub jumps: Vec<u64>,
     pub(super) left: bool,
     pub(super) bands: std::sync::Arc<[Band]>,
     pub(super) peer_lines: u64,
+    pub(super) peer_rows: usize,
 }
 
 #[derive(Debug)]
@@ -50,7 +52,70 @@ pub struct DiffPlan {
     pub sides: Vec<DiffSide>,
 }
 
+pub const DIFF_FOLD_CONTEXT: usize = 4;
+
+fn gap_fold(start: usize, end: usize, bof: bool, eof: bool, context: usize) -> Option<(u64, u64)> {
+    if end <= start {
+        return None;
+    }
+    let keep_head = if bof { 1 } else { context };
+    let keep_tail = if eof { 0 } else { context };
+    // Keep line `first` visible (carrying the `… N` marker) and hide `first+1..=last`.
+    let first = start + keep_head.saturating_sub(1);
+    let last = end.checked_sub(keep_tail + 1)?;
+    (last > first + 1).then_some((first as u64, last as u64))
+}
+
 impl DiffSide {
+    /// Returns `(gap_index, first_visible_row, last_hidden_row)` for collapsible equal runs.
+    /// In side-by-side mode both panes share the same `bands`, keeping fold counts identical.
+    pub(super) fn unchanged_gaps(&self, context: usize, peer: bool) -> Vec<(usize, u64, u64)> {
+        if self.jumps.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if !self.bands.is_empty() {
+            let use_old = self.left != peer;
+            let total = if peer { self.peer_rows } else { self.rows.len() };
+            let mut cursor = 0usize;
+            for (i, band) in self.bands.iter().enumerate() {
+                let range = if use_old { &band.old } else { &band.new };
+                if let Some((first, last)) = gap_fold(cursor, range.start, i == 0, false, context) {
+                    out.push((i, first, last));
+                }
+                cursor = range.end;
+            }
+            if let Some((first, last)) =
+                gap_fold(cursor, total, false, true, context)
+            {
+                out.push((self.bands.len(), first, last));
+            }
+            return out;
+        }
+        if peer {
+            return out;
+        }
+        let mut i = 0usize;
+        let mut gap = 0usize;
+        while i < self.rows.len() {
+            if self.rows[i].kind != DiffKind::Equal {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < self.rows.len() && self.rows[i].kind == DiffKind::Equal {
+                i += 1;
+            }
+            if let Some((first, last)) =
+                gap_fold(start, i, start == 0, i == self.rows.len(), context)
+            {
+                out.push((gap, first, last));
+            }
+            gap += 1;
+        }
+        out
+    }
+
     fn with_rows(rows: usize, bytes: usize) -> Self {
         Self {
             text: String::with_capacity(bytes),
@@ -239,6 +304,8 @@ impl DiffPlan {
             left.left = true;
             left.bands = bands.into();
             right.bands = left.bands.clone();
+            left.peer_rows = right.rows.len();
+            right.peer_rows = left.rows.len();
             left.peer_lines = right.rows.len() as u64
                 + u64::from(right.text.is_empty() || right.text.ends_with('\n'));
             right.peer_lines = left.rows.len() as u64
@@ -712,5 +779,31 @@ mod tests {
             false
         )
         .is_err());
+    }
+
+    #[test]
+    fn unchanged_gaps_match_across_sides_and_keep_context() {
+        let mut lines: Vec<String> = (0..30).map(|i| format!("line {i}\n")).collect();
+        lines[0] = "HEAD_EDIT\n".into();
+        lines[18] = "MID_EDIT\n".into();
+        let before: String = (0..30).map(|i| format!("line {i}\n")).collect();
+        let after: String = lines.concat();
+        let split_plan = plan(&before, &after, true);
+        let [left, right] = split_plan.sides.as_slice() else {
+            panic!()
+        };
+        let lg = left.unchanged_gaps(DIFF_FOLD_CONTEXT, false);
+        let rg = right.unchanged_gaps(DIFF_FOLD_CONTEXT, false);
+        assert_eq!(lg, rg);
+        assert_eq!(lg, vec![(1, 4, 13), (2, 22, 29)]);
+        assert_eq!(left.unchanged_gaps(DIFF_FOLD_CONTEXT, true), rg);
+        assert_eq!(right.unchanged_gaps(DIFF_FOLD_CONTEXT, true), lg);
+
+        let uni = plan(&before, &after, false);
+        let [u] = uni.sides.as_slice() else { panic!() };
+        assert!(!u.unchanged_gaps(DIFF_FOLD_CONTEXT, false).is_empty());
+        assert!(plan(&before, &before, true).sides[0]
+            .unchanged_gaps(DIFF_FOLD_CONTEXT, false)
+            .is_empty());
     }
 }

@@ -78,6 +78,8 @@ pub struct BlameInfo {
 pub enum EmbeddedAction {
     DiffScroll(f64),
     DiffJump(usize),
+    DiffFold(bool),
+    DiffUnfoldGap(usize),
     DiffFind,
     BlamePatch {
         line: u64,
@@ -116,6 +118,7 @@ pub enum EmbeddedEvent {
         y: i32,
     },
     DiffScroll(f64),
+    DiffUnfoldGap(usize),
     DiffStep(bool),
     DiffFailed(String),
     BlamePatch {
@@ -132,6 +135,8 @@ pub enum EmbeddedEvent {
         line: u64,
         column: u64,
         chars: u64,
+        selected: u64,
+        complete: bool,
         crlf: bool,
         tab_size: usize,
         insert_spaces: bool,
@@ -275,6 +280,7 @@ impl Window {
         self.embedded.emit(event);
     }
     pub(super) fn status(&mut self) -> Result<()> {
+        let selected = self.session.selected_chars()?;
         let connection = &mut self.embedded;
         let doc = &mut self.session.doc;
         let (line, column) = doc.position_utf16(self.session.head)?;
@@ -284,6 +290,8 @@ impl Window {
             line: line + 1,
             column: column + 1,
             chars: doc.tree.total().chars,
+            selected,
+            complete: !self.loading,
             crlf: doc.crlf,
             read_only: doc.read_only,
             tab_size: self.session.indent_columns(),
@@ -348,6 +356,17 @@ impl Window {
                     let at = self.session.doc.line_start(row)?;
                     self.session.select(at, false);
                     self.view.jump_diff(&self.session, row);
+                    self.repaint(hwnd);
+                }
+            }
+            EmbeddedAction::DiffFold(collapsed) => {
+                if self.session.diff.is_some() {
+                    self.view.apply_diff_fold(&self.session, collapsed);
+                    self.repaint(hwnd);
+                }
+            }
+            EmbeddedAction::DiffUnfoldGap(gap) => {
+                if self.view.unfold_diff_gap(&self.session, gap) {
                     self.repaint(hwnd);
                 }
             }

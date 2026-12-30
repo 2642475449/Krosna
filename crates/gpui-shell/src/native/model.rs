@@ -14,7 +14,7 @@ pub enum Preview {
     Loading,
     NativeText,
     Image(crate::documents::picture::Picture),
-    Office(SharedString),
+    Office(SharedString, Option<u64>),
     Media(super::documents::media::Media),
     Word(std::sync::Arc<super::documents::word::Document>),
     Spreadsheet(std::sync::Arc<super::documents::spreadsheet::Workbook>),
