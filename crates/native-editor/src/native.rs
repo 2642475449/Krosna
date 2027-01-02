@@ -178,6 +178,12 @@ impl Window {
         Ok(())
     }
     fn repaint(&self, hwnd: HWND) {
+        if self.embedded.markdown_revision.is_some() {
+            let top = self.view.markdown_top();
+            if self.embedded.markdown_viewport.replace(Some(top)) != Some(top) {
+                self.emit(EmbeddedEvent::MarkdownViewport(top));
+            }
+        }
         unsafe {
             let _ = InvalidateRect(hwnd, None, false);
         }
@@ -458,6 +464,11 @@ impl Window {
                         matches!(key, VK_DELETE | VK_BACK),
                     )?;
                     self.changed(hwnd)?;
+                } else if ctrl && key == VK_V && self.session.prompt.is_none()
+                    && self.embedded.markdown_revision.is_some() && !self.session.doc.read_only
+                    && clipboard::has_image_without_text()
+                {
+                    self.emit(EmbeddedEvent::MarkdownPasteImage);
                 } else if ctrl && key == VK_L && self.session.prompt.is_none() {
                     let s = &mut self.session;
                     let row = s.doc.line_of(s.head)?;

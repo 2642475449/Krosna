@@ -443,6 +443,13 @@ impl View {
         self.top = self.folds.logical(first);
         self.offset = y - first as f64 * height;
     }
+    pub(super) fn markdown_top(&self) -> u64 { self.top + 1 }
+
+    pub(super) fn markdown_scroll_to(&mut self, session: &Session, line: u64) {
+        let line = line.saturating_sub(1).min(session.doc.line_count() - 1);
+        self.seek(session, self.folds.visual(line) as f64 * f64::from(self.face.height) + f64::from(TOP));
+    }
+
     pub fn max_top(&self, s: &Session) -> u64 {
         (self.scroll_limit(s) / f64::from(self.face.height)).ceil() as u64
     }

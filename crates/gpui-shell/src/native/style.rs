@@ -348,6 +348,9 @@ fn parse_locale(index: usize) -> serde_json::Value {
     for key in ["rename", "cut", "copy", "paste", "delete", "edit"] {
         labels[key] = json["common"][key].clone();
     }
+    for key in ["clipboardImageInvalid", "clipboardImageTooLarge", "clipboardImageUnsupported"] {
+        labels[key] = json["terminal"][key].clone();
+    }
     labels["diffTools"] = json["diffTools"].take();
     labels["globalSearch"] = json["globalSearch"].clone();
     labels["position"] = json["globalSearch"]["position"].take();

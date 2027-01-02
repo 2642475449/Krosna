@@ -1,6 +1,6 @@
 mod blame;
 use super::{layout::Rect, model, Workbench};
-use gpui::{Context, Window};
+use gpui::{AppContext, Context, Window};
 use krosna_native_editor::native::{
     control, run_embedded, EmbeddedAction as Action, EmbeddedEvent as Event, NativeConfig,
 };
@@ -221,6 +221,10 @@ pub(super) struct Editor {
     focus: bool,
     reload: bool,
     saved: bool,
+    markdown_revision: Option<u64>,
+    pub(super) markdown_pending: Option<Action>,
+    markdown_debounce: Option<gpui::Task<()>>,
+    pub(super) markdown_live: Option<(gpui::SharedString, std::sync::Arc<Vec<crate::documents::Block>>)> ,
 }
 impl Drop for Editor {
     fn drop(&mut self) {
@@ -231,6 +235,8 @@ impl Drop for Editor {
     }
 }
 impl Editor {
+    pub(crate) fn markdown_revision(&self) -> Option<u64> { self.markdown_revision }
+
     pub(super) fn request_focus(&mut self) {
         self.focus = true;
     }
@@ -365,6 +371,10 @@ impl Workbench {
                 focus: true,
                 reload: false,
                 saved: false,
+                markdown_revision: None,
+                markdown_pending: None,
+                markdown_debounce: None,
+                markdown_live: None,
             },
         );
         cx.spawn_in(w, async move |this, cx| {
@@ -387,6 +397,56 @@ impl Workbench {
                                     let _ = control(hwnd, Action::Close);
                                 }
                             }
+                            Event::MarkdownPasteImage => {
+                                this.markdown_paste_image(&path, cx);
+                            }
+                            Event::MarkdownViewport(line) => {
+                                this.markdown_source_scrolled(&path, line, cx);
+                            }
+                            Event::MarkdownRevision(revision) => {
+                                ed.markdown_revision = Some(revision);
+                                let split = this.project.model.panes.iter().flat_map(|pane| &pane.tabs)
+                                    .any(|tab| tab.path.as_ref() == Some(&path)
+                                        && this.tools.markdown.get(&tab.id).is_some_and(|state| state.split()));
+                                if split {
+                                    let path = path.clone();
+                                    let timer = cx.background_executor().timer(std::time::Duration::from_millis(300));
+                                    ed.markdown_debounce = Some(cx.spawn(async move |this, cx| {
+                                        timer.await;
+                                        let _ = this.update(cx, |this, _| {
+                                            if this.epoch != epoch { return }
+                                            if let Some(editor) = this.editors.open.get(&path) {
+                                                if let Some(hwnd) = editor.hwnd.filter(|_| editor.markdown_revision == Some(revision)) {
+                                                    let _ = control(hwnd, Action::MarkdownSnapshot);
+                                                }
+                                            }
+                                        });
+                                    }));
+                                }
+                            }
+                            Event::MarkdownSnapshot { revision, text } => {
+                                ed.markdown_revision = Some(revision);
+                                let hwnd = ed.hwnd;
+                                let path = path.clone();
+                                let root = this.editor_file_root(&path);
+                                let source = path.clone();
+                                let job = cx.background_spawn(async move {
+                                    let blocks = crate::documents::markdown(&text, &root, source.parent().unwrap_or(&root));
+                                    (text, blocks)
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    let (text, blocks) = job.await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        if this.epoch != epoch { return }
+                                        if let Some(editor) = this.editors.open.get_mut(&path) {
+                                            if editor.hwnd == hwnd && editor.markdown_revision == Some(revision) {
+                                                editor.markdown_live = (!blocks.is_empty()).then(|| (text.into(), std::sync::Arc::new(blocks)));
+                                                cx.notify();
+                                            }
+                                        }
+                                    });
+                                }).detach();
+                            }
                             Event::Status {
                                 dirty,
                                 line,
@@ -403,6 +463,11 @@ impl Workbench {
                                 });
                                 ed.blame.single = cursor_count == 1;
                                 ed.sync_blame(epoch, cx);
+                                if complete {
+                                    if let (Some(hwnd), Some(action)) = (ed.hwnd, ed.markdown_pending.take()) {
+                                        let _ = control(hwnd, action);
+                                    }
+                                }
                                 if dirty {
                                     DIRTY.lock().insert(path.clone());
                                 } else {
@@ -613,6 +678,7 @@ impl Workbench {
             self.tools.page.is_some(),
             self.tools.inline_diff,
             self.onboarding.open,
+            self.agent_panel.meter.open,
         )
     }
 
@@ -673,7 +739,7 @@ impl Workbench {
                     } else if matches!(tab.preview, model::Preview::Markdown(..))
                         && self.tools.markdown.get(&tab.id).is_some_and(|state| state.split())
                     {
-                        Rect { w: r.w * 0.5, ..r }
+                        Rect { w: r.w * m.markdown_split_ratio(), ..r }
                     } else {
                         r
                     };
@@ -788,8 +854,9 @@ pub(super) fn editor_children_visible(
     page_open: bool,
     inline_diff: bool,
     onboarding_open: bool,
+    meter_open: bool,
 ) -> bool {
-    !onboarding_open && !page_open && !inline_diff && !editor_obscures_overlay(chrome)
+    !onboarding_open && !page_open && !inline_diff && !editor_obscures_overlay(chrome, meter_open)
 }
 
 #[test]
@@ -797,12 +864,12 @@ fn onboarding_hides_editor_children_until_skipped() {
     let chrome = super::shell::Chrome::default();
     let mut onboarding = super::onboarding::OnboardingState::default();
     onboarding.hydrate(false);
-    assert!(!editor_children_visible(&chrome, false, false, onboarding.open));
+    assert!(!editor_children_visible(&chrome, false, false, onboarding.open, false));
     onboarding.hydrate(true);
-    assert!(editor_children_visible(&chrome, false, false, onboarding.open));
+    assert!(editor_children_visible(&chrome, false, false, onboarding.open, false));
 }
 
-fn editor_obscures_overlay(chrome: &super::shell::Chrome) -> bool {
+fn editor_obscures_overlay(chrome: &super::shell::Chrome, meter_open: bool) -> bool {
     chrome.close_dialog.is_some()
         || chrome.confirm.is_some()
         || chrome.project_open.is_some()
@@ -813,6 +880,7 @@ fn editor_obscures_overlay(chrome: &super::shell::Chrome) -> bool {
         || chrome.launch.is_some()
         || chrome.project_form.is_some()
         || chrome.update_notice.is_some()
+        || meter_open
 }
 
 #[test]
@@ -820,12 +888,13 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
     let mut chrome = super::shell::Chrome::default();
     for remember in [false, true] {
         chrome.close_dialog = Some(remember);
-        assert!(editor_obscures_overlay(&chrome));
+        assert!(editor_obscures_overlay(&chrome, false));
     }
     chrome.close_dialog = None;
-    assert!(!editor_obscures_overlay(&chrome));
+    assert!(!editor_obscures_overlay(&chrome, false));
+    assert!(editor_obscures_overlay(&chrome, true));
     chrome.menu = Some((crate::shell::Popup::Status(crate::status_bar::Menu::Notices), 0., 0.));
-    assert!(editor_obscures_overlay(&chrome));
+    assert!(editor_obscures_overlay(&chrome, false));
     chrome.menu = None;
     chrome.confirm = Some(crate::confirm::ConfirmDialog {
         title: "test".into(),
@@ -835,9 +904,9 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
         default_action: 0,
         copy: None,
     });
-    assert!(editor_obscures_overlay(&chrome));
+    assert!(editor_obscures_overlay(&chrome, false));
     chrome.confirm = None;
-    assert!(!editor_obscures_overlay(&chrome));
+    assert!(!editor_obscures_overlay(&chrome, false));
 }
 
 impl Workbench {

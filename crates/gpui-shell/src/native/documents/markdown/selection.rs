@@ -63,6 +63,7 @@ impl Workbench {
 
 // 每帧复用实际绘制的布局，字节偏移不受软换行、缩放或滚动影响。
 struct Piece {
+    cell: Option<(usize, usize)>,
     block: usize,
     text: SharedString,
     layout: TextLayout,
@@ -83,14 +84,24 @@ fn local(range: &Range<Position>, i: usize, text: &str) -> Option<Range<usize>> 
 
 fn copy(pieces: &[Piece], range: Range<Position>) -> String {
     let mut out = String::new();
-    let mut prev = None;
+    let mut prev: Option<&Piece> = None;
     for (i, piece) in pieces.iter().enumerate() {
         if let Some(r) = local(&range, i, &piece.text) {
-            if prev.is_some_and(|block| block != piece.block) && !out.ends_with('\n') {
-                out.push('\n');
+            if let Some(last) = prev {
+                if last.block != piece.block {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                } else if let (Some((r, c)), Some((row, col))) = (last.cell, piece.cell) {
+                    if row != r {
+                        out.push('\n');
+                    }
+                    let tabs = if row == r { col.saturating_sub(c) } else { col };
+                    out.extend(std::iter::repeat_n('\t', tabs));
+                }
             }
             out.push_str(&piece.text[r]);
-            prev = Some(piece.block);
+            prev = Some(piece);
         }
     }
     out
@@ -108,10 +119,13 @@ fn hit(pieces: &[Piece], p: Point<Pixels>) -> Option<Position> {
 }
 
 pub(super) struct TextMap {
+    pub(super) cell: Option<(usize, usize)>,
     surface: Surface,
     pieces: Vec<Piece>,
     range: Range<Position>,
     theme: Theme,
+    query: Option<regex::Regex>,
+    next_image_id: usize,
 }
 
 impl TextMap {
@@ -130,10 +144,39 @@ impl TextMap {
             .unwrap_or((0, 0)..(0, 0));
         Self {
             surface,
+            cell: None,
             pieces: vec![],
             range,
             theme: view.theme,
+            query: None,
+            next_image_id: 0,
         }
+    }
+
+    pub(super) fn next_image(&mut self) -> usize {
+        let id = self.next_image_id;
+        self.next_image_id += 1;
+        id
+    }
+
+    pub(super) fn search(&mut self, query: &str) {
+        let query = query.trim();
+        self.query = (!query.is_empty() && query.len() <= 1024)
+            .then(|| {
+                regex::RegexBuilder::new(&regex::escape(query))
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            })
+            .flatten();
+    }
+
+    pub(super) fn id(&self) -> usize {
+        self.surface.id
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.pieces.len()
     }
 
     pub fn text(
@@ -145,10 +188,27 @@ impl TextMap {
         let styled = StyledText::new(text.clone());
         let selected = local(&self.range, self.pieces.len(), text);
         self.pieces.push(Piece {
+            cell: self.cell,
             block,
             text: text.clone(),
             layout: styled.layout().clone(),
         });
+        let search = self
+            .query
+            .as_ref()
+            .into_iter()
+            .flat_map(|pattern| pattern.find_iter(text.as_ref()))
+            .map(|found| {
+                (
+                    found.range(),
+                    HighlightStyle {
+                        background_color: Some(self.theme.active.into()),
+                        color: Some(self.theme.text.into()),
+                        ..Default::default()
+                    },
+                )
+            });
+        let styles = gpui::combine_highlights(styles, search);
         if let Some(r) = selected {
             let selection = HighlightStyle {
                 background_color: Some(self.theme.accent.into()),
@@ -279,6 +339,7 @@ impl Workbench {
 #[test]
 fn copy_preserves_utf8_inline_text_and_block_boundaries() {
     let piece = |block, text: &'static str| Piece {
+        cell: None,
         block,
         text: text.into(),
         layout: Default::default(),
@@ -296,4 +357,14 @@ fn copy_preserves_utf8_inline_text_and_block_boundaries() {
     );
     assert_eq!(copy(&pieces, (1, 2)..(1, 2)), "");
     assert_eq!(copy(&pieces, (0, 1)..(0, 3)), "");
+    let mut cells = [
+        piece(0, "编号"),
+        piece(0, "要求"),
+        piece(0, "1"),
+        piece(0, "通过"),
+    ];
+    for (piece, cell) in cells.iter_mut().zip([(0, 0), (0, 2), (1, 0), (1, 2)]) {
+        piece.cell = Some(cell);
+    }
+    assert_eq!(copy(&cells, (0, 0)..(4, 0)), "编号\t\t要求\n1\t\t通过");
 }

@@ -81,6 +81,10 @@ pub enum EmbeddedAction {
     DiffFold(bool),
     DiffUnfoldGap(usize),
     DiffFind,
+    MarkdownSnapshot,
+    MarkdownScrollTo(u64),
+    MarkdownInsert(String),
+    MarkdownToggle { offset: u64, checked: bool, expected: String },
     BlamePatch {
         line: u64,
         hash: String,
@@ -111,6 +115,10 @@ pub enum EmbeddedAction {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EmbeddedEvent {
+    MarkdownRevision(u64),
+    MarkdownPasteImage,
+    MarkdownViewport(u64),
+    MarkdownSnapshot { revision: u64, text: String },
     DiffAction {
         index: usize,
         action: String,
@@ -237,6 +245,8 @@ pub(super) struct Connection {
     key: isize,
     listener: Listener,
     last: Option<EmbeddedEvent>,
+    pub(super) markdown_revision: Option<u64>,
+    pub(super) markdown_viewport: std::cell::Cell<Option<u64>>,
 }
 impl Connection {
     pub fn new(hwnd: HWND, listener: Listener) -> Self {
@@ -251,6 +261,8 @@ impl Connection {
             key,
             listener,
             last: None,
+            markdown_revision: None,
+            markdown_viewport: Default::default(),
         }
     }
     pub fn emit(&self, event: EmbeddedEvent) {
@@ -284,6 +296,14 @@ impl Window {
         let connection = &mut self.embedded;
         let doc = &mut self.session.doc;
         let (line, column) = doc.position_utf16(self.session.head)?;
+        if !self.loading && doc.path().extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+        {
+            let revision = doc.revision();
+            if connection.markdown_revision.replace(revision) != Some(revision) {
+                connection.emit(EmbeddedEvent::MarkdownRevision(revision));
+            }
+        }
         self.view.blame.retain(line + 1, doc.dirty());
         let current = EmbeddedEvent::Status {
             dirty: doc.dirty(),
@@ -433,6 +453,41 @@ impl Window {
                 if unsafe { IsWindowVisible(hwnd) }.as_bool() {
                     self.focused = unsafe { SetFocus(hwnd).is_ok() || GetFocus() == hwnd };
                     self.repaint(hwnd);
+                }
+            }
+            EmbeddedAction::MarkdownInsert(text) => {
+                if !self.loading && !self.session.doc.read_only {
+                    self.session.insert_text(&text)?;
+                    self.changed(hwnd)?;
+                }
+            }
+            EmbeddedAction::MarkdownToggle { offset, checked, expected } => {
+                let doc = &mut self.session.doc;
+                if !self.loading && !doc.read_only && doc.len() == expected.len() as u64
+                    && doc.read_text(0, expected.len())? == expected
+                {
+                    let marker = doc.read_text(offset, 1)?;
+                    if matches!(marker.as_str(), " " | "x" | "X") {
+                        self.session.select(offset, false);
+                        self.session.select(offset + 1, true);
+                        self.session.insert_text(if checked { " " } else { "x" })?;
+                        self.changed(hwnd)?;
+                    }
+                }
+            }
+            EmbeddedAction::MarkdownScrollTo(line) => {
+                if self.embedded.markdown_revision.is_some() {
+                    self.view.markdown_scroll_to(&self.session, line);
+                    self.embedded.markdown_viewport.set(Some(self.view.markdown_top()));
+                    self.repaint(hwnd);
+                }
+            }
+            EmbeddedAction::MarkdownSnapshot => {
+                let doc = &mut self.session.doc;
+                if !self.loading && doc.len() <= 2 * 1024 * 1024 {
+                    let text = doc.read_text(0, doc.len() as usize)?;
+                    let revision = doc.revision();
+                    self.emit(EmbeddedEvent::MarkdownSnapshot { revision, text });
                 }
             }
             EmbeddedAction::Save => {

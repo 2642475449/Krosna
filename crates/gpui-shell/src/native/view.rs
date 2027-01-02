@@ -1268,7 +1268,7 @@ impl Render for Workbench {
         }
         self.advance_tree_preview(w, cx);
         self.sync_history(cx);
-        self.sync_agent_version(cx);
+        self.sync_meter(cx);
         self.sync_diff(cx);
         let diff_body = if self.diff.is_some() {
             let m = &self.project.model;
@@ -1368,7 +1368,7 @@ impl Render for Workbench {
             }
         } else if self.tools.page.is_some() {
             self.page_focus(w, cx);
-        } else if !target.is_focused(w) && !w.has_active_prompt() && !self.git_log_search_focused(w, cx) && !self.history_focused(w, cx) {
+        } else if !target.is_focused(w) && !w.has_active_prompt() && !self.git_log_search_focused(w, cx) && !self.history_focused(w, cx) && !self.markdown_search_focused(w, cx) {
             target.focus(w, cx);
         }
         let size = w.viewport_size();
@@ -1648,6 +1648,7 @@ impl Render for Workbench {
                 this.popup(Popup::Status(crate::status_bar::Menu::Options), e.position.x.into(), 0., cx);
                 cx.stop_propagation();
             }))
+            .children(self.meter_button(width, cx))
             .when(self.project.preferences.show_pet, |d| {
                 d.child(self.pet_icon(cx))
             })
@@ -1846,6 +1847,7 @@ impl Render for Workbench {
         }
         let mut root = root
             .child(bar)
+            .children(self.meter_card(width, height, cx))
             .children(self.graph_hover_card(width, height, cx));
         self.chrome.search_fade.update((self.tools.page == Some(Command::Search)).then_some(()), w, cx.reduce_motion());
         if self.chrome.search_fade.key().is_some() {

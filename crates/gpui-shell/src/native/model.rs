@@ -36,14 +36,18 @@ pub fn read(path: &Path) -> io::Result<Preview> {
     read_text(path, false)
 }
 pub fn read_text(path: &Path, native: bool) -> io::Result<Preview> {
-    const LIMIT: u64 = 512 * 1024;
+    let limit = if native && path.extension().and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+    {
+        2 * 1024 * 1024
+    } else { 512 * 1024 };
     let file = std::fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Ok(Preview::Unsupported);
     }
     let mut bytes = Vec::new();
     // 仅探测文件头，完整校验和大文件分阶段载入由原生编辑器负责。
-    if native && file.metadata()?.len() > LIMIT {
+    if native && file.metadata()?.len() > limit {
         file.take(65536).read_to_end(&mut bytes)?;
         return Ok(
             if bytes.contains(&0)
@@ -55,8 +59,8 @@ pub fn read_text(path: &Path, native: bool) -> io::Result<Preview> {
             },
         );
     }
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT || bytes.contains(&0) {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit || bytes.contains(&0) {
         return Ok(Preview::Unsupported);
     }
     Ok(match String::from_utf8(bytes) {
@@ -373,8 +377,19 @@ impl Pane {
         &self.tabs[self.selected]
     }
 }
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MarkdownLocation {
+    Line(u32),
+    Position { line: u32, offset: f32 },
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Model {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_split: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub markdown_locations: std::collections::BTreeMap<PathBuf, MarkdownLocation>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub hidden_status: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -390,6 +405,8 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self {
+            markdown_split: None,
+            markdown_locations: Default::default(),
             hidden_status: Default::default(),
             favorite_branches: Default::default(),
             sessions: vec![],
@@ -415,6 +432,10 @@ impl Default for Model {
     }
 }
 impl Model {
+    pub fn markdown_split_ratio(&self) -> f32 {
+        self.markdown_split.filter(|ratio| ratio.is_finite()).unwrap_or(0.5).clamp(0.25, 0.75)
+    }
+
     pub fn pane(&self, id: usize) -> &Pane {
         self.panes.iter().find(|p| p.id == id).expect("live pane")
     }

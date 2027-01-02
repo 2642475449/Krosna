@@ -26,6 +26,11 @@ impl Paste {
 
 // Windows 截图工具经常只提供 CF_DIB，GPUI 将其转换为 BMP。
 fn save_image(root: &Path, session: &str, image: gpui::Image) -> Result<PathBuf, &'static str> {
+    let (bytes, ext) = encode_image(image)?;
+    clipboard::save(root, session, &bytes, ext)
+}
+
+pub(crate) fn encode_image(image: gpui::Image) -> Result<(Vec<u8>, &'static str), &'static str> {
     use image::ImageFormat as F;
     let bytes = image.bytes;
     let reader = image::ImageReader::new(Cursor::new(&bytes))
@@ -57,7 +62,7 @@ fn save_image(root: &Path, session: &str, image: gpui::Image) -> Result<PathBuf,
     if bytes.len() > MAX_IMAGE {
         return Err(LARGE);
     }
-    clipboard::save(root, session, &bytes, ext)
+    Ok((bytes, ext))
 }
 impl Terminal {
     pub(crate) fn preparing_image(&self) -> bool {

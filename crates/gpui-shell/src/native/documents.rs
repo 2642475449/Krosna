@@ -31,7 +31,7 @@ pub struct Page {
     ratio: f32,
 }
 mod markdown;
-use markdown::markdown;
+pub(super) use markdown::markdown;
 pub(crate) use markdown::ViewState;
 pub(crate) use markdown::selection::Selection;
 pub use markdown::Block;
@@ -122,7 +122,7 @@ pub fn load(root: &Path, path: &Path, index: u32, source: bool) -> io::Result<Pr
     if !source && matches!(ext.as_str(), "md" | "markdown") {
         if let Preview::Text(text) = &preview {
             let blocks = markdown(text, root, path.parent().unwrap_or(root));
-            if !blocks.is_empty() && blocks.len() <= 2000 {
+            if !blocks.is_empty() {
                 return Ok(Preview::Markdown(text.clone(), Arc::new(blocks),
                     crate::status_bar::Stats::preview(text, std::fs::metadata(path)?.permissions().readonly())));
             }

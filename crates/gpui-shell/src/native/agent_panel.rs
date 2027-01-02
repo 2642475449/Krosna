@@ -108,7 +108,7 @@ pub(crate) struct Panel {
     pub versions: [crate::agent_updates::VersionCheck; 7],
     pub notify_refresh: bool,
     pub quota: [Vec<(String, u8)>; 7],
-    pub version_agent: Option<crate::model::Agent>,
+    pub meter: crate::status_usage::Meter,
     pub checked: Option<String>,
     refresh: Option<gpui::Task<()>>,
     pub pending: usize,

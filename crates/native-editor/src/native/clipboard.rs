@@ -7,6 +7,16 @@ use windows::Win32::{
 const CF_UNICODETEXT: u32 = 13;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
+pub(super) fn has_image_without_text() -> bool {
+    use windows::{core::w, Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}};
+    unsafe {
+        let png = RegisterClipboardFormatW(w!("PNG"));
+        IsClipboardFormatAvailable(13).is_err() &&
+            ([2, 8, 17].iter().any(|&kind| IsClipboardFormatAvailable(kind).is_ok())
+                || (png != 0 && IsClipboardFormatAvailable(png).is_ok()))
+    }
+}
+
 struct Clipboard;
 impl Drop for Clipboard {
     fn drop(&mut self) {

@@ -473,6 +473,16 @@ impl Workbench {
                         if let (Preview::Image(old), Preview::Image(new)) = (&tab.preview, &mut next) {
                             new.retain_view(old);
                         }
+                        if let Preview::Markdown(_, blocks, _) = &next {
+                            let state = this.tools.markdown.entry(tab.id).or_default();
+                            if this.tools.markdown_anchor.get_mut().as_ref().is_some_and(|(target, _)| target == &path) {
+                                if let Some((_, anchor)) = this.tools.markdown_anchor.get_mut().take() {
+                                    state.restore_anchor(blocks, &anchor);
+                                }
+                            } else if let Some(line) = this.project.model.markdown_locations.get(&path) {
+                                state.restore_location(blocks, *line);
+                            }
+                        }
                         tab.preview = next;
                     }
                 }
@@ -721,7 +731,29 @@ impl Workbench {
             w.prevent_default();
             return;
         }
+        if k.key == "escape"
+            && self.chrome.menu.is_none()
+            && !w.has_active_prompt()
+            && self.dismiss_meter(cx)
+        {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.tools.page.is_none() && self.chrome.menu.is_none() && !w.has_active_prompt() {
+            if self.focus.is_focused(w) && !self.chrome.files.focused
+                && e.keystroke.key == "f" && e.keystroke.modifiers.control
+                && !e.keystroke.modifiers.alt && !e.keystroke.modifiers.shift
+            {
+                let model = &self.project.model;
+                let tab = model.pane(model.active).tab();
+                if matches!(tab.preview, Preview::Markdown(..)) {
+                    self.markdown_toggle_search(tab.id,w,cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    return;
+                }
+            }
             if self.focus.is_focused(w) && !self.chrome.files.focused && self.markdown_key(e, cx) {
                 cx.stop_propagation();
                 w.prevent_default();

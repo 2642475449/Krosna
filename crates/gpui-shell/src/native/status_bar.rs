@@ -689,7 +689,14 @@ pub(super) async fn smoke_markdown(
     let dir = tempfile::tempdir()?;
     let root = dunce::canonicalize(dir.path())?;
     let path = root.join("status.md");
-    let text = "# 标题🦀\r\n\r\nbody";
+    let text = concat!(
+        "# 标题🦀\r\n\r\nbody\r\n\r\n",
+        "| 编号 | 需求 | 难度 | 主要验收条件 |\r\n",
+        "| ---: | --- | :---: | --- |\r\n",
+        "| 1 | **任务分配** | ⭐⭐⭐ | 长文本应在同一列中自动换行，不能改变下一行的列宽。 |\r\n",
+        "| 2 | 导出 | ⭐⭐⭐⭐⭐ | 测试空格和行内代码 `name`。 |\r\n",
+        "\r\n- [ ] 核对任务\r\n",
+    );
     std::fs::write(&path, text)?;
     view.update(cx, |this, cx| {
         this.switch(root, cx);
@@ -781,6 +788,16 @@ pub(super) async fn smoke_markdown(
         "Markdown split width"
     );
     assert!(crate::editor::dirty_file(&path));
+    let mut live = false;
+    for _ in 0..40 {
+        cx.background_executor().timer(tick).await;
+        live = view.update(cx, |this, _| this.editors.open.get(&path)
+            .and_then(|editor| editor.markdown_live.as_ref())
+            .is_some_and(|(source, _)| source.contains('X')));
+        if live { break }
+    }
+    assert!(live, "unsaved Markdown split preview");
+    assert_eq!(std::fs::read_to_string(&path)?, text);
     control(hwnd, EmbeddedAction::Save)?;
     for _ in 0..70 {
         cx.background_executor().timer(tick).await;
@@ -798,6 +815,26 @@ pub(super) async fn smoke_markdown(
         let m = &v.project.model;
         assert!(matches!(&m.pane(m.active).tab().preview, Preview::Markdown(raw, _, _) if raw.as_ref() == saved));
     });
+    let offset = saved.find("[ ]").ok_or("Missing Markdown task")? as u64 + 1;
+    control(hwnd, EmbeddedAction::MarkdownToggle {
+        offset, checked: false, expected: saved.clone(),
+    })?;
+    let mut checked = false;
+    for _ in 0..40 {
+        cx.background_executor().timer(tick).await;
+        checked = view.update(cx, |this, _| this.editors.open.get(&path)
+            .and_then(|editor| editor.markdown_live.as_ref())
+            .is_some_and(|(source, _)| source.contains("[x] 核对任务")));
+        if checked { break; }
+    }
+    assert!(checked, "Markdown task toggles in the editor buffer");
+    assert_eq!(std::fs::read_to_string(&path)?, saved);
+    control(hwnd, EmbeddedAction::Save)?;
+    for _ in 0..40 {
+        cx.background_executor().timer(tick).await;
+        if std::fs::read_to_string(&path)?.contains("[x] 核对任务") { break; }
+    }
+    assert!(std::fs::read_to_string(&path)?.contains("[x] 核对任务"));
     click_mode(30., cx)?;
     for _ in 0..40 {
         cx.background_executor().timer(tick).await;

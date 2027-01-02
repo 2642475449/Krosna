@@ -1253,10 +1253,11 @@ pub(super) async fn smoke(
 #[test]
 fn diff_child_hides_for_confirm_and_modal_overlays() {
     let diff_child_visible = |chrome: &super::shell::Chrome, page, inline| {
-        editor::editor_children_visible(chrome, page, inline, false)
+        editor::editor_children_visible(chrome, page, inline, false, false)
     };
     let mut chrome = super::shell::Chrome::default();
     assert!(diff_child_visible(&chrome, false, false));
+    assert!(!editor::editor_children_visible(&chrome, false, false, false, true));
     chrome.menu = Some((crate::shell::Popup::Status(crate::status_bar::Menu::Notices), 0., 0.));
     assert!(!diff_child_visible(&chrome, false, false));
     chrome.menu = None;
