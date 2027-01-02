@@ -444,7 +444,6 @@
     "closeIdleHint": "トレイに隠すと、いつでも再表示できます。",
     "sleepHint": "バックグラウンド実行には、コンピューターの電源が入り、スリープしていない必要があります。",
     "remember": "選択を記憶する",
-    "rememberHint": "「設定 → 一般 → ウィンドウを閉じる」から変更できます",
     "actionFailed": "操作を完了できません：{{error}}",
     "trayShow": "ウィンドウを表示",
     "trayQuit": "Krosna を終了",

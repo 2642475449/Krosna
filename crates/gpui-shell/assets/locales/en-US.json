@@ -444,7 +444,6 @@
     "closeIdleHint": "Hide the window in the tray to reopen it anytime.",
     "sleepHint": "Your computer must remain powered on and awake for background tasks to run.",
     "remember": "Remember my choice",
-    "rememberHint": "Change this anytime in Settings → General → Closing windows",
     "actionFailed": "Unable to complete the action: {{error}}",
     "trayShow": "Show windows",
     "trayQuit": "Quit Krosna",

@@ -956,21 +956,12 @@ impl Workbench {
             .cursor_pointer()
             .child(div().pt(px(2.)).child(ui::checkbox(t, remember)))
             .child(
-                ui::col()
+                div()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(ui::tokens::TEXT_BODY))
-                            .line_height(px(20.))
-                            .child(self.bg_label("remember")),
-                    )
-                    .child(
-                        ui::muted(t, self.bg_label("rememberHint"))
-                            .text_size(px(ui::tokens::TEXT_LABEL))
-                            .line_height(px(17.)),
-                    ),
+                    .text_size(px(ui::tokens::TEXT_BODY))
+                    .line_height(px(20.))
+                    .child(self.bg_label("remember")),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.chrome.close_dialog = Some(!remember);
@@ -1808,7 +1799,7 @@ mod tests {
         for index in 0..crate::style::LOCALES.len() {
             let labels = crate::style::locale(index);
             let background = &labels["background"];
-            for key in ["remember", "rememberHint", "keepRunning"] {
+            for key in ["remember", "keepRunning"] {
                 let text = background[key].as_str().expect("background label");
                 assert!(!text.is_empty(), "{index} {key}");
             }

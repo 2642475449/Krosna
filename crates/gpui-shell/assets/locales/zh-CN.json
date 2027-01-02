@@ -444,7 +444,6 @@
     "closeIdleHint": "隐藏到托盘后，可随时从系统托盘唤回。",
     "sleepHint": "后台运行期间仍需保持电脑开机且未休眠。",
     "remember": "记住我的选择",
-    "rememberHint": "可在「设置 → 通用 → 关闭窗口」中修改",
     "actionFailed": "无法完成操作：{{error}}",
     "trayShow": "显示窗口",
     "trayQuit": "退出 Krosna",
