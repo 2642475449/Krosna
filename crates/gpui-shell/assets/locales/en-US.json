@@ -1337,6 +1337,8 @@
     "gitDetached": "HEAD detached",
     "gitStage": "Stage",
     "gitUnstage": "Unstage",
+    "gitConflictsSection": "Merge Conflicts",
+    "gitRebaseBlockedByConflicts": "{{count}} conflicted file(s) remaining before continuing",
     "gitStagedSection": "Staged",
     "gitChangesSection": "Changes",
     "gitUntrackedSection": "Untracked",

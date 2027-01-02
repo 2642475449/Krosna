@@ -53,18 +53,23 @@ pub(crate) struct Toasts {
     theme: Option<Theme>,
 }
 
+fn normalize_text(text: &str) -> String {
+    let mut normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    if let Some((offset, _)) = normalized.char_indices().nth(300) {
+        normalized.truncate(offset);
+        normalized.push('…');
+    }
+    normalized
+}
+
 impl Toasts {
     fn push(&mut self, kind: Toast, text: String, now: Instant) {
         if self.items.len() == 3 {
             self.items.remove(0);
         }
         self.next += 1;
-        // 限制长消息的浮层排版开销。
-        let mut text = text;
-        if let Some((offset, _)) = text.char_indices().nth(300) {
-            text.truncate(offset);
-            text.push('…');
-        }
+        // 规范化换行并限制长消息排版开销；裸 \r 会导致 DirectWrite 同行叠字。
+        let text = normalize_text(&text);
         self.items.push(Notice {
             id: self.next,
             kind,
@@ -326,6 +331,20 @@ mod tests {
         let mut stack = Toasts::default();
         stack.push(Toast::Error, "错误".repeat(500), Instant::now());
         assert_eq!(stack.items[0].text, format!("{}…", "错误".repeat(150)));
+    }
+
+    #[test]
+    fn carriage_returns_are_normalized_to_newlines() {
+        let mut stack = Toasts::default();
+        stack.push(
+            Toast::Error,
+            "同步更改 · Rebasing (1/4)\rerror: could not apply\r\nhint: resolve".into(),
+            Instant::now(),
+        );
+        assert_eq!(
+            stack.items[0].text,
+            "同步更改 · Rebasing (1/4)\nerror: could not apply\nhint: resolve"
+        );
     }
 
     #[test]

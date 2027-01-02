@@ -245,6 +245,8 @@ fn parse_locale(index: usize) -> serde_json::Value {
         "gitNextChange",
         "gitGraphPlaceholder",
         "gitChangesPanel",
+        "gitConflictsSection",
+        "gitRebaseBlockedByConflicts",
         "gitStagedSection",
         "gitChangesSection",
         "gitUntrackedSection",

@@ -1337,6 +1337,8 @@
     "gitDetached": "HEAD 游离",
     "gitStage": "暂存",
     "gitUnstage": "取消暂存",
+    "gitConflictsSection": "合并冲突",
+    "gitRebaseBlockedByConflicts": "还有 {{count}} 个冲突文件未解决，解决后才能继续",
     "gitStagedSection": "已暂存",
     "gitChangesSection": "更改",
     "gitUntrackedSection": "未跟踪文件",

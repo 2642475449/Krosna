@@ -924,49 +924,67 @@ impl Workbench {
             );
         body = body.child(composer);
         if repo.rebase_in_progress {
+            let conflict_count = repo.changes.iter().filter(|c| c.code == 'U').count();
             let can_continue = repo.finish_rebase() && !state.git_busy;
             let can_abort = !state.git_busy;
             body = body.child(
-                ui::row()
+                ui::col()
                     .px(px(8.))
                     .py(px(6.))
                     .gap(px(6.))
                     .border_b_1()
                     .border_color(t.sidebar_border)
                     .child(
-                        ui::button_state(
-                            t,
-                            "rebase-continue",
-                            ButtonVariant::Primary,
-                            ControlSize::Compact,
-                            !can_continue,
-                            div().truncate().child(self.t("gitContinueRebase")),
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .when(can_continue, |d| {
-                            d.on_click(cx.listener(|this, _, w, cx| {
-                                this.git_confirm(Action::RebaseContinue, String::new(), w, cx)
-                            }))
-                        }),
+                        ui::row()
+                            .gap(px(6.))
+                            .child(
+                                ui::button_state(
+                                    t,
+                                    "rebase-continue",
+                                    ButtonVariant::Primary,
+                                    ControlSize::Compact,
+                                    !can_continue,
+                                    div().truncate().child(self.t("gitContinueRebase")),
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .when(can_continue, |d| {
+                                    d.on_click(cx.listener(|this, _, w, cx| {
+                                        this.git_confirm(Action::RebaseContinue, String::new(), w, cx)
+                                    }))
+                                }),
+                            )
+                            .child(
+                                ui::button_state(
+                                    t,
+                                    "rebase-abort",
+                                    ButtonVariant::Danger,
+                                    ControlSize::Compact,
+                                    !can_abort,
+                                    div().truncate().child(self.t("gitAbortRebase")),
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .when(can_abort, |d| {
+                                    d.on_click(cx.listener(|this, _, w, cx| {
+                                        this.git_confirm(Action::RebaseAbort, String::new(), w, cx)
+                                    }))
+                                }),
+                            ),
                     )
-                    .child(
-                        ui::button_state(
-                            t,
-                            "rebase-abort",
-                            ButtonVariant::Danger,
-                            ControlSize::Compact,
-                            !can_abort,
-                            div().truncate().child(self.t("gitAbortRebase")),
+                    .when(conflict_count > 0, |d| {
+                        let hint = self
+                            .t("gitRebaseBlockedByConflicts")
+                            .replace("{{count}}", &conflict_count.to_string());
+                        d.child(
+                            ui::row()
+                                .gap(px(5.))
+                                .text_size(px(tokens::TEXT_MICRO))
+                                .text_color(t.danger)
+                                .child(symbol("warning", 11.))
+                                .child(div().flex_1().min_w_0().truncate().child(hint)),
                         )
-                        .flex_1()
-                        .min_w_0()
-                        .when(can_abort, |d| {
-                            d.on_click(cx.listener(|this, _, w, cx| {
-                                this.git_confirm(Action::RebaseAbort, String::new(), w, cx)
-                            }))
-                        }),
-                    ),
+                    }),
             );
         }
         let mut list = column()
@@ -991,18 +1009,26 @@ impl Workbench {
                         ),
                 )
             });
-        for (group, key) in ["gitStagedSection", "gitChangesSection", "gitUntrackedSection"]
-            .into_iter()
-            .enumerate()
+        for (group, key) in [
+            "gitConflictsSection",
+            "gitStagedSection",
+            "gitChangesSection",
+            "gitUntrackedSection",
+        ]
+        .into_iter()
+        .enumerate()
         {
+            let is_conflict_group = group == 0;
             let entries = repo.changes.iter().enumerate().filter(|(_, c)| {
                 group
-                    == if c.staged {
+                    == if c.code == 'U' {
                         0
-                    } else if c.code == 'A' {
-                        2
-                    } else {
+                    } else if c.staged {
                         1
+                    } else if c.code == 'A' {
+                        3
+                    } else {
+                        2
                     }
             });
             let entries = entries.collect::<Vec<_>>();
@@ -1011,11 +1037,18 @@ impl Workbench {
                 continue;
             }
             let folded = state.folded[group];
-            let batch_enabled = !repo.blocked && !state.git_busy;
-            let batch_action = if group == 0 {
+            let batch_enabled = !is_conflict_group && !repo.blocked && !state.git_busy;
+            let batch_action = if group == 1 {
                 Action::UnstageAll
             } else {
                 Action::StageAll
+            };
+            let count_badge = if is_conflict_group {
+                ui::inline_count_badge(t, count, false)
+                    .bg(ui::mix_color(t.panel, t.danger, 0.14))
+                    .text_color(t.danger)
+            } else {
+                ui::inline_count_badge(t, count, false)
             };
             list = list.child(
                 ui::row()
@@ -1028,8 +1061,8 @@ impl Workbench {
                     .gap(px(6.))
                     .text_size(px(tokens::TEXT_LABEL))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.muted)
-                    .hover(move |s| s.text_color(t.text))
+                    .text_color(if is_conflict_group { t.danger } else { t.muted })
+                    .hover(move |s| s.text_color(if is_conflict_group { t.danger } else { t.text }))
                     .child(symbol(if folded { "right" } else { "down" }, 9.))
                     .child(div().flex_1().truncate().child(self.t(key)))
                     .when(batch_enabled, |d| {
@@ -1038,7 +1071,7 @@ impl Workbench {
                                 t,
                                 ("group-batch", group),
                                 ControlSize::IconSm,
-                                symbol(if group == 0 { "min" } else { "check" }, 12.),
+                                symbol(if group == 1 { "min" } else { "check" }, 12.),
                             )
                             .size(px(20.))
                             .invisible()
@@ -1050,7 +1083,7 @@ impl Workbench {
                             })),
                         )
                     })
-                    .child(ui::inline_count_badge(t, count, false))
+                    .child(count_badge)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tools.folded[group] = !folded;
                         cx.notify()
@@ -1059,13 +1092,21 @@ impl Workbench {
             if folded {
                 continue;
             }
+            let conflict_bg = ui::mix_color(t.panel, t.danger, 0.08);
+            let conflict_hover_bg = ui::mix_color(t.panel, t.danger, 0.14);
             let background = |index: usize| {
                 let (_, c) = *entries.get(index)?;
                 let selected = self.diff.as_ref().is_some_and(|d| d.change == *c)
                     || state.inline_diff
                         && state.selected == c.path
                         && state.selected_stage == Some(c.staged);
-                selected.then_some(t.active)
+                if selected {
+                    Some(t.active)
+                } else if is_conflict_group {
+                    Some(conflict_bg)
+                } else {
+                    None
+                }
             };
             for (index, &(i, c)) in entries.iter().enumerate() {
                 let path = Path::new(&c.path);
@@ -1080,9 +1121,13 @@ impl Workbench {
                     .to_string_lossy()
                     .to_string();
                 let diff = Action::Diff(c.clone());
+                let row_diff = diff.clone();
                 let toggle = Action::Toggle(c.clone());
-                let selected = background(index).is_some();
-                let color = if group == 2 {
+                let selected = self.diff.as_ref().is_some_and(|d| d.change == *c)
+                    || state.inline_diff
+                        && state.selected == c.path
+                        && state.selected_stage == Some(c.staged);
+                let color = if group == 3 {
                     t.tertiary
                 } else {
                     match c.code {
@@ -1096,8 +1141,20 @@ impl Workbench {
                 let unstaged_deleted = !c.staged && c.code == 'D';
                 let has_parent = !parent.is_empty();
                 let right_change = c.clone();
+                let hover_bg = if selected {
+                    t.active
+                } else if is_conflict_group {
+                    conflict_hover_bg
+                } else {
+                    t.hover
+                };
                 let mut line = ui::row()
                     .id(("git-file", i))
+                    .when(is_conflict_group, |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_comparison(row_diff.clone(), cx)
+                        }))
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -1111,12 +1168,13 @@ impl Workbench {
                             cx.stop_propagation();
                         }),
                     )
-                    .join_rows("git-change-row", index, background, t.hover)
+                    .join_rows("git-change-row", index, background, hover_bg)
                     .h(px(28.))
                     .gap(px(6.))
                     .px(px(6.))
                     .when(selected, |d| d.bg(t.active))
-                    .hover(move |d| d.bg(if selected { t.active } else { t.hover }));
+                    .when(!selected && is_conflict_group, |d| d.bg(conflict_bg))
+                    .hover(move |d| d.bg(hover_bg));
                 line = line.child(
                     ui::row()
                         .id(("show", i))
@@ -1147,9 +1205,11 @@ impl Workbench {
                                     .child(parent),
                             )
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_comparison(diff.clone(), cx)
-                        })),
+                        .when(!is_conflict_group, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_comparison(diff.clone(), cx)
+                            }))
+                        })
                 );
                 if let Some(&(a, d)) = repo.stats.get(&(c.staged, c.path.clone())) {
                     line = line
@@ -1169,7 +1229,7 @@ impl Workbench {
                         });
                 }
                 // 状态和操作共用同一列，悬停时不挤压文件名和增删统计。
-                let enabled = !repo.blocked && !state.git_busy;
+                let enabled = !is_conflict_group && !repo.blocked && !state.git_busy;
                 let badge = div()
                     .font_family(mono)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -1178,7 +1238,7 @@ impl Workbench {
                     .when(enabled, |d| {
                         d.group_hover("git-change-row", |s| s.invisible())
                     })
-                    .child(if group == 2 {
+                    .child(if group == 3 {
                         "U".to_owned()
                     } else {
                         c.code.to_string()

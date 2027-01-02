@@ -1337,6 +1337,8 @@
     "gitDetached": "HEAD が detached 状態です",
     "gitStage": "ステージ",
     "gitUnstage": "ステージ解除",
+    "gitConflictsSection": "マージ競合",
+    "gitRebaseBlockedByConflicts": "続行する前に {{count}} 件の競合ファイルを解決してください",
     "gitStagedSection": "ステージ済み",
     "gitChangesSection": "変更",
     "gitUntrackedSection": "追跡されていないファイル",

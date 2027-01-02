@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseFiles } from "./release-assets.mjs";
@@ -75,4 +75,12 @@ const sums = [binary, setup].map((file) => {
   return `${digest}  ${file}`;
 });
 writeFileSync(join(out, "SHA256SUMS.txt"), sums.join("\n") + "\n");
-console.log(out);
+console.log(`\n打包完成 (v${version})`);
+console.log(`输出目录: ${out}`);
+for (const file of [setup, binary, "LICENSE.txt", "SHA256SUMS.txt"]) {
+  const fullPath = join(out, file);
+  const bytes = statSync(fullPath).size;
+  const size =
+    bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
+  console.log(`  - ${fullPath} (${size})`);
+}
