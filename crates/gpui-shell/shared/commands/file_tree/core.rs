@@ -334,7 +334,7 @@ fn build_unique_copy_path(
     Err("无法生成唯一文件名".to_string())
 }
 
-fn copy_directory_recursive(source: &Path, destination: &Path) -> Result<(), String> {
+pub(crate) fn copy_directory_recursive(source: &Path, destination: &Path) -> Result<(), String> {
     reject_copy_link(source)?;
     fs::create_dir_all(destination).map_err(|e| format!("创建目录失败: {}", e))?;
 

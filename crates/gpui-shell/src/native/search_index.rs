@@ -374,23 +374,6 @@ pub(crate) fn enforce_storage_quota(
     Ok(())
 }
 
-fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
-    fs::create_dir_all(destination)
-        .map_err(|e| format!("Failed to create index directory: {e}"))?;
-    let entries =
-        fs::read_dir(source).map_err(|e| format!("Failed to read index directory: {e}"))?;
-    for entry in entries.flatten() {
-        let from = entry.path();
-        let to = destination.join(entry.file_name());
-        if from.is_dir() {
-            copy_directory(&from, &to)?;
-        } else {
-            fs::copy(&from, &to).map_err(|e| format!("Failed to copy index file: {e}"))?;
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn relocate_index_root(old_root: &Path, new_root: &Path) -> Result<(), String> {
     if old_root == new_root {
         return Ok(());
@@ -400,7 +383,14 @@ pub(crate) fn relocate_index_root(old_root: &Path, new_root: &Path) -> Result<()
     if old_norm == new_norm {
         return Ok(());
     }
-    if new_norm.starts_with(&format!("{old_norm}/")) {
+    // 尚未创建的子目录无法直接规范化。检查已存在的父目录，识别短路径和目录联接。
+    let prefix = format!("{old_norm}/");
+    let absolute = std::path::absolute(new_root).map_err(|e| e.to_string())?;
+    let nested = absolute.ancestors().skip(1).any(|parent| {
+        let key = project_key(parent);
+        key == old_norm || key.starts_with(&prefix)
+    });
+    if nested || new_norm.starts_with(&prefix) {
         return Err("Cannot move index cache into a subdirectory of itself".into());
     }
     fs::create_dir_all(new_root)
@@ -410,7 +400,7 @@ pub(crate) fn relocate_index_root(old_root: &Path, new_root: &Path) -> Result<()
             .map(|mut it| it.next().is_some())
             .unwrap_or(false);
         if has_entries {
-            copy_directory(old_root, new_root)?;
+            crate::explorer::core::copy_directory_recursive(old_root, new_root)?;
             let _ = fs::remove_dir_all(old_root);
         }
     }
@@ -1099,12 +1089,24 @@ mod tests {
         fs::write(old.join("v4/abc/index.sqlite3"), b"data").expect("write");
 
         assert!(relocate_index_root(&old, &nested).is_err());
+        assert!(!nested.exists());
         relocate_index_root(&old, &next).expect("relocate");
         assert!(!old.exists());
         assert!(next.join("v4/abc/index.sqlite3").exists());
 
         clear_cache(&next).expect("clear");
         assert!(!next.exists());
+    }
+
+    #[test]
+    fn relocate_resolves_existing_parent_before_creating_destination() {
+        let root = tempfile::tempdir().expect("root");
+        let old = root.path().join("old");
+        fs::create_dir_all(&old).expect("mkdir");
+        let dest = root.path().join("other/../old/child/missing");
+        fs::create_dir(root.path().join("other")).expect("other");
+        assert!(relocate_index_root(&old, &dest).is_err());
+        assert!(!old.join("child").exists());
     }
 
     #[test]
