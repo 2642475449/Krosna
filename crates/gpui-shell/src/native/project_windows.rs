@@ -93,7 +93,7 @@ pub(super) fn opening(cx: &App) -> bool {
         .is_some_and(|g| !g.pending.is_empty())
 }
 
-// 外部打开不覆盖当前工作区。已有项目交给持有终端的窗口。
+// 外部打开不覆盖当前工作区。已有项目交给持有终端的窗口；单文件优先复用独立轻编辑窗口。
 pub(super) fn external_open(path: Option<PathBuf>, cx: &mut App) {
     let workspaces = views(cx);
     let Some(first) = workspaces.first() else {
@@ -104,6 +104,43 @@ pub(super) fn external_open(path: Option<PathBuf>, cx: &mut App) {
         crate::lifecycle::show_all(cx);
         return;
     };
+    if path.is_file() {
+        if let Some(peer) = workspaces.iter().find(|v| v.read(cx).standalone) {
+            let handle = peer.read(cx).window;
+            let _ = handle.update(cx, |other, w, cx| {
+                other.restore_window(w, cx);
+                other.open_standalone_file(path, cx);
+            });
+            return;
+        }
+        let Some(parent) = path.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        let db = first.read(cx).database.clone();
+        let handle = first.read(cx).window;
+        let opts = standalone_options(cx);
+        let task = cx.open_window(opts, move |w, cx| {
+            cx.new(|cx| {
+                let mut this =
+                    Workbench::from_project(Project::new(parent), db, None, w, cx);
+                this.standalone = true;
+                this.onboarding.hydrate(true);
+                this.project.model.sidebar = false;
+                this.open_standalone_file(path, cx);
+                this
+            })
+        });
+        cx.spawn(async move |cx| {
+            if let Err(e) = task.await {
+                let _ = handle.update(cx, |this, w, cx| {
+                    this.restore_window(w, cx);
+                    this.toast(ui::Toast::Error, e.to_string(), cx);
+                });
+            }
+        })
+        .detach();
+        return;
+    }
     if cx.global::<Windows>().pending.contains(&key(&path)) {
         return;
     }
@@ -170,6 +207,9 @@ impl Workbench {
             .collect()
     }
     pub(super) fn owns(&self, path: &Path) -> bool {
+        if self.standalone {
+            return false;
+        }
         self.project.root == path
             || self.terminals.get(path).is_some_and(|t| !t.is_empty())
             || self.task_snapshots.contains_key(path)
@@ -710,6 +750,22 @@ impl Workbench {
         let handle = self.window;
         cx.defer(move |cx| {
             let _ = handle.update(cx, |this, w, _| {
+                if this.standalone {
+                    let title = this
+                        .project
+                        .model
+                        .pane(this.project.model.active)
+                        .tab()
+                        .path
+                        .as_deref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned());
+                    w.set_window_title(&match title {
+                        Some(name) => format!("{name} - Krosna"),
+                        None => "Krosna".to_owned(),
+                    });
+                    return;
+                }
                 w.set_window_title(&format!(
                     "{} - Krosna",
                     this.project
@@ -722,6 +778,9 @@ impl Workbench {
         });
     }
     pub(super) fn save_placement(&self) {
+        if self.standalone {
+            return;
+        }
         if let Some(value) = self
             .placement
             .as_ref()
@@ -775,6 +834,25 @@ impl Placement {
         } else {
             WindowBounds::Windowed(b)
         }
+    }
+}
+
+pub(super) fn standalone_options(cx: &App) -> WindowOptions {
+    WindowOptions {
+        display_id: None,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1040.), px(720.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(680.), px(480.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Krosna GPUI".into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        focus: true,
+        ..Default::default()
     }
 }
 

@@ -31,17 +31,17 @@ const FG: usize = 8;
 const MUTED: usize = 9;
 const SELECT: usize = 10;
 const ACCENT: usize = 11;
-const ACTIVE: usize = 12;
-const FOOTER: usize = 13;
-const GUIDE: usize = 14;
-const RULE: usize = 15;
-const THUMB: usize = 16;
-const MATCH: usize = 17;
-const INACTIVE: usize = 18;
-const FIELD: usize = 19;
-const SCOPE: usize = 20;
-const SPACE_DOT: usize = 21;
-const HIGHLIGHT: usize = 22;
+const ACTIVE: usize = super::EDITOR_COLOR_COUNT;
+const FOOTER: usize = ACTIVE + 1;
+const GUIDE: usize = ACTIVE + 2;
+const RULE: usize = ACTIVE + 3;
+const THUMB: usize = ACTIVE + 4;
+const MATCH: usize = ACTIVE + 5;
+const INACTIVE: usize = ACTIVE + 6;
+const FIELD: usize = ACTIVE + 7;
+const SCOPE: usize = ACTIVE + 8;
+const SPACE_DOT: usize = ACTIVE + 9;
+const HIGHLIGHT: usize = ACTIVE + 10;
 const TOP: f32 = 10.0;
 const BAR: f32 = 44.0;
 fn tints(config: &NativeConfig) -> [D2D1_COLOR_F; 11] {
@@ -293,7 +293,8 @@ impl View {
         self.sticky = Default::default();
         self.fold_hover_y = None;
         self.left = 0;
-        self.syntax = highlighting::Worker::new(s.doc.path(), hwnd);
+        self.xml = super::syntax::is_xml(s.doc.path());
+        self.syntax = highlighting::Worker::new(hwnd);
     }
     pub fn new(hwnd: HWND, config: &NativeConfig, s: &Session) -> Result<Self> {
         unsafe {
@@ -370,7 +371,7 @@ impl View {
                 target,
                 brushes,
                 background: color(config.colors[7]),
-                syntax: highlighting::Worker::new(s.doc.path(), hwnd),
+                syntax: highlighting::Worker::new(hwnd),
                 scale,
                 width: 0.,
                 height: 0.,
@@ -443,11 +444,16 @@ impl View {
         self.top = self.folds.logical(first);
         self.offset = y - first as f64 * height;
     }
-    pub(super) fn markdown_top(&self) -> u64 { self.top + 1 }
+    pub(super) fn markdown_top(&self) -> u64 {
+        self.top + 1
+    }
 
     pub(super) fn markdown_scroll_to(&mut self, session: &Session, line: u64) {
         let line = line.saturating_sub(1).min(session.doc.line_count() - 1);
-        self.seek(session, self.folds.visual(line) as f64 * f64::from(self.face.height) + f64::from(TOP));
+        self.seek(
+            session,
+            self.folds.visual(line) as f64 * f64::from(self.face.height) + f64::from(TOP),
+        );
     }
 
     pub fn max_top(&self, s: &Session) -> u64 {
@@ -514,7 +520,7 @@ impl View {
         } else {
             s.doc.offset_utf16(row, self.left)?
         };
-        let origin = if self.left > 0 && s.diff.is_some() {
+        let origin = if self.left > 0 {
             s.doc.line_start(row)?
         } else {
             start
@@ -662,6 +668,11 @@ impl View {
             );
         }
     }
+    pub(super) fn suspend_syntax(&mut self) {
+        self.syntax.suspend();
+        self.sticky.index = None;
+        self.sticky.lines.clear();
+    }
     pub fn paint(&mut self, s: &mut Session, focused: bool) -> Result<()> {
         self.footer = if s.prompt.is_some() || !s.message.is_empty() {
             BAR
@@ -676,16 +687,6 @@ impl View {
                 + 52.
                 + self.seam_width(s),
         );
-        if focused && s.range().is_empty() && s.prompt.is_none() {
-            let key = (s.doc.revision(), s.head);
-            if self.match_key != Some(key) {
-                self.pair = super::navigation::matching_pair(s)?;
-                self.match_key = Some(key);
-            }
-        } else {
-            self.pair = None;
-            self.match_key = None;
-        }
         let first = self.folds.visual(self.top);
         let count = ((self.content_height() + self.offset as f32) / self.face.height)
             .ceil()
@@ -700,11 +701,21 @@ impl View {
             }
             self.ensure_line(s, i)?;
         }
+        self.apply_highlighting(s, row, end)?;
+        if focused && s.range().is_empty() && s.prompt.is_none() {
+            let key = (s.doc.revision(), s.head);
+            if self.match_key != Some(key) {
+                self.pair = super::navigation::matching_pair(s)?;
+                self.match_key = Some(key);
+            }
+        } else {
+            self.pair = None;
+            self.match_key = None;
+        }
         self.scope.refresh(
             s,
             self.xml && focused && s.range().is_empty() && s.cursor_count() == 1,
         )?;
-        self.apply_highlighting(s, row, end)?;
         unsafe {
             self.target.BeginDraw();
             self.target.Clear(Some(&self.background));
@@ -1014,7 +1025,7 @@ mod tests {
             hide_numbers: false,
             font_size: 14.,
             dark: false,
-            colors: [0xabcdef; 12],
+            colors: [0xabcdef; crate::native::EDITOR_COLOR_COUNT],
         };
         unsafe {
             let hwnd = CreateWindowExW(
@@ -1042,7 +1053,12 @@ mod tests {
                 assert!(start.elapsed().as_secs() < 5, "no XML colors");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            for (row, color) in [(66, 6), (67, 0), (67, 9), (68, 3)] {
+            for (row, color) in [
+                (66, 6),
+                (67, crate::native::syntax::Token::Tag as usize),
+                (67, 9),
+                (68, 3),
+            ] {
                 assert!(v.cache[&row].colors.iter().any(|span| span.2 == color));
             }
             let closing = (prefix.len() + fragment.rfind("dependency").unwrap()) as u64;
@@ -1079,7 +1095,7 @@ mod tests {
             hide_numbers: false,
             font_size: 14.,
             dark: false,
-            colors: [0xabcdef; 12],
+            colors: [0xabcdef; crate::native::EDITOR_COLOR_COUNT],
         };
         unsafe {
             let hwnd = CreateWindowExW(
@@ -1144,7 +1160,7 @@ mod tests {
             line: 1,
             ligatures: false,
             recovery: false,
-            colors: [0x606060; 12],
+            colors: [0x606060; crate::native::EDITOR_COLOR_COUNT],
         };
         unsafe {
             let hwnd = CreateWindowExW(

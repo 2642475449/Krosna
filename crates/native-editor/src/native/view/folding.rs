@@ -359,24 +359,28 @@ impl View {
         if self.folds.end(row).is_some() {
             return Ok(false);
         }
-        // Explicit activation alone reads beyond the viewport. Never fold a
-        // partial block whose terminator lies outside this bounded scan.
-        const LIMIT: usize = 1024 * 1024;
-        let at = s.doc.line_start(row)?;
-        let mut text = s.doc.read_text(at, LIMIT)?;
-        let eof = at + text.len() as u64 == s.doc.len();
-        if !eof {
-            text.truncate(text.rfind('\n').unwrap_or(0));
-        }
-        let count = if self.xml {
-            xml::extent(&text)
+        let last = if let Some(end) = s.parsed().and_then(|p| p.folds.get(&row).copied()) {
+            end
         } else {
-            extent(&text, eof)
+            // Explicit activation alone reads beyond the viewport. Never fold a
+            // partial block whose terminator lies outside this bounded scan.
+            const LIMIT: usize = 1024 * 1024;
+            let at = s.doc.line_start(row)?;
+            let mut text = s.doc.read_text(at, LIMIT)?;
+            let eof = at + text.len() as u64 == s.doc.len();
+            if !eof {
+                text.truncate(text.rfind('\n').unwrap_or(0));
+            }
+            let count = if self.xml {
+                xml::extent(&text)
+            } else {
+                extent(&text, eof)
+            };
+            let Some(count) = count else {
+                return Ok(false);
+            };
+            row + count
         };
-        let Some(count) = count else {
-            return Ok(false);
-        };
-        let last = row + count;
         let head = s.doc.line_of(s.head)?;
         let anchor = s.doc.line_of(s.anchor)?;
         if (row < head && head <= last)

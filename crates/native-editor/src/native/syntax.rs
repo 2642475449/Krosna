@@ -1,21 +1,85 @@
-use std::{collections::HashMap, path::Path};
-use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter as Engine};
+use std::{collections::HashMap, path::Path, sync::Arc};
+mod checkpoints;
+pub(super) mod document;
+pub(super) mod scheduler;
+use tree_sitter_highlight::HighlightConfiguration;
 
 pub(in crate::native) mod xml;
 
-type Span = (u32, u32, usize);
-
-// The renderer supplies bounded visible fragments. Never parse or retain an entire large file.
-pub struct Highlighter {
-    xml: bool,
-    engine: Engine,
-    config: Option<HighlightConfiguration>,
-    cache: HashMap<String, Vec<Span>>,
+// Indices shared by DirectWrite brushes and GPUI text runs. Slots 7..=11
+// are reserved for the editor background, text, muted text, selection and accent.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(super) enum Token {
+    Keyword,
+    String,
+    Number,
+    Type,
+    Function,
+    Annotation,
+    Comment,
+    Property = 12,
+    Builtin,
+    Escape,
+    Tag,
+    Constant,
 }
 
-fn configuration(extension: &str) -> Option<HighlightConfiguration> {
+pub const EDITOR_COLOR_COUNT: usize = Token::Constant as usize + 1;
+
+const CAPTURES: &[(&str, Token)] = &[
+    ("keyword", Token::Keyword),
+    ("string", Token::String),
+    ("property", Token::Property),
+    ("number", Token::Number),
+    ("type", Token::Type),
+    ("constructor", Token::Type),
+    ("function", Token::Function),
+    ("attribute", Token::Annotation),
+    ("comment", Token::Comment),
+    ("constant", Token::Constant),
+    ("constant.builtin", Token::Builtin),
+    ("boolean", Token::Builtin),
+    ("tag", Token::Tag),
+    ("escape", Token::Escape),
+    ("string.escape", Token::Escape),
+];
+
+#[cfg(test)]
+type Span = (u32, u32, usize);
+
+// Read-only documents (Git blobs and fenced code) use the same query as live buffers.
+pub struct Highlighter {
+    xml: bool,
+    config: Option<Arc<Grammar>>,
+}
+
+fn configuration(extension: &str) -> Option<Arc<Grammar>> {
+    use std::sync::{Mutex, OnceLock};
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<Grammar>>>> = OnceLock::new();
+    let registry = REGISTRY.get_or_init(Default::default);
+    if let Some(config) = registry.lock().ok()?.get(extension) {
+        return Some(config.clone());
+    }
+    let config = Arc::new(compile(extension)?);
+    Some(
+        registry
+            .lock()
+            .ok()?
+            .entry(extension.to_owned())
+            .or_insert(config)
+            .clone(),
+    )
+}
+struct Grammar {
+    raw: HighlightConfiguration,
+    kinds: Vec<Option<u8>>,
+}
+fn compile(extension: &str) -> Option<Grammar> {
     use tree_sitter_javascript as js;
     use tree_sitter_typescript as ts;
+    const C_BUILTINS: &str = "[(true) (false) (null)] @constant.builtin";
+    const JS_KEYS: &str = "(pair key: (string) @property)";
     let (language, query) = match extension {
         "java" => (
             tree_sitter_java::LANGUAGE,
@@ -27,7 +91,7 @@ fn configuration(extension: &str) -> Option<HighlightConfiguration> {
         ),
         "ts" | "mts" | "cts" => (
             ts::LANGUAGE_TYPESCRIPT,
-            [js::HIGHLIGHT_QUERY, ts::HIGHLIGHTS_QUERY].join("\n"),
+            [js::HIGHLIGHT_QUERY, ts::HIGHLIGHTS_QUERY, JS_KEYS].join("\n"),
         ),
         "tsx" => (
             ts::LANGUAGE_TSX,
@@ -35,24 +99,40 @@ fn configuration(extension: &str) -> Option<HighlightConfiguration> {
                 js::HIGHLIGHT_QUERY,
                 js::JSX_HIGHLIGHT_QUERY,
                 ts::HIGHLIGHTS_QUERY,
+                JS_KEYS,
             ]
             .join("\n"),
         ),
         "js" | "cjs" | "jsx" | "mjs" => (
             js::LANGUAGE,
-            [js::HIGHLIGHT_QUERY, js::JSX_HIGHLIGHT_QUERY].join("\n"),
+            [js::HIGHLIGHT_QUERY, js::JSX_HIGHLIGHT_QUERY, JS_KEYS].join("\n"),
         ),
         "rs" => (
             tree_sitter_rust::LANGUAGE,
-            tree_sitter_rust::HIGHLIGHTS_QUERY.into(),
+            // Rust groups numbers and booleans under constant.builtin upstream.
+            [
+                tree_sitter_rust::HIGHLIGHTS_QUERY,
+                "[(integer_literal) (float_literal)] @number",
+            ]
+            .join("\n"),
         ),
         "py" | "pyi" => (
             tree_sitter_python::LANGUAGE,
             tree_sitter_python::HIGHLIGHTS_QUERY.into(),
         ),
-        "json" | "jsonl" => (
+        "json" | "jsonl" | "jsonc" => (
             tree_sitter_json::LANGUAGE,
-            tree_sitter_json::HIGHLIGHTS_QUERY.into(),
+            // Later matches on the same node win over the generic string rule.
+            // In a clipped viewport or single history line the colon can be
+            // an ERROR sibling because the opening brace is outside the slice.
+            [
+                tree_sitter_json::HIGHLIGHTS_QUERY,
+                r#"
+                (pair key: (string) @property)
+                ((string) @property . (ERROR) @_separator (#eq? @_separator ":"))
+            "#,
+            ]
+            .join("\n"),
         ),
         "go" => (
             tree_sitter_go::LANGUAGE,
@@ -60,36 +140,38 @@ fn configuration(extension: &str) -> Option<HighlightConfiguration> {
         ),
         "c" | "h" => (
             tree_sitter_c::LANGUAGE,
-            tree_sitter_c::HIGHLIGHT_QUERY.into(),
+            [tree_sitter_c::HIGHLIGHT_QUERY, C_BUILTINS].join("\n"),
         ),
         "cc" | "cpp" | "hpp" | "cxx" => (
             tree_sitter_cpp::LANGUAGE,
             [
                 tree_sitter_c::HIGHLIGHT_QUERY,
                 tree_sitter_cpp::HIGHLIGHT_QUERY,
+                C_BUILTINS,
             ]
             .join("\n"),
         ),
         _ => return None,
     };
-    let mut config =
-        HighlightConfiguration::new(language.into(), extension, &query, "", "").ok()?;
-    config.configure(&[
-        "keyword",
-        "string",
-        "number",
-        "type",
-        "function",
-        "attribute",
-        "comment",
-        "constant",
-        "boolean",
-        "constructor",
-        "tag",
-        "escape",
-        "property",
-    ]);
-    Some(config)
+    let raw = HighlightConfiguration::new(language.into(), extension, &query, "", "").ok()?;
+    let kinds: Vec<_> = raw
+        .query
+        .capture_names()
+        .iter()
+        .map(|name| {
+            let mut best = None;
+            let mut length = 0;
+            for (target, kind) in CAPTURES {
+                let n = target.split('.').count();
+                if n > length && target.split('.').all(|s| name.split('.').any(|p| p == s)) {
+                    best = Some(*kind as u8);
+                    length = n;
+                }
+            }
+            best
+        })
+        .collect();
+    Some(Grammar { raw, kinds })
 }
 
 pub(super) fn is_xml(path: &Path) -> bool {
@@ -113,127 +195,61 @@ impl Highlighter {
             .to_ascii_lowercase();
         Self {
             xml: is_xml(path),
-            engine: Engine::new(),
             config: configuration(&ext),
-            cache: HashMap::new(),
         }
     }
 
     pub fn spans_bytes(&mut self, text: &str) -> Vec<(std::ops::Range<usize>, u8)> {
-        if text.is_empty() || text.len() > 32768 {
-            return Vec::new();
-        }
-        if self.xml {
-            return xml::spans(text)
-                .into_iter()
-                .filter_map(|(utf16_start, utf16_len, color)| {
-                    let mut byte_start = None;
-                    let mut byte_end = None;
-                    let mut units = 0u32;
-                    for (bi, ch) in text.char_indices() {
-                        if units == utf16_start {
-                            byte_start = Some(bi);
-                        }
-                        units += ch.len_utf16() as u32;
-                        if units == utf16_start + utf16_len {
-                            byte_end = Some(bi + ch.len_utf8());
-                            break;
-                        }
-                    }
-                    Some((byte_start?..byte_end?, color.min(6) as u8))
-                })
-                .collect();
-        }
-        let Some(config) = self.config.as_ref() else {
-            return Vec::new();
+        document::readonly(self.config.as_deref(), self.xml, text)
+    }
+    pub fn fenced(language: &str, text: &str) -> Vec<(std::ops::Range<usize>, u8)> {
+        use std::{collections::VecDeque, sync::Mutex};
+        type Entry = (String, blake3::Hash, Vec<document::Span>);
+        static RECENT: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
+        let name = language.to_ascii_lowercase();
+        let ext = match name.as_str() {
+            "javascript" => "js",
+            "typescript" => "ts",
+            "python" => "py",
+            "rust" => "rs",
+            "c++" => "cpp",
+            "html" => "xml",
+            other if other.len() <= 16 && other.bytes().all(|b| b.is_ascii_alphanumeric()) => other,
+            _ => return vec![],
         };
-        let Ok(events) = self
-            .engine
-            .highlight(config, text.as_bytes(), None, |_| None)
-        else {
-            return Vec::new();
-        };
-        let mut stack = Vec::new();
-        let mut spans = Vec::new();
-        for event in events {
-            match event {
-                Ok(HighlightEvent::HighlightStart(h)) => stack.push(match h.0 {
-                    7 | 8 => 2,
-                    9 | 12 => 3,
-                    10 => 0,
-                    11 => 1,
-                    index => index.min(6),
-                } as u8),
-                Ok(HighlightEvent::HighlightEnd) => {
-                    stack.pop();
-                }
-                Ok(HighlightEvent::Source { start, end }) => {
-                    if let Some(&color) = stack.last() {
-                        if start < end && text.is_char_boundary(start) && text.is_char_boundary(end)
-                        {
-                            spans.push((start..end, color));
-                        }
-                    }
-                }
-                Err(_) => return Vec::new(),
+        let key = blake3::hash(text.as_bytes());
+        if let Some(hit) = RECENT
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(e, k, _)| e == ext && *k == key)
+        {
+            return hit.2.clone();
+        }
+        let spans = Self::new(&Path::new("snippet").with_extension(ext)).spans_bytes(text);
+        if spans.len() <= 4096 {
+            let mut cache = RECENT.lock().unwrap();
+            if cache.len() == 32 {
+                cache.pop_front();
             }
+            cache.push_back((ext.to_owned(), key, spans.clone()));
         }
         spans
     }
-
+    #[cfg(test)]
     pub(super) fn spans(&mut self, text: &str) -> Vec<Span> {
-        if text.is_empty() || text.len() > 32768 {
-            return Vec::new();
-        }
-        if self.xml {
-            return xml::spans(text);
-        }
-        let Some(config) = self.config.as_ref() else {
-            return Vec::new();
-        };
-        if let Some(hit) = self.cache.get(text) {
-            return hit.clone();
-        }
-        let Ok(events) = self
-            .engine
-            .highlight(config, text.as_bytes(), None, |_| None)
-        else {
-            return Vec::new();
-        };
-        let mut stack = Vec::new();
+        // Byte ranges are ordered and disjoint. Convert once for DirectWrite,
+        // including any unstyled gaps between tokens.
         let mut spans = Vec::new();
-        let mut offset = 0;
-        for event in events {
-            match event {
-                Ok(HighlightEvent::HighlightStart(h)) => stack.push(match h.0 {
-                    7 | 8 => 2,
-                    9 | 12 => 3,
-                    10 => 0,
-                    11 => 1,
-                    index => index,
-                }),
-                Ok(HighlightEvent::HighlightEnd) => {
-                    stack.pop();
-                }
-                Ok(HighlightEvent::Source { start, end }) => {
-                    let Some(source) = text.get(start..end) else {
-                        return Vec::new();
-                    };
-                    let len = source.encode_utf16().count() as u32;
-                    if let Some(&color) = stack.last() {
-                        spans.push((offset, len, color));
-                    }
-                    offset += len;
-                }
-                Err(_) => return Vec::new(),
-            }
+        let (mut byte, mut offset) = (0, 0);
+        for (range, color) in self.spans_bytes(text) {
+            offset += text[byte..range.start].encode_utf16().count() as u32;
+            let len = text[range.clone()].encode_utf16().count() as u32;
+            spans.push((offset, len, color as usize));
+            byte = range.end;
+            offset += len;
         }
-        if self.cache.len() >= 512 {
-            self.cache.clear();
-        }
-        if text.len() <= 1024 {
-            self.cache.insert(text.to_owned(), spans.clone());
-        }
+
         spans
     }
 }
@@ -241,6 +257,74 @@ impl Highlighter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn json_roles_match_in_editor_and_history() {
+        for ext in ["json", "jsonc", "jsonl"] {
+            let mut h = Highlighter::new(Path::new(&format!("file.{ext}")));
+            for text in [
+                r#"{"name": "krosna", "ok": true, "n": 42, "x": null}"#,
+                r#"  "name": "krosna","#,
+            ] {
+                let bytes = h.spans_bytes(text);
+                let units = h.spans(text);
+                for (value, token) in [
+                    (r#""name""#, Token::Property),
+                    (r#""krosna""#, Token::String),
+                    ("true", Token::Builtin),
+                    ("42", Token::Number),
+                    ("null", Token::Builtin),
+                ] {
+                    let Some(start) = text.find(value) else {
+                        continue;
+                    };
+                    assert!(
+                        bytes.contains(&(start..start + value.len(), token as u8)),
+                        "{text}: {bytes:?}"
+                    );
+                    assert!(units.contains(&(start as u32, value.len() as u32, token as usize)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_colors_across_languages() {
+        for (ext, text, value, token) in [
+            ("ts", "const x = {name: 'demo'};", "name", Token::Property),
+            (
+                "js",
+                r#"const x = {"name": "demo"};"#,
+                r#""name""#,
+                Token::Property,
+            ),
+            ("tsx", "const x = <div />;", "div", Token::Tag),
+            ("rs", "let x = 42;", "42", Token::Number),
+            ("rs", "let x = 3.14;", "3.14", Token::Number),
+            ("c", "bool ok = true;", "true", Token::Builtin),
+            ("cpp", "bool ok = false;", "false", Token::Builtin),
+            ("rs", "let x = true;", "true", Token::Builtin),
+            ("py", "x = False", "False", Token::Builtin),
+            (
+                "java",
+                "class A { boolean x = true; }",
+                "true",
+                Token::Builtin,
+            ),
+            ("go", "package main\nvar x = false", "false", Token::Builtin),
+            ("yaml", "name: demo", "name", Token::Property),
+            ("jsonc", r#"{"x": "a\nb"} // ok"#, r"\n", Token::Escape),
+        ] {
+            let mut h = Highlighter::new(Path::new(&format!("file.{ext}")));
+            let spans = h.spans_bytes(text);
+            assert!(
+                spans
+                    .iter()
+                    .any(|(r, c)| &text[r.clone()] == value && *c == token as u8),
+                "{ext}: {spans:?}"
+            );
+        }
+    }
+
     #[test]
     fn grammar_queries_compile_and_match() {
         for ext in ["ts", "tsx", "jsx", "rs", "go", "py", "json", "c", "cpp"] {

@@ -356,6 +356,67 @@ pub(super) struct DragPreview {
     pub target_terminal: bool,
 }
 
+pub(super) const TREE_ROW_HEIGHT: f32 = 24.;
+const TREE_ROW_CHROME_BASE: f32 = 52.;
+const TREE_ROW_INDENT: f32 = 16.;
+pub(super) const TREE_SPILLOVER_RIGHT_PAD: f32 = 10.;
+const TREE_SPILLOVER_MAX_WIDTH: f32 = 560.;
+const TREE_SPILLOVER_EDGE_MARGIN: f32 = 12.;
+const TREE_TRUNCATION_EPSILON: f32 = 1.;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TreeHover {
+    pub index: usize,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct HoverSpilloverLayout {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_hover_spillover_layout(
+    row_x: f32,
+    row_width: f32,
+    viewport_top: f32,
+    viewport_bottom: f32,
+    scroll_y: f32,
+    row_index: usize,
+    depth: usize,
+    label_width: f32,
+    trailing_width: f32,
+    window_width: f32,
+) -> Option<HoverSpilloverLayout> {
+    if row_width <= 0. || viewport_bottom <= viewport_top {
+        return None;
+    }
+    let row_y = viewport_top + scroll_y + row_index as f32 * TREE_ROW_HEIGHT;
+    if row_y < viewport_top - 0.5 || row_y + TREE_ROW_HEIGHT > viewport_bottom + 0.5 {
+        return None;
+    }
+    let chrome_width = TREE_ROW_CHROME_BASE + depth as f32 * TREE_ROW_INDENT + trailing_width;
+    let available = row_width - chrome_width;
+    if label_width <= available + TREE_TRUNCATION_EPSILON {
+        return None;
+    }
+    let max_width = (window_width - row_x - TREE_SPILLOVER_EDGE_MARGIN).min(TREE_SPILLOVER_MAX_WIDTH);
+    if max_width <= row_width + 2. {
+        return None;
+    }
+    let desired = chrome_width
+        + (TREE_SPILLOVER_RIGHT_PAD - 6.)
+        + label_width.ceil()
+        + 2.;
+    Some(HoverSpilloverLayout {
+        x: row_x,
+        y: row_y,
+        width: desired.max(row_width).min(max_width),
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Selection {
     pub selected: BTreeSet<PathBuf>,
@@ -363,6 +424,7 @@ pub(super) struct Selection {
     pub error: Option<String>,
     pub target: Option<PathBuf>,
     pub drag_preview: Option<DragPreview>,
+    pub hovered: Option<TreeHover>,
     gesture: Option<Gesture>,
     pub marquee: Option<(f32, f32, f32, f32)>,
     pub suppress: bool,
@@ -449,6 +511,54 @@ impl Selection {
     }
 }
 impl Workbench {
+    pub(super) fn tree_hover(
+        &mut self,
+        over: bool,
+        index: usize,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if over {
+            let next = Some(TreeHover {
+                index,
+                path: path.to_owned(),
+            });
+            if self.chrome.files.hovered != next {
+                self.chrome.files.hovered = next;
+                cx.notify();
+            }
+        } else if self
+            .chrome
+            .files
+            .hovered
+            .as_ref()
+            .is_some_and(|h| h.index == index && h.path == path)
+        {
+            self.chrome.files.hovered = None;
+            cx.notify();
+        }
+    }
+    pub(super) fn clear_stale_tree_hover(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chrome.files.hovered.is_none() {
+            return;
+        }
+        let inside = self
+            .chrome
+            .tree_scroll
+            .0
+            .borrow()
+            .base_handle
+            .bounds()
+            .contains(&position);
+        if !inside {
+            self.chrome.files.hovered = None;
+            cx.notify();
+        }
+    }
     pub(super) fn cancel_tree_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let f = &mut self.chrome.files;
         let had = f.gesture.take().is_some()
@@ -517,6 +627,7 @@ impl Workbench {
         }
         g.moved = true;
         f.suppress = true;
+        f.hovered = None;
         let h = &self.chrome.tree_scroll.0.borrow().base_handle;
         let b = h.bounds();
         let top = f32::from(b.origin.y);
@@ -1298,4 +1409,50 @@ impl Workbench {
         self.entry_action(key, path, dir, w, cx);
         true
     }
+}
+
+#[test]
+fn hover_spillover_skips_untruncated_and_clamps_long_names() {
+    // 短文件名在行宽内完整可见，不伸出
+    assert_eq!(
+        compute_hover_spillover_layout(60., 220., 80., 500., 0., 2, 1, 90., 0., 1280.),
+        None
+    );
+
+    // 深层缩进导致文件名被截断时，按行坐标和完整内容宽度原位伸出
+    let layout = compute_hover_spillover_layout(
+        60., 220., 80., 500., -24., 4, 3, 195., 14., 1280.,
+    )
+    .expect("truncated row should spill over");
+    assert_eq!(layout.x, 60.);
+    assert_eq!(layout.y, 80. - 24. + 4. * TREE_ROW_HEIGHT);
+    assert!(layout.width > 220.);
+    assert!(layout.width < TREE_SPILLOVER_MAX_WIDTH);
+
+    // 超出滚动可视区（顶部或底部裁切）时不渲染
+    assert_eq!(
+        compute_hover_spillover_layout(60., 220., 80., 500., -48., 1, 3, 195., 0., 1280.),
+        None
+    );
+    assert_eq!(
+        compute_hover_spillover_layout(60., 220., 80., 200., 0., 6, 3, 195., 0., 1280.),
+        None
+    );
+
+    // 极长文件名受最大宽度和窗口右边界双重夹紧
+    let clamped_max =
+        compute_hover_spillover_layout(60., 220., 80., 500., 0., 2, 2, 900., 0., 1440.)
+            .expect("ultra-long name should clamp to max width");
+    assert_eq!(clamped_max.width, TREE_SPILLOVER_MAX_WIDTH);
+
+    let clamped_window =
+        compute_hover_spillover_layout(60., 220., 80., 500., 0., 2, 2, 900., 0., 400.)
+            .expect("narrow window should clamp to right margin");
+    assert_eq!(clamped_window.width, 400. - 60. - TREE_SPILLOVER_EDGE_MARGIN);
+
+    // 窗口右侧没有扩展空间时不伸出
+    assert_eq!(
+        compute_hover_spillover_layout(60., 220., 80., 500., 0., 2, 2, 900., 0., 290.),
+        None
+    );
 }

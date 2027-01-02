@@ -655,6 +655,8 @@
     "rename": "重命名",
     "copyPath": "复制路径",
     "paste": "粘贴",
+    "openRootTerminal": "在终端中打开",
+    "searchProject": "在项目中搜索",
     "openInFileManager": "在文件管理器中打开",
     "openInAssociatedApp": "在关联的应用程序中打开",
     "openInExplorer": "在侧边栏中定位",

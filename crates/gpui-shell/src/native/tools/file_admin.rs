@@ -212,7 +212,7 @@ fn create(path: &Path, template: &str) -> io::Result<()> {
 impl Workbench {
     // 只允许显式打开过的用户配置文件在项目之外使用编辑器。
     pub(crate) fn editor_file_root(&self, file: &Path) -> PathBuf {
-        if self.tools.files_admin.allowed.contains(file) {
+        if self.standalone || self.tools.files_admin.allowed.contains(file) {
             if let Some(dir) = file.parent() {
                 return dir.to_path_buf();
             }

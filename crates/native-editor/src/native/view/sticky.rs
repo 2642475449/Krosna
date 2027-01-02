@@ -1,79 +1,15 @@
 //! Scope headers are indexed on the syntax thread. Never parse the buffer on
 //! the window thread, and never pass the parser an entire unbounded document.
 use super::*;
-use crate::{native::syntax, Document};
+
+pub(super) const LIMIT: usize = 3;
+#[cfg(test)]
+use crate::{native::syntax::document::Parsed, Document};
+#[cfg(test)]
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use tree_sitter::{Language, Node, ParseOptions, Parser};
-
-pub(super) const LIMIT: usize = 3;
-const BYTES: usize = 128 * 1024;
-const MAX_SCOPES: usize = 4096;
-
-fn language(path: &Path) -> Option<Language> {
-    Some(
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "java" => tree_sitter_java::LANGUAGE,
-            "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-            "tsx" => tree_sitter_typescript::LANGUAGE_TSX,
-            "js" | "jsx" | "cjs" | "mjs" => tree_sitter_javascript::LANGUAGE,
-            "py" | "pyi" => tree_sitter_python::LANGUAGE,
-            "rs" => tree_sitter_rust::LANGUAGE,
-            "go" => tree_sitter_go::LANGUAGE,
-            "c" | "h" => tree_sitter_c::LANGUAGE,
-            "cc" | "cpp" | "hpp" | "cxx" => tree_sitter_cpp::LANGUAGE,
-            "json" | "jsonl" => tree_sitter_json::LANGUAGE,
-            "yaml" | "yml" => tree_sitter_yaml::LANGUAGE,
-            _ => return None,
-        }
-        .into(),
-    )
-}
-
-// Prefer the identifier row over annotations or decorators above it.
-fn heading(node: Node<'_>) -> Option<usize> {
-    match node.kind() {
-        "class_declaration"
-        | "interface_declaration"
-        | "record_declaration"
-        | "enum_declaration"
-        | "annotation_type_declaration"
-        | "constructor_declaration"
-        | "compact_constructor_declaration"
-        | "method_declaration"
-        | "method_definition"
-        | "function_declaration"
-        | "generator_function_declaration"
-        | "class_definition"
-        | "function_definition"
-        | "function_item"
-        | "impl_item"
-        | "trait_item"
-        | "mod_item"
-        | "enum_item"
-        | "struct_item"
-        | "type_spec"
-        | "namespace_definition"
-        | "class_specifier"
-        | "struct_specifier"
-        | "pair"
-        | "block_mapping_pair"
-        | "internal_module" => {}
-        "variable_declarator"
-            if node
-                .child_by_field_name("value")
-                .is_some_and(|n| matches!(n.kind(), "arrow_function" | "function_expression")) => {}
-        _ => return None,
-    }
-    let start = node
-        .child_by_field_name("name")
-        .or_else(|| node.child_by_field_name("declarator"))
-        .unwrap_or(node);
-    Some(start.start_position().row)
-}
-
 #[derive(Default)]
 pub(super) struct Sticky {
     pub index: Option<Index>,
@@ -90,133 +26,13 @@ struct Pin {
 
 pub(super) struct Index {
     revision: u64,
-    refresh: bool,
-    first: u64,
-    last: u64,
-    scopes: Vec<(u64, u64)>,
+    scopes: std::sync::Arc<[(u64, u64)]>,
 }
-pub(super) struct Context {
-    base: u64,
-    text: String,
-    index: Index,
-}
-impl Sticky {
-    pub fn context(&self, doc: &mut Document, top: u64) -> Result<Option<Context>> {
-        let revision = doc.revision();
-        if self.index.as_ref().is_some_and(|i| {
-            !i.refresh && i.revision == revision && (i.first..=i.last).contains(&top)
-        }) || (!syntax::is_xml(doc.path()) && language(doc.path()).is_none())
-        {
-            return Ok(None);
-        }
-        // Align to a full line, even if the previous line is several MiB.
-        let anchor = doc.line_start(top)?;
-        let before = BYTES as u64 * 3 / 4;
-        let base = if anchor <= before {
-            0
-        } else {
-            (doc.line_of(anchor - before)? + 1).min(top)
-        };
-        let offset = doc.line_start(base)?;
-        let text = doc.read_text(offset, BYTES)?;
-        let end = offset + text.len() as u64;
-        let first = if base == 0 {
-            0
-        } else {
-            doc.line_of(offset + ((anchor - offset) / 2))?
-        };
-        let last = if end == doc.len() {
-            doc.line_count() - 1
-        } else {
-            doc.line_of(anchor + ((end - anchor) / 2))?
-        };
-        Ok(Some(Context {
-            base,
-            text,
-            index: Index {
-                revision,
-                refresh: false,
-                first,
-                last,
-                scopes: vec![],
-            },
-        }))
+impl Index {
+    pub(super) fn shared(revision: u64, scopes: std::sync::Arc<[(u64, u64)]>) -> Self {
+        Self { revision, scopes }
     }
 }
-
-impl Context {
-    pub fn parse(mut self, path: &Path) -> Index {
-        let scopes = &mut self.index.scopes;
-        let base = self.base;
-        let text = &self.text;
-        let mut add = |a: usize, b: usize| {
-            if b > a + 1 && scopes.len() < MAX_SCOPES {
-                scopes.push((base + a as u64, base + b as u64));
-            }
-        };
-        if syntax::is_xml(path) {
-            let mut stack = Vec::new();
-            let mut line = 0;
-            let mut prior = 0;
-            for tag in syntax::xml::tags(text) {
-                line += memchr::memchr_iter(b'\n', &text.as_bytes()[prior..tag.start]).count();
-                prior = tag.start;
-                if tag.empty {
-                    continue;
-                }
-                let name = &text[tag.name];
-                if tag.closing {
-                    if let Some((open, start)) = stack.pop() {
-                        if name == open {
-                            add(start, line)
-                        } else {
-                            stack.clear();
-                        }
-                    }
-                } else {
-                    stack.push((name, line));
-                }
-            }
-        } else if let Some(lang) = language(path) {
-            let mut parser = Parser::new();
-            if parser.set_language(&lang).is_err() {
-                return self.index;
-            }
-            let now = Instant::now();
-            let mut timeout =
-                |_: &tree_sitter::ParseState| now.elapsed() > Duration::from_millis(45);
-            let tree = parser.parse_with_options(
-                &mut |p, _| text.as_bytes().get(p..).unwrap_or_default(),
-                None,
-                Some(ParseOptions::new().progress_callback(&mut timeout)),
-            );
-            if let Some(tree) = tree {
-                // Iterative traversal avoids a stack overflow on generated input.
-                let mut cursor = tree.walk();
-                'walk: loop {
-                    let node = cursor.node();
-                    if node.is_named() && node.end_position().row > node.start_position().row + 1 {
-                        if let Some(start) = heading(node) {
-                            add(start, node.end_position().row);
-                        }
-                        if cursor.goto_first_child() {
-                            continue;
-                        }
-                    }
-                    while !cursor.goto_next_sibling() {
-                        if !cursor.goto_parent() {
-                            break 'walk;
-                        }
-                    }
-                }
-            }
-        }
-        scopes.sort_unstable_by_key(|&(a, b)| (a, std::cmp::Reverse(b)));
-        scopes.dedup_by_key(|s| s.0);
-        self.index
-    }
-}
-
 impl View {
     pub(in crate::native) fn sticky_height(&self) -> f32 {
         self.sticky.pins.last().map_or(0., |p| p.bottom)
@@ -290,7 +106,7 @@ impl View {
                     })
             }) {
                 i.revision = s.doc.revision();
-                i.refresh = true;
+
                 for line in self.sticky.lines.values_mut() {
                     line.revision = i.revision;
                 }
@@ -316,7 +132,7 @@ impl View {
             f32::INFINITY
         };
         let mut slot = 0.;
-        for &(row, end) in &index.scopes {
+        for &(row, end) in index.scopes.iter() {
             if end < self.top {
                 continue;
             }
@@ -415,19 +231,11 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     fn scopes(path: &str, src: &str) -> Vec<(u64, u64)> {
-        Context {
-            base: 0,
-            text: src.into(),
-            index: Index {
-                revision: 0,
-                refresh: false,
-                first: 0,
-                last: 0,
-                scopes: vec![],
-            },
-        }
-        .parse(Path::new(path))
-        .scopes
+        let doc = Document::comparison(path.into(), src).unwrap();
+        Parsed::build(Path::new(path), &doc.snapshot(), None, &|| false)
+            .unwrap()
+            .headings
+            .to_vec()
     }
 
     #[test]
@@ -455,9 +263,10 @@ mod tests {
     }
 
     #[test]
-    fn giant_lines_are_excluded_from_the_context_window() -> Result<()> {
+    fn giant_lines_do_not_hide_document_scopes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("Test.java");
+        const BYTES: usize = 128 * 1024;
         let src = format!(
             "//{}\nclass Service {{\n  void run() {{\n    work();\n  }}\n}}\n//{}",
             "巨".repeat(BYTES),
@@ -465,16 +274,13 @@ mod tests {
         );
         fs::write(&path, src)?;
         let mut doc = Document::open(&path)?;
-        let mut sticky = Sticky::default();
-        let context = sticky.context(&mut doc, 3)?.unwrap();
-        assert_eq!(context.base, 1);
-        assert!(context.text.len() <= BYTES);
-        let index = context.parse(&path);
-        assert_eq!(index.scopes, vec![(1, 5), (2, 4)]);
-        sticky.index = Some(index);
-        assert!(sticky.context(&mut doc, 4)?.is_none());
+        let snapshot = doc.snapshot();
+        let data = Parsed::build(&path, &snapshot, None, &|| false).unwrap();
+        assert_eq!(data.headings.as_ref(), vec![(1, 5), (2, 4)]);
         doc.replace(0..0, "\n")?;
-        assert!(sticky.context(&mut doc, 4)?.is_some());
+        let next = Parsed::build(&path, &doc.snapshot(), Some(&data), &|| false).unwrap();
+        assert_eq!(next.headings.as_ref(), vec![(2, 6), (3, 5)]);
+        assert!(next.incremental);
         Ok(())
     }
 
@@ -493,7 +299,7 @@ mod tests {
             hide_numbers: false,
             font_size: 14.,
             dark: false,
-            colors: [0xabcdef; 12],
+            colors: [0xabcdef; crate::native::EDITOR_COLOR_COUNT],
         };
         let hwnd = unsafe {
             CreateWindowExW(

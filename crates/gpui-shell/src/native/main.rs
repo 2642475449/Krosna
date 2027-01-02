@@ -177,6 +177,7 @@ struct Workbench {
     window_active: bool,
     notification_tx: async_channel::Sender<notifications::Target>,
     project: Project,
+    standalone: bool,
     database: std::rc::Rc<Database>,
     panel: Panel,
     recent: Vec<PathBuf>,
@@ -290,6 +291,7 @@ impl Workbench {
             theme: Theme::load(project.palette),
             labels: style::locale(project.language),
             project,
+            standalone: false,
             restore_queue: Default::default(),
             title_busy: false,
             title_task: None,
@@ -414,6 +416,10 @@ impl Workbench {
     }
     fn file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.show_file(path, false, cx);
+    }
+    pub(crate) fn open_standalone_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.file(path, cx);
+        self.update_project_title(cx);
     }
     fn show_file(&mut self, path: PathBuf, temporary: bool, cx: &mut Context<Self>) {
         self.chrome.files.pending = None;
@@ -885,7 +891,19 @@ fn main() -> std::io::Result<()> {
         Database::open()
     }
     .map_err(std::io::Error::other)?;
-    let root = project_startup::resolve(&database, requested, temporary)?;
+    let standalone_file = if !temporary {
+        requested
+            .as_deref()
+            .and_then(|p| dunce::canonicalize(p).ok())
+            .filter(|p| p.is_file())
+    } else {
+        None
+    };
+    let root = if let Some(file) = &standalone_file {
+        file.parent().map(std::path::Path::to_path_buf)
+    } else {
+        project_startup::resolve(&database, requested, temporary)?
+    };
     let mut initial_files = Vec::new();
     if let Some(root) = root.as_ref().filter(|_| temporary && !demo && !smoke) {
         for file in args {
@@ -923,13 +941,27 @@ fn main() -> std::io::Result<()> {
             project_startup::launch(database, instance, cx);
             return;
         };
-        let options = project_windows::options(&root, &database, smoke, cx);
+        let options = if standalone_file.is_some() {
+            project_windows::standalone_options(cx)
+        } else {
+            project_windows::options(&root, &database, smoke, cx)
+        };
         let task = cx.open_window(
             options,
             move |w, cx| {
                 cx.new(move |cx| {
-                    let mut this = Workbench::new(root, database, w, cx);
-                    if !initial_files.is_empty() {
+                    let mut this = if standalone_file.is_some() {
+                        Workbench::from_project(Project::new(root), database.into(), None, w, cx)
+                    } else {
+                        Workbench::new(root, database, w, cx)
+                    };
+                    if let Some(file) = standalone_file {
+                        // 独立单文件窗口不载入/写入父目录项目历史，也不展示侧栏和首次引导。
+                        this.standalone = true;
+                        this.onboarding.hydrate(true);
+                        this.project.model.sidebar = false;
+                        this.open_standalone_file(file, cx);
+                    } else if !initial_files.is_empty() {
                         // 指定文件的临时预览直接进入编辑器，不影响正式库的首次引导。
                         this.onboarding.hydrate(true);
                         this.project.model.sidebar = false;

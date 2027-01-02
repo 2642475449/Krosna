@@ -2,7 +2,22 @@
 
 ## 代码阅读
 
-滚动时，顶部最多保留三层作用域，点击标题可回到声明。原生编辑器只分析附近最多 128 KiB 的源码，超长作用域可能缺少外层标题。
+滚动时，顶部最多保留三层作用域，点击标题可回到声明。标题和折叠信息来自当前文档版本的结构索引。超出解析预算时，部分结构信息可能不可用。
+
+### Windows 语法高亮
+
+编辑器按文档实例和递增代次保存快照。后台线程按块读取文本，依据编辑记录更新 Tree-sitter 语法树。记录不连续时重新解析。滚动只改变查询和绘制范围。查询结果使用文档 UTF-8 字节位置，绘制前再按行片段转换为 DirectWrite 的 UTF-16 范围。过期结果不能写入当前视图。
+
+每个视图最多保留四页颜色区间。超过 20 MiB 或 30 万行的文档跳过完整语法树，XML 单独限制为 5 MiB。节点数、耗时或估算内存超出预算时也可能降级。JSON、JSONC、JSONL 和 Go 可用词法检查点恢复部分上下文，其他语言降级为纯文本。语法结果不参与文件保存。
+
+在仓库根目录运行以下检查。带有 `--ignored` 的命令分别测量解析与查询、隐藏窗口交互、打开至首次绘制。窗口测量不含显示器呈现延迟。
+
+```powershell
+cargo +1.100.1 test --locked --manifest-path crates/native-editor/Cargo.toml
+cargo +1.100.1 test --locked --manifest-path crates/native-editor/Cargo.toml --release --lib benchmark_syntax -- --ignored --nocapture
+cargo +1.100.1 test --locked --manifest-path crates/native-editor/Cargo.toml --release --lib benchmark_interaction -- --ignored --nocapture
+cargo +1.100.1 test --locked --manifest-path crates/native-editor/Cargo.toml --release --lib benchmark_first_paint -- --ignored --nocapture
+```
 
 符号导航使用 Tree-sitter，支持 Java、JavaScript、TypeScript、Python、Go、Rust、C 和 C++。当前文件以编辑缓冲区为准，其余文件读磁盘。单文件上限 2 MiB，项目查询最多 200 个结果。跨文件结果是语法候选，重载、继承、动态绑定等可能有遗漏或同名项。
 

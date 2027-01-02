@@ -422,9 +422,65 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         });
         return;
     }
+    // Run against a small fixture so the bottom of the tree is blank.
+    if std::env::var_os("KROSNA_SMOKE_FILE_MENU").is_some() {
+        w.on_next_frame(move |w, cx| {
+            view.update(cx, |v, cx| {
+                v.onboarding.hydrate(true);
+                v.panel = crate::Panel::Files;
+                v.project.model.sidebar = true;
+                cx.notify();
+            });
+            let window = w.window_handle();
+            cx.spawn(async move |cx| {
+                use crate::shell::Popup;
+                cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+                let r = view.update(cx, |v, _| v.chrome.side_rect.expect("sidebar"));
+                let position = point(px(r.x + 66.), px(r.y + r.h - 50.));
+                window.update(cx, |_, w, cx| {
+                    w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Right, position, click_count: 1,
+                        modifiers: Default::default(), first_mouse: false,
+                    }), cx);
+                    w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Right, position, click_count: 1,
+                        modifiers: Default::default(),
+                    }), cx);
+                }).expect("right click");
+                cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+                view.update(cx, |v, _| {
+                    assert!(matches!(v.chrome.menu, Some((Popup::File, ..))));
+                    assert_eq!(v.chrome.file_target, Some((v.project.root.clone(), true)));
+                });
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["up"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("refresh"));
+                    keys(w, cx, &["up"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("copyProjectPath"));
+                    keys(w, cx, &["escape"]);
+                }).expect("root menu");
+                view.update(cx, |v, cx| {
+                    v.chrome.file_target = Some((v.project.root.join("src"), true));
+                    v.popup(Popup::File, 100., 80., cx);
+                });
+                window.update(cx, |_, w, cx| {
+                    keys(w, cx, &["up", "up", "up", "right", "down"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("copyAbsolutePath"));
+                    keys(w, cx, &["left", "enter", "escape"]);
+                    assert_eq!(view.read(cx).chrome.menu_key, Some("copyPath"));
+                    keys(w, cx, &["escape"]);
+                    assert!(view.read(cx).chrome.menu.is_none());
+                }).expect("file submenu");
+                println!("FILE_MENU_OK");
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_SESSION_MENU").is_some() {
         w.on_next_frame(move |w, cx| {
             let (active, other) = view.update(cx, |v, cx| {
+                v.onboarding.hydrate(true);
                 v.panel = crate::Panel::Sessions;
                 let m = &mut v.project.model;
                 m.sidebar = true;
@@ -482,18 +538,6 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                     assert!(view.read(cx).chrome.project_form.is_some());
                     keys(w, cx, &["escape"]);
                 }).expect("tab navigation");
-                view.update(cx, |v, cx| {
-                    v.chrome.file_target = Some((v.project.root.clone(), true));
-                    v.popup(Popup::File, 100., 80., cx);
-                });
-                window.update(cx, |_, w, cx| {
-                    keys(w, cx, &["up", "right", "down"]);
-                    assert_eq!(view.read(cx).chrome.menu_key, Some("copyAbsolutePath"));
-                    keys(w, cx, &["left", "enter", "escape"]);
-                    assert_eq!(view.read(cx).chrome.menu_key, Some("copyPath"));
-                    keys(w, cx, &["escape"]);
-                    assert!(view.read(cx).chrome.menu.is_none());
-                }).expect("file submenu");
                 println!("BASE_MENUS_OK");
                 let aux = view.update(cx, |v, cx| {
                     v.open_aux_file_preview(v.project.root.join("sample.rs"),

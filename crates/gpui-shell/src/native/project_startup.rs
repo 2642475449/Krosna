@@ -106,7 +106,33 @@ pub(super) fn forward(path: Option<PathBuf>, cx: &mut App) {
         let _ = handle.update(cx, |this, w, cx| {
             w.activate_window();
             if let Some(path) = path {
-                if this.busy {
+                if path.is_file() {
+                    let Some(parent) = path.parent().map(std::path::Path::to_path_buf) else {
+                        return;
+                    };
+                    let db = this.db.clone();
+                    let opts = project_windows::standalone_options(cx);
+                    let task = cx.open_window(opts, move |w, cx| {
+                        cx.new(|cx| {
+                            let mut wb = Workbench::from_project(
+                                Project::new(parent),
+                                db,
+                                None,
+                                w,
+                                cx,
+                            );
+                            wb.standalone = true;
+                            wb.onboarding.hydrate(true);
+                            wb.project.model.sidebar = false;
+                            wb.open_standalone_file(path, cx);
+                            wb
+                        })
+                    });
+                    cx.spawn(async move |_, _cx| {
+                        let _ = task.await;
+                    })
+                    .detach();
+                } else if this.busy {
                     if !this.queued.contains(&path) {
                         this.queued.push_back(path);
                     }

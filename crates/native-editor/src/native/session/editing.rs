@@ -212,7 +212,11 @@ impl Session {
         }
         if range.is_empty() {
             let (prefix, complete) = self.before(range.start)?;
-            if !complete || !self.editing.code_context(&prefix) || prefix.ends_with('\\') {
+            if !complete
+                || self.parsed().and_then(|p| p.code(range.start as usize)) == Some(false)
+                || !self.editing.code_context(&prefix)
+                || prefix.ends_with('\\')
+            {
                 return Ok(false);
             }
             if c == close && prefix.ends_with(|x: char| x.is_alphanumeric() || x == '_') {
@@ -268,8 +272,10 @@ impl Session {
         let eol = if self.doc.crlf { "\r\n" } else { "\n" };
         let indent = leading(&prefix);
         let left = prefix.trim_end();
-        let code =
-            complete && self.editing.language != Language::Plain && self.editing.code_context(left);
+        let code = complete
+            && self.editing.language != Language::Plain
+            && self.parsed().and_then(|p| p.code(range.start as usize)) != Some(false)
+            && self.editing.code_context(left);
         let bracket = left
             .chars()
             .last()

@@ -13,6 +13,37 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 
+fn file_row_text_color(t: Theme, status: Option<char>, ignored: bool, excluded: bool) -> gpui::Rgba {
+    match status {
+        Some('A' | '?') => t.green,
+        Some('D' | 'U') => t.remove,
+        Some(_) => t.yellow,
+        None if ignored || excluded => {
+            let amount = if ignored { 0.56 } else { 0.42 };
+            let mix = |a: f32, b: f32| a * amount + b * (1. - amount);
+            gpui::Rgba {
+                r: mix(t.yellow.r, t.muted.r),
+                g: mix(t.yellow.g, t.muted.g),
+                b: mix(t.yellow.b, t.muted.b),
+                a: 1.,
+            }
+        }
+        _ => t.text,
+    }
+}
+
+fn measure_ui_text(text: &str, font_size: f32, window: &gpui::Window) -> f32 {
+    if text.is_empty() {
+        return 0.;
+    }
+    let mut run = window.text_style().to_run(text.len());
+    run.font = ui_font(window);
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(font_size), &[run], None);
+    f32::from(line.width)
+}
+
 #[derive(Clone)]
 struct TabDrag {
     root: PathBuf,
@@ -649,41 +680,12 @@ impl Workbench {
                             .count()
                             .saturating_sub(1);
                         let open = this.chrome.expanded.contains(&path);
-                        let status = this
-                            .tools
-                            .git
-                            .as_ref()
-                            .filter(|_| !folder)
-                            .and_then(|repo| {
-                                let relative = path
-                                    .strip_prefix(&repo.root)
-                                    .ok()?
-                                    .to_string_lossy()
-                                    .replace('\\', "/");
-                                repo.changes
-                                    .iter()
-                                    .find(|c| c.path == relative)
-                                    .map(|c| c.code)
-                            });
+                        let status = this.file_row_git_status(&path, folder);
                         let (excluded, color_bg) = highlights[i - start];
                         let ignored = this.chrome.ignored.contains(&path);
-                        let color = match status {
-                            Some('A' | '?') => t.green,
-                            Some('D' | 'U') => t.remove,
-                            Some(_) => t.yellow,
-                            None if ignored || excluded => {
-                                let amount = if ignored { 0.56 } else { 0.42 };
-                                let mix = |a: f32, b: f32| a * amount + b * (1. - amount);
-                                gpui::Rgba {
-                                    r: mix(t.yellow.r, t.muted.r),
-                                    g: mix(t.yellow.g, t.muted.g),
-                                    b: mix(t.yellow.b, t.muted.b),
-                                    a: 1.,
-                                }
-                            }
-                            _ => t.text,
-                        };
+                        let color = file_row_text_color(t, status, ignored, excluded);
                         let target = path.clone();
+                        let hover_path = path.clone();
                         let destination = if folder {
                             path.clone()
                         } else {
@@ -692,6 +694,9 @@ impl Workbench {
                         Some(
                             row()
                                 .id(("file", i))
+                                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                    this.tree_hover(*over, i, &hover_path, cx);
+                                }))
                                 .on_drop(cx.listener(
                                     move |this, paths: &gpui::ExternalPaths, w, cx| {
                                         this.external_drop(paths, destination.clone(), w, cx)
@@ -852,8 +857,165 @@ impl Workbench {
                             cx.stop_propagation()
                         }),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                            this.chrome.file_target = Some((this.project.root.clone(), true));
+                            this.popup(Popup::File, e.position.x.into(), e.position.y.into(), cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(files),
             )
+    }
+    fn file_row_git_status(&self, path: &Path, folder: bool) -> Option<char> {
+        self.tools
+            .git
+            .as_ref()
+            .filter(|_| !folder)
+            .and_then(|repo| {
+                let relative = path
+                    .strip_prefix(&repo.root)
+                    .ok()?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                repo.changes
+                    .iter()
+                    .find(|c| c.path == relative)
+                    .map(|c| c.code)
+            })
+    }
+    fn file_hover_spillover(
+        &self,
+        show_side: bool,
+        width: f32,
+        window: &gpui::Window,
+    ) -> Option<gpui::AnyElement> {
+        if !show_side
+            || !matches!(self.panel, Panel::Files)
+            || self.chrome.menu.is_some()
+            || self.drag.is_some()
+            || self.chrome.files.drag_preview.is_some()
+            || self.chrome.files.marquee.is_some()
+            || self.chrome.confirm.is_some()
+            || self.chrome.quick.is_some()
+            || self.chrome.close_dialog.is_some()
+            || self.chrome.project_form.is_some()
+            || self.chrome.project_open.is_some()
+            || self.chrome.launch.is_some()
+            || self.tools.page == Some(Command::Search)
+        {
+            return None;
+        }
+        let hover = self.chrome.files.hovered.as_ref()?;
+        let (path, folder) = self.rows.get(hover.index)?;
+        if path != &hover.path {
+            return None;
+        }
+        let (bounds, scroll_y) = {
+            let state = self.chrome.tree_scroll.0.borrow();
+            (
+                state.base_handle.bounds(),
+                f32::from(state.base_handle.offset().y),
+            )
+        };
+        let mouse = window.mouse_position();
+        if !bounds.contains(&mouse) {
+            return None;
+        }
+        let depth = path
+            .strip_prefix(&self.project.root)
+            .ok()?
+            .components()
+            .count()
+            .saturating_sub(1);
+        let label = name(path);
+        let loading = self
+            .chrome
+            .files
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.slow && p.path == *path);
+        let loading_text = loading.then(|| self.t("loading"));
+        let status = self.file_row_git_status(path, *folder);
+        let label_width = measure_ui_text(&label, 13., window);
+        let mut trailing_width = 0.;
+        if let Some(text) = &loading_text {
+            trailing_width += 5. + measure_ui_text(text, 13., window);
+        }
+        if let Some(c) = status {
+            trailing_width += 5. + measure_ui_text(&c.to_string(), 11., window);
+        }
+        let viewport_top = f32::from(bounds.origin.y);
+        let viewport_bottom = viewport_top + f32::from(bounds.size.height);
+        let layout = crate::explorer::compute_hover_spillover_layout(
+            f32::from(bounds.origin.x),
+            f32::from(bounds.size.width),
+            viewport_top,
+            viewport_bottom,
+            scroll_y,
+            hover.index,
+            depth,
+            label_width,
+            trailing_width,
+            width,
+        )?;
+        let mouse_y = f32::from(mouse.y);
+        if mouse_y < layout.y || mouse_y >= layout.y + crate::explorer::TREE_ROW_HEIGHT {
+            return None;
+        }
+        let t = self.theme;
+        let open = self.chrome.expanded.contains(path);
+        let excluded = crate::file_icons::excluded(path, &self.project.root, *folder);
+        let ignored = self.chrome.ignored.contains(path);
+        let color = file_row_text_color(t, status, ignored, excluded);
+        let open_file = self.project.model.pane(self.project.model.active).tab().path.as_ref();
+        let active = self.chrome.files.selected.contains(path)
+            || (self.chrome.files.selected.is_empty() && open_file == Some(path));
+        let bg = if active { t.active } else { t.hover };
+        let border = if active {
+            crate::ui::mix_color(t.active, t.accent, 0.28)
+        } else {
+            t.card_border
+        };
+        Some(
+            row()
+                .absolute()
+                .left(px(layout.x))
+                .top(px(layout.y))
+                .w(px(layout.width))
+                .h(px(crate::explorer::TREE_ROW_HEIGHT))
+                .pl(px(4. + depth as f32 * 16.))
+                .pr(px(crate::explorer::TREE_SPILLOVER_RIGHT_PAD))
+                .gap(px(5.))
+                .rounded_md()
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .shadow_sm()
+                .text_size(px(13.))
+                .text_color(color)
+                .child(
+                    row()
+                        .w(px(12.))
+                        .justify_center()
+                        .text_color(t.tertiary)
+                        .when(*folder, |d| {
+                            d.child(symbol(if open { "down" } else { "right" }, 11.))
+                        }),
+                )
+                .child(row().w(px(18.)).justify_center().child(
+                    crate::file_icons::tree_icon(path, *folder, open, excluded, t),
+                ))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when_some(loading_text, |d, text| {
+                    d.child(div().flex_none().text_color(t.muted).child(text))
+                })
+                .when_some(status, |d, c| {
+                    d.child(div().flex_none().text_size(px(11.)).child(c.to_string()))
+                })
+                .into_any_element(),
+        )
     }
     fn panel(&self, p: &Pane, r: Rect, workspace: Rect, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -1429,6 +1591,7 @@ impl Render for Workbench {
                     return;
                 }
                 this.tree_move(e, cx);
+                this.clear_stale_tree_hover(e.position, cx);
                 if !e.dragging() {
                     this.drag = None;
                     return;
@@ -1746,6 +1909,7 @@ impl Render for Workbench {
             })
             .children(self.agent_version(width))
             .when(visible("statusNotices"), |d| d.child(self.status_bell(cx)));
+        root = root.children(self.file_hover_spillover(show_side, width, w));
         if let Some((x, y, w, h)) = self.chrome.files.marquee {
             root = root.child(
                 rect(Rect { x, y, w, h })

@@ -13,16 +13,24 @@ struct Page {
 
 pub(super) struct Backing {
     file: File,
+    // A separately opened handle has an independent seek position on Windows.
+    reader: std::sync::Arc<std::sync::Mutex<File>>,
     len: u64,
     pages: [Option<Page>; SLOTS],
 }
 impl Backing {
     pub fn new() -> io::Result<Self> {
+        let temp = tempfile::NamedTempFile::new()?;
+        let reader = std::sync::Arc::new(std::sync::Mutex::new(temp.reopen()?));
         Ok(Self {
-            file: tempfile::tempfile()?,
+            file: temp.into_file(),
+            reader,
             len: 0,
             pages: std::array::from_fn(|_| None),
         })
+    }
+    pub fn reader(&self) -> std::sync::Arc<std::sync::Mutex<File>> {
+        self.reader.clone()
     }
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<u64> {
         let start = self.len;

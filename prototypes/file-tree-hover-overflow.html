@@ -1,0 +1,1656 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light-glass">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Krosna · 文件树长文件名悬停延展方案原型</title>
+<style>
+/* ═══════════════════════════════════════════════════════════
+   Krosna 4 套原生主题（与 crates/gpui-shell/assets/themes.css 同步）
+   ═══════════════════════════════════════════════════════════ */
+[data-theme="light-glass"] {
+  --cs-bg-app: #f1f3f7;
+  --cs-bg-card: #ffffff;
+  --cs-bg-elevated: #ffffff;
+  --cs-bg-hover: #e9edf4;
+  --cs-bg-active: #e5eafa;
+  --cs-text-primary: #20242c;
+  --cs-text-secondary: #4f5f79;
+  --cs-text-tertiary: #596b88;
+  --cs-border: #d3d9e4;
+  --cs-border-card: #e0e5ed;
+  --cs-primary: #4263eb;
+  --cs-primary-light: rgba(66, 99, 235, 0.10);
+  --cs-primary-pill: #dce5fc;
+  --cs-primary-pill-border: rgba(66, 99, 235, 0.24);
+  --cs-text-on-primary: #ffffff;
+  --cs-folder-icon: #6e7787;
+  --cs-git-add: #16a34a;
+  --cs-git-mod: #b45309;
+  --cs-git-del: #dc2626;
+  --cs-ignored: #7c8799;
+  --cs-excluded-bg: rgba(217, 119, 6, 0.08);
+  --cs-shadow-overlay: rgba(31, 42, 68, 0.14);
+  --cs-shadow-soft: rgba(31, 42, 68, 0.08);
+  --cs-code-kw: #8A279B;
+  --cs-code-str: #126B24;
+  --cs-code-num: #984600;
+  --cs-code-fn: #2457A6;
+  --cs-code-prop: #9C176D;
+  --cs-code-com: #596679;
+  --cs-term-bg: #fafbfd;
+  --cs-term-fg: #242933;
+  --cs-scroll-thumb: rgba(100, 100, 100, 0.26);
+  --cs-scroll-hover: rgba(100, 100, 100, 0.45);
+  color-scheme: light;
+}
+
+[data-theme="light-warm"] {
+  --cs-bg-app: #f3eee6;
+  --cs-bg-card: #fffcf6;
+  --cs-bg-elevated: #fffcf6;
+  --cs-bg-hover: #eee5d8;
+  --cs-bg-active: #f0e2cf;
+  --cs-text-primary: #30271f;
+  --cs-text-secondary: #65503d;
+  --cs-text-tertiary: #705c49;
+  --cs-border: #ddd1c1;
+  --cs-border-card: #e7ded2;
+  --cs-primary: #a75d2b;
+  --cs-primary-light: rgba(167, 93, 43, 0.10);
+  --cs-primary-pill: #efe0cb;
+  --cs-primary-pill-border: rgba(167, 93, 43, 0.26);
+  --cs-text-on-primary: #ffffff;
+  --cs-folder-icon: #a18355;
+  --cs-git-add: #15803d;
+  --cs-git-mod: #b45309;
+  --cs-git-del: #dc2626;
+  --cs-ignored: #8d7a66;
+  --cs-excluded-bg: rgba(217, 119, 6, 0.08);
+  --cs-shadow-overlay: rgba(61, 50, 40, 0.15);
+  --cs-shadow-soft: rgba(61, 50, 40, 0.09);
+  --cs-code-kw: #86277B;
+  --cs-code-str: #25651F;
+  --cs-code-num: #974316;
+  --cs-code-fn: #2C5397;
+  --cs-code-prop: #95195A;
+  --cs-code-com: #696054;
+  --cs-term-bg: #fbf7ef;
+  --cs-term-fg: #30271f;
+  --cs-scroll-thumb: rgba(100, 84, 66, 0.26);
+  --cs-scroll-hover: rgba(100, 84, 66, 0.45);
+  color-scheme: light;
+}
+
+[data-theme="dark-starry"] {
+  --cs-bg-app: #15181f;
+  --cs-bg-card: #1e232d;
+  --cs-bg-elevated: #282f3c;
+  --cs-bg-hover: #2b3342;
+  --cs-bg-active: #303c56;
+  --cs-text-primary: #e4edf9;
+  --cs-text-secondary: #b8c8df;
+  --cs-text-tertiary: #9eafc9;
+  --cs-border: #3d4759;
+  --cs-border-card: #343d4d;
+  --cs-primary: #8198ff;
+  --cs-primary-light: rgba(129, 152, 255, 0.14);
+  --cs-primary-pill: #2c3852;
+  --cs-primary-pill-border: rgba(129, 152, 255, 0.34);
+  --cs-text-on-primary: #15171b;
+  --cs-folder-icon: #8b9fc7;
+  --cs-git-add: #4ade80;
+  --cs-git-mod: #f59e0b;
+  --cs-git-del: #ff7575;
+  --cs-ignored: #8796ad;
+  --cs-excluded-bg: rgba(245, 158, 11, 0.09);
+  --cs-shadow-overlay: rgba(0, 0, 0, 0.42);
+  --cs-shadow-soft: rgba(0, 0, 0, 0.28);
+  --cs-code-kw: #D695F5;
+  --cs-code-str: #A6D189;
+  --cs-code-num: #F3AE75;
+  --cs-code-fn: #87BFFF;
+  --cs-code-prop: #C7A4FF;
+  --cs-code-com: #9FAEC2;
+  --cs-term-bg: #181c24;
+  --cs-term-fg: #dbe6f5;
+  --cs-scroll-thumb: rgba(155, 170, 195, 0.28);
+  --cs-scroll-hover: rgba(155, 170, 195, 0.48);
+  color-scheme: dark;
+}
+
+[data-theme="dark-mocha"] {
+  --cs-bg-app: #211c19;
+  --cs-bg-card: #2b2521;
+  --cs-bg-elevated: #37302a;
+  --cs-bg-hover: #3d332b;
+  --cs-bg-active: #48382a;
+  --cs-text-primary: #f3e5d6;
+  --cs-text-secondary: #d0b9a2;
+  --cs-text-tertiary: #baa18a;
+  --cs-border: #554738;
+  --cs-border-card: #493d32;
+  --cs-primary: #f5bd69;
+  --cs-primary-light: rgba(245, 189, 105, 0.14);
+  --cs-primary-pill: #453729;
+  --cs-primary-pill-border: rgba(245, 189, 105, 0.34);
+  --cs-text-on-primary: #15171b;
+  --cs-folder-icon: #baa076;
+  --cs-git-add: #4ade80;
+  --cs-git-mod: #f5bd69;
+  --cs-git-del: #ff7575;
+  --cs-ignored: #9b8673;
+  --cs-excluded-bg: rgba(245, 158, 11, 0.09);
+  --cs-shadow-overlay: rgba(0, 0, 0, 0.44);
+  --cs-shadow-soft: rgba(0, 0, 0, 0.3);
+  --cs-code-kw: #E7A0DB;
+  --cs-code-str: #B2D595;
+  --cs-code-num: #F4B57F;
+  --cs-code-fn: #9DC8FC;
+  --cs-code-prop: #D6AEFF;
+  --cs-code-com: #B7A69C;
+  --cs-term-bg: #241f1c;
+  --cs-term-fg: #efe1d1;
+  --cs-scroll-thumb: rgba(186, 161, 138, 0.28);
+  --cs-scroll-hover: rgba(186, 161, 138, 0.48);
+  color-scheme: dark;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   基础排版与浏览器原语
+   ═══════════════════════════════════════════════════════════ */
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--cs-bg-app);
+  color: var(--cs-text-primary);
+  font-family: Inter, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+::selection {
+  background: var(--cs-primary-light);
+  color: var(--cs-text-primary);
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--cs-scroll-thumb); border-radius: 9999px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--cs-scroll-hover); background-clip: content-box; }
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 2px solid var(--cs-primary);
+  outline-offset: 1px;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   原型控制条（顶部）
+   ═══════════════════════════════════════════════════════════ */
+.proto-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 8px 14px;
+  background: var(--cs-bg-card);
+  border-bottom: 1px solid var(--cs-border);
+  z-index: 50;
+}
+.proto-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.proto-logo {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--cs-primary);
+  display: grid;
+  place-items: center;
+  color: var(--cs-text-on-primary);
+}
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  background: var(--cs-bg-app);
+  border: 1px solid var(--cs-border-card);
+  border-radius: 8px;
+}
+.seg-btn {
+  padding: 4px 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cs-text-secondary);
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  white-space: nowrap;
+}
+.seg-btn:hover {
+  color: var(--cs-text-primary);
+}
+.seg-btn.active {
+  background: var(--cs-bg-card);
+  color: var(--cs-text-primary);
+  box-shadow: 0 1px 3px var(--cs-shadow-soft);
+}
+.seg-btn .tag-letter {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--cs-primary-light);
+  color: var(--cs-primary);
+}
+.seg-btn.active .tag-letter {
+  background: var(--cs-primary);
+  color: var(--cs-text-on-primary);
+}
+
+.proto-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.ctrl-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--cs-border);
+  background: var(--cs-bg-card);
+  font-size: 12px;
+  color: var(--cs-text-secondary);
+}
+.ctrl-pill:hover {
+  background: var(--cs-bg-hover);
+  color: var(--cs-text-primary);
+}
+.ctrl-pill.on {
+  border-color: var(--cs-primary);
+  background: var(--cs-primary-light);
+  color: var(--cs-primary);
+}
+.theme-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--cs-border-card);
+  background: var(--cs-bg-app);
+}
+.theme-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--cs-border);
+  position: relative;
+}
+.theme-dot.active {
+  border-color: var(--cs-primary);
+  box-shadow: 0 0 0 2px var(--cs-primary-light);
+}
+
+/* ═══════════════════════════════════════════════════════════
+   方案说明条（当前选中方案的精炼解读）
+   ═══════════════════════════════════════════════════════════ */
+.spec-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 14px;
+  background: var(--cs-bg-app);
+  border-bottom: 1px solid var(--cs-border-card);
+  font-size: 12px;
+  color: var(--cs-text-secondary);
+}
+.spec-strip strong {
+  color: var(--cs-text-primary);
+  font-weight: 600;
+}
+.spec-metrics {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--cs-text-tertiary);
+  white-space: nowrap;
+}
+.spec-metrics span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--cs-primary);
+}
+
+/* ═══════════════════════════════════════════════════════════
+   主工作台壳层（单方案交互视图）
+   ═══════════════════════════════════════════════════════════ */
+.workbench-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 6px;
+}
+.workbench-wrap.hidden { display: none; }
+
+.workbench {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 0;
+  position: relative;
+}
+
+/* 左侧 48px 导航轨 */
+.nav-rail {
+  width: 48px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 0;
+  gap: 6px;
+  margin-right: 6px;
+}
+.rail-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--cs-text-secondary);
+  border: 1px solid transparent;
+}
+.rail-btn:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
+.rail-btn.active {
+  background: var(--cs-bg-active);
+  border-color: var(--cs-border);
+  color: var(--cs-primary);
+}
+
+/* 文件树侧栏（GPUI Panel 样式） */
+.sidebar {
+  width: 228px;
+  min-width: 170px;
+  max-width: 420px;
+  flex: none;
+  background: var(--cs-bg-card);
+  border: 1px solid var(--cs-border-card);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+  user-select: none;
+}
+.sidebar-head {
+  height: 38px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--cs-border-card);
+  flex: none;
+}
+.sidebar-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--cs-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-width-badge {
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11px;
+  color: var(--cs-text-tertiary);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--cs-bg-app);
+  font-variant-numeric: tabular-nums;
+}
+
+.tree-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 6px;
+  position: relative;
+}
+
+/* 标准文件树行：严格遵循 Krosna 24px 行高与缩进规范 */
+.tree-row {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-right: 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--cs-text-primary);
+  font-size: 13px;
+  position: relative;
+  border: 1px solid transparent;
+  transition: background 80ms ease;
+}
+.tree-row:hover {
+  background: var(--cs-bg-hover);
+}
+.tree-row.selected {
+  background: var(--cs-bg-active);
+}
+.tree-row.excluded {
+  background: var(--cs-excluded-bg);
+}
+.tree-row.excluded:hover {
+  background: var(--cs-bg-hover);
+}
+.tree-row.ignored .row-name {
+  color: var(--cs-ignored);
+}
+.tree-row.git-M .row-name, .tree-row.git-M .row-git { color: var(--cs-git-mod); }
+.tree-row.git-A .row-name, .tree-row.git-A .row-git { color: var(--cs-git-add); }
+.tree-row.git-D .row-name, .tree-row.git-D .row-git { color: var(--cs-git-del); }
+.tree-row.is-spillover-source {
+  /* 当浮层覆盖该行时，保持底层文字不重影 */
+}
+
+/* 层级竖向引导线 */
+.indent-guides {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.indent-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--cs-border-card);
+  opacity: 0.7;
+}
+
+.row-chevron {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--cs-text-tertiary);
+}
+.row-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.row-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 22px;
+}
+/* 边缘柔和渐隐模式（截断行可视化提示） */
+.tree-row.is-truncated .row-name {
+  text-overflow: clip;
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+}
+.row-git {
+  flex: none;
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  padding-left: 4px;
+  line-height: 1;
+}
+.row-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--cs-primary);
+  flex: none;
+  margin-right: 2px;
+}
+
+/* 可拖拽分隔条 */
+.splitter {
+  width: 9px;
+  flex: none;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 5;
+}
+.splitter::after {
+  content: "";
+  width: 1px;
+  height: 100%;
+  background: transparent;
+  transition: background 120ms ease, width 120ms ease;
+}
+.splitter:hover::after,
+.splitter.dragging::after {
+  width: 2px;
+  background: var(--cs-primary);
+  border-radius: 2px;
+}
+
+/* 右侧编辑器 / 终端面板 */
+.editor-pane {
+  flex: 1;
+  min-width: 0;
+  background: var(--cs-bg-card);
+  border: 1px solid var(--cs-border-card);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tab-strip {
+  height: 37px;
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  background: var(--cs-bg-app);
+  border-bottom: 1px solid var(--cs-border-card);
+}
+.tab-item {
+  width: 210px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--cs-bg-card);
+  border-right: 1px solid var(--cs-border-card);
+  font-size: 13px;
+  font-weight: 500;
+  position: relative;
+}
+.tab-item::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--cs-primary);
+}
+.tab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 0;
+  font-family: "Geist Mono", Consolas, "Cascadia Mono", monospace;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.editor-body.dense-mode {
+  background: var(--cs-term-bg);
+  color: var(--cs-term-fg);
+  padding: 10px 10px;
+}
+.code-line {
+  display: flex;
+  white-space: pre;
+  padding-right: 20px;
+}
+.code-ln {
+  width: 52px;
+  flex: none;
+  text-align: right;
+  padding-right: 18px;
+  color: var(--cs-text-tertiary);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.dense-mode .code-ln { display: none; }
+.kw { color: var(--cs-code-kw); }
+.str { color: var(--cs-code-str); }
+.num { color: var(--cs-code-num); }
+.fn { color: var(--cs-code-fn); }
+.prop { color: var(--cs-code-prop); }
+.com { color: var(--cs-code-com); }
+
+/* 底部 28px 状态栏 */
+.status-bar {
+  height: 28px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--cs-text-secondary);
+}
+.status-mono {
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--cs-text-tertiary);
+}
+
+/* ═══════════════════════════════════════════════════════════
+   核心：悬停原位延展浮层（3 套方案独立视觉与动效）
+   采用工作台级绝对定位层，模拟 GPUI root overlay（不受 uniform_list 裁切）
+   ═══════════════════════════════════════════════════════════ */
+.spillover-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 80;
+}
+
+.spillover-pill {
+  position: fixed;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 13px;
+  pointer-events: none; /* 点击透传回真实文件树行，零阻断、零闪动 */
+  transform-origin: left center;
+  will-change: transform, opacity;
+}
+.spillover-pill .sp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 22px;
+}
+
+/* ─── 方案 A：无缝原位延展胶囊（贴近参考图） ────────────── */
+.spillover-pill.variant-a {
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  padding-right: 10px;
+  background: var(--cs-bg-hover);
+  color: var(--cs-text-primary);
+  /* 仅用极轻柔和投影区隔右侧编辑器文字，不生硬加框 */
+  box-shadow: 4px 2px 12px var(--cs-shadow-soft), 0 0 0 1px var(--cs-border-card);
+  animation: spillFadeA 110ms cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+.spillover-pill.variant-a.is-selected {
+  background: var(--cs-primary-pill);
+  box-shadow: 4px 2px 14px var(--cs-shadow-soft), 0 0 0 1px var(--cs-primary-pill-border);
+}
+.spillover-pill.variant-a.is-ignored .sp-name { color: var(--cs-ignored); }
+.spillover-pill.variant-a.git-M .sp-name,
+.spillover-pill.variant-a.git-M .row-git { color: var(--cs-git-mod); }
+.spillover-pill.variant-a.git-A .sp-name,
+.spillover-pill.variant-a.git-A .row-git { color: var(--cs-git-add); }
+
+@keyframes spillFadeA {
+  from { opacity: 0.72; transform: scaleX(0.96); }
+  to   { opacity: 1; transform: scaleX(1); }
+}
+
+/* ─── 方案 B：边界衔接实体尾翼（高可读强隔离） ──────────── */
+.spillover-pill.variant-b {
+  height: 26px;
+  margin-top: -1px;
+  border-radius: 6px;
+  padding-left: 6px;
+  padding-right: 10px;
+  background: var(--cs-bg-elevated);
+  border: 1px solid var(--cs-border);
+  box-shadow: 0 4px 16px var(--cs-shadow-overlay);
+  color: var(--cs-text-primary);
+  animation: spillSlideB 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.spillover-pill.variant-b.is-selected {
+  border-color: var(--cs-primary);
+}
+.spillover-pill.variant-b .sp-ext {
+  color: var(--cs-primary);
+  font-weight: 500;
+}
+.spillover-pill.variant-b.is-ignored .sp-stem { color: var(--cs-ignored); }
+.spillover-pill.variant-b.is-ignored .sp-ext { color: var(--cs-text-secondary); }
+.spillover-pill.variant-b.git-M .sp-stem { color: var(--cs-git-mod); }
+.spillover-pill.variant-b.git-A .sp-stem { color: var(--cs-git-add); }
+.spillover-pill.variant-b .sp-git-chip {
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--cs-bg-app);
+  margin-left: 4px;
+}
+.spillover-pill.variant-b.git-M .sp-git-chip { color: var(--cs-git-mod); }
+.spillover-pill.variant-b.git-A .sp-git-chip { color: var(--cs-git-add); }
+
+@keyframes spillSlideB {
+  from { opacity: 0; transform: translateX(-6px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+/* ─── 方案 C：原位胶囊 + 轻量后缀与元信息尾标 ────────────── */
+.spillover-pill.variant-c {
+  height: 26px;
+  margin-top: -1px;
+  border-radius: 7px;
+  padding-right: 8px;
+  background: var(--cs-bg-elevated);
+  border: 1px solid var(--cs-border);
+  box-shadow: 0 6px 20px var(--cs-shadow-overlay);
+  color: var(--cs-text-primary);
+  animation: spillPopC 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.spillover-pill.variant-c.is-selected {
+  background: var(--cs-bg-elevated);
+  border-color: var(--cs-primary);
+}
+.spillover-pill.variant-c .sp-ext-badge {
+  display: inline-block;
+  margin-left: 1px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 12px;
+  background: var(--cs-primary-light);
+  color: var(--cs-primary);
+  line-height: 18px;
+}
+.spillover-pill.variant-c .sp-divider {
+  width: 1px;
+  height: 12px;
+  background: var(--cs-border);
+  margin: 0 4px;
+  flex: none;
+}
+.spillover-pill.variant-c .sp-meta {
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 11px;
+  color: var(--cs-text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.spillover-pill.variant-c.is-ignored .sp-stem { color: var(--cs-ignored); }
+.spillover-pill.variant-c.git-M .sp-stem { color: var(--cs-git-mod); }
+.spillover-pill.variant-c.git-A .sp-stem { color: var(--cs-git-add); }
+
+@keyframes spillPopC {
+  from { opacity: 0; transform: translateX(-4px) scale(0.985); }
+  to   { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   三方案并排对比视图（Compare Mode）
+   ═══════════════════════════════════════════════════════════ */
+.compare-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(310px, 1fr));
+  gap: 14px;
+  align-content: start;
+}
+.compare-wrap.hidden { display: none; }
+@media (max-width: 1080px) {
+  .compare-wrap { grid-template-columns: 1fr; }
+}
+
+.compare-col {
+  background: var(--cs-bg-card);
+  border: 1px solid var(--cs-border-card);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.compare-head {
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--cs-border-card);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.compare-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.compare-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cs-text-primary);
+}
+.compare-rec {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: var(--cs-primary-light);
+  color: var(--cs-primary);
+}
+.compare-desc {
+  font-size: 12px;
+  color: var(--cs-text-secondary);
+  line-height: 1.5;
+}
+
+/* 静态对比舞台：左侧窄文件树 + 右侧编辑器 + 固定展示悬停伸出效果 */
+.mini-stage {
+  height: 224px;
+  display: flex;
+  position: relative;
+  background: var(--cs-bg-app);
+  border-bottom: 1px solid var(--cs-border-card);
+  overflow: hidden;
+}
+.mini-sidebar {
+  width: 196px;
+  flex: none;
+  background: var(--cs-bg-card);
+  border-right: 1px solid var(--cs-border-card);
+  padding: 10px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.mini-editor {
+  flex: 1;
+  background: var(--cs-bg-card);
+  padding: 12px 10px;
+  font-family: "Geist Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--cs-text-tertiary);
+  overflow: hidden;
+  white-space: pre;
+}
+.mini-row {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-right: 6px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  color: var(--cs-text-primary);
+}
+.mini-row.dim .mini-text { color: var(--cs-ignored); }
+.mini-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent 100%);
+}
+.mini-text.short {
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+.mini-pill {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 12.5px;
+  z-index: 4;
+}
+
+.compare-points {
+  padding: 11px 14px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--cs-text-secondary);
+}
+.compare-points div {
+  display: flex;
+  gap: 7px;
+  line-height: 1.45;
+}
+.pt-tag {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  height: fit-content;
+  margin-top: 1px;
+}
+.pt-tag.pro { background: rgba(22, 163, 74, 0.12); color: var(--cs-git-add); }
+.pt-tag.con { background: rgba(217, 119, 6, 0.12); color: var(--cs-git-mod); }
+
+.compare-action {
+  margin-top: auto;
+  padding: 0 14px 12px;
+}
+.try-btn {
+  width: 100%;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--cs-border);
+  background: var(--cs-bg-app);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cs-text-primary);
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.try-btn:hover {
+  background: var(--cs-primary);
+  border-color: var(--cs-primary);
+  color: var(--cs-text-on-primary);
+}
+</style>
+</head>
+<body>
+
+<!-- 顶部原型切换与测试控制栏 -->
+<div class="proto-bar">
+  <div class="proto-brand">
+    <div class="proto-logo">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5V19M17 5L10 12L17 19"/></svg>
+    </div>
+    <span>文件树长名悬停延展 · 原型评审</span>
+  </div>
+
+  <div class="seg-group" role="tablist" aria-label="设计方案选择">
+    <button class="seg-btn active" data-mode="a"><span class="tag-letter">A</span>无缝原位胶囊</button>
+    <button class="seg-btn" data-mode="b"><span class="tag-letter">B</span>实色尾翼浮层</button>
+    <button class="seg-btn" data-mode="c"><span class="tag-letter">C</span>后缀与元信息条</button>
+    <button class="seg-btn" data-mode="compare">三方案并排对比</button>
+  </div>
+
+  <div class="proto-controls">
+    <button class="ctrl-pill on" id="btn-pin" title="固定显示当前选中截断行的伸出状态，方便切换 A/B/C 与四套主题对比">
+      <span>固定演示伸出态</span>
+    </button>
+    <button class="ctrl-pill on" id="btn-delay" title="首次悬停 140ms 后伸出，相邻截断行间纵向滑动 0ms 瞬切">
+      <span>防误触延迟 140ms</span>
+    </button>
+    <button class="ctrl-pill" id="btn-dense" title="切换右侧为密集代码/终端输出，验证伸出文字的防串字可读性">
+      <span>右侧密集背景测试</span>
+    </button>
+    <div class="theme-dots" title="切换 Krosna 四套原生主题">
+      <button class="theme-dot active" data-theme-set="light-glass" style="background:linear-gradient(135deg,#ffffff 50%,#4263eb 50%)" title="清朗蓝白 (light-glass)"></button>
+      <button class="theme-dot" data-theme-set="light-warm" style="background:linear-gradient(135deg,#fffcf6 50%,#a75d2b 50%)" title="暖木书房 (light-warm)"></button>
+      <button class="theme-dot" data-theme-set="dark-starry" style="background:linear-gradient(135deg,#1e232d 50%,#8198ff 50%)" title="星空沉浸 (dark-starry)"></button>
+      <button class="theme-dot" data-theme-set="dark-mocha" style="background:linear-gradient(135deg,#2b2521 50%,#f5bd69 50%)" title="摩卡棕夜 (dark-mocha)"></button>
+    </div>
+  </div>
+</div>
+
+<!-- 当前方案核心说明与实时遥测 -->
+<div class="spec-strip">
+  <div id="spec-desc"></div>
+  <div class="spec-metrics">
+    <span><i class="status-dot"></i><em id="metric-hover" style="font-style:normal">将鼠标移到左侧被省略的文件名上体验</em></span>
+  </div>
+</div>
+
+<!-- 交互式 Krosna 工作台 -->
+<div class="workbench-wrap" id="workbench-wrap">
+  <div class="workbench">
+    <nav class="nav-rail" aria-label="侧栏导航">
+      <button class="rail-btn" title="智能体会话">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn active" title="项目文件">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h6l2 2h10v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>
+      </button>
+      <button class="rail-btn" title="Git 变更">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5.5-12 5.5"/></svg>
+      </button>
+      <button class="rail-btn" title="全局搜索">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      </button>
+    </nav>
+
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">
+        <span class="sidebar-title">Termflow</span>
+        <span class="sidebar-width-badge" id="width-badge">228 px</span>
+      </div>
+      <div class="tree-viewport" id="tree"></div>
+    </aside>
+
+    <div class="splitter" id="splitter" title="左右拖动改变侧栏宽度，观察截断与伸出自动适配"></div>
+
+    <section class="editor-pane">
+      <div class="tab-strip">
+        <div class="tab-item">
+          <span id="tab-icon" style="display:grid;place-items:center"></span>
+          <span class="tab-title" id="tab-title">chunk-RBUPNBRF.js.map</span>
+        </div>
+      </div>
+      <div class="editor-body" id="editor-body"></div>
+    </section>
+  </div>
+
+  <footer class="status-bar">
+    <span id="status-left">拖动侧栏右侧分隔线可测试不同宽度下的智能截断检测；短文件名悬停不伸出</span>
+    <span class="status-mono" id="status-path">Termflow › node_modules › .vite-editor-memory-probe › deps_temp_be75f38b › chunk-RBUPNBRF.js.map</span>
+  </footer>
+</div>
+
+<!-- 三方案并排静态对比视图 -->
+<div class="compare-wrap hidden" id="compare-wrap"></div>
+
+<!-- 独立浮层根容器（对应 GPUI Workbench::render 顶层 overlay） -->
+<div class="spillover-layer" id="spillover-layer"></div>
+
+<script>
+// ─── 1. 矢量图标（统一描边与文件语义色） ───────────────────
+const ICONS = {
+  chevronRight: `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8L6 12.5"/></svg>`,
+  chevronDown: `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6L8 10.5L12.5 6"/></svg>`,
+  folder: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--cs-folder-icon)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>`,
+  js: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><text x="3" y="17" font-family="Inter,Segoe UI,sans-serif" font-weight="700" font-size="12.5" fill="#b4860b">JS</text></svg>`,
+  ts: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><text x="3" y="17" font-family="Inter,Segoe UI,sans-serif" font-weight="700" font-size="12.5" fill="#2d6cdf">TS</text></svg>`,
+  rs: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><text x="3" y="17" font-family="Inter,Segoe UI,sans-serif" font-weight="700" font-size="12" fill="#c2542b">RS</text></svg>`,
+  json: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#c54530" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>`,
+  file: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--cs-text-tertiary)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6.5A1.5 1.5 0 0 0 5 3.5v17A1.5 1.5 0 0 0 6.5 22h11a1.5 1.5 0 0 0 1.5-1.5V7.5z"/><path d="M14 2v5.5h5.5"/></svg>`
+};
+
+function fileIcon(item) {
+  if (item.dir) return ICONS.folder;
+  if (item.name.endsWith('.js.map') || item.name.endsWith('.d.ts.map')) return ICONS.file;
+  if (item.name.endsWith('.js') || item.name.endsWith('.mjs')) return ICONS.js;
+  if (item.name.endsWith('.ts') || item.name.endsWith('.tsx')) return ICONS.ts;
+  if (item.name.endsWith('.rs')) return ICONS.rs;
+  if (item.name.endsWith('.json')) return ICONS.json;
+  return ICONS.file;
+}
+
+// 拆分文件名与复合后缀（如 chunk-RBUPNBRF + .js.map）
+function splitFileName(name, isDir) {
+  if (isDir || !name.includes('.') || name.startsWith('.') && name.indexOf('.', 1) === -1) {
+    return { stem: name, ext: '' };
+  }
+  const compound = name.match(/(\.(?:d\.ts|js\.map|ts\.map|css\.map|test\.ts|spec\.ts|module\.css|config\.ts|config\.mjs))$/i);
+  if (compound) {
+    return { stem: name.slice(0, -compound[1].length), ext: compound[1] };
+  }
+  const idx = name.lastIndexOf('.');
+  return idx > 0 ? { stem: name.slice(0, idx), ext: name.slice(idx) } : { stem: name, ext: '' };
+}
+
+// ─── 2. 示例文件树数据（涵盖截图真实场景 + 边界用例） ───────
+const TREE_DATA = [
+  { id: 'f0', depth: 0, dir: true, open: false, ignored: true, name: '.codex-tmp', path: '.codex-tmp' },
+  { id: 'f1', depth: 0, dir: true, open: false, name: '.github', path: '.github' },
+  { id: 'f2', depth: 0, dir: true, open: false, ignored: true, name: '.krosna', path: '.krosna' },
+  { id: 'f3', depth: 0, dir: true, open: true, dot: true, name: 'crates', path: 'crates' },
+  { id: 'f3a', depth: 1, dir: true, open: true, name: 'gpui-shell', path: 'crates/gpui-shell' },
+  { id: 'f3b', depth: 2, dir: false, git: 'M', size: '54.8 KB', name: 'explorer_hover_spillover_controller.rs', path: 'crates/gpui-shell/explorer_hover_spillover_controller.rs' },
+  { id: 'f3c', depth: 2, dir: false, git: 'A', size: '18.2 KB', name: 'terminal_webgl_glyph_atlas_reconciler.test.ts', path: 'crates/gpui-shell/terminal_webgl_glyph_atlas_reconciler.test.ts' },
+  { id: 'f4', depth: 0, dir: true, open: false, name: 'docs', path: 'docs' },
+  { id: 'f5', depth: 0, dir: true, open: true, ignored: true, excluded: true, name: 'node_modules', path: 'node_modules' },
+  { id: 'f5a', depth: 1, dir: true, open: false, ignored: true, name: '.bin', path: 'node_modules/.bin' },
+  { id: 'f5b', depth: 1, dir: true, open: false, ignored: true, name: '.cache', path: 'node_modules/.cache' },
+  { id: 'f5c', depth: 1, dir: true, open: true, ignored: true, name: '.vite-editor-memory-probe', path: 'node_modules/.vite-editor-memory-probe' },
+  { id: 'f5d', depth: 2, dir: true, open: false, ignored: true, name: 'deps', path: 'node_modules/.vite-editor-memory-probe/deps' },
+  { id: 'f5e', depth: 2, dir: true, open: true, ignored: true, name: 'deps_temp_be75f38b', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b' },
+  { id: 'f5f', depth: 3, dir: false, ignored: true, size: '124 KB', name: 'chunk-RBUPNBRF.js', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/chunk-RBUPNBRF.js' },
+  { id: 'f5g', depth: 3, dir: false, ignored: true, size: '412 KB', name: 'chunk-RBUPNBRF.js.map', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/chunk-RBUPNBRF.js.map' },
+  { id: 'f5h', depth: 3, dir: false, ignored: true, size: '1.8 KB', name: 'package.json', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/package.json' },
+  { id: 'f5i', depth: 3, dir: false, ignored: true, size: '86.4 KB', name: 'react-dom.js', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/react-dom.js' },
+  { id: 'f5j', depth: 3, dir: false, ignored: true, size: '291 KB', name: 'react-dom.js.map', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/react-dom.js.map' },
+  { id: 'f5k', depth: 3, dir: false, ignored: true, size: '12.1 KB', name: 'react.js', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/react.js' },
+  { id: 'f5l', depth: 3, dir: false, ignored: true, size: '39.5 KB', name: 'react.js.map', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/react.js.map' },
+  { id: 'f5m', depth: 3, dir: false, ignored: true, size: '28.0 KB', name: 'react_jsx-dev-runtime.js', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/react_jsx-dev-runtime.js' },
+  { id: 'f5n', depth: 3, dir: false, ignored: true, size: '94.2 KB', name: 'react_jsx-dev-runtime.js.map', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/react_jsx-dev-runtime.js.map' },
+  { id: 'f5o', depth: 3, dir: false, ignored: true, size: '6.3 KB', name: 'react_jsx-runtime.js', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/react_jsx-runtime.js' },
+  { id: 'f5p', depth: 3, dir: false, ignored: true, size: '21.7 KB', name: 'react_jsx-runtime.js.map', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/react_jsx-runtime.js.map' },
+  { id: 'f5q', depth: 3, dir: false, git: 'M', size: '3.4 KB', name: 'super_extremely_long_generated_bundle_manifest_for_maximum_clamp_verification.config.mjs', path: 'node_modules/.vite-editor-memory-probe/deps_temp_be75f38b/super_extremely_long_generated_bundle_manifest_for_maximum_clamp_verification.config.mjs' },
+  { id: 'f6', depth: 0, dir: false, size: '2.1 KB', name: 'package.json', path: 'package.json' },
+  { id: 'f7', depth: 0, dir: false, size: '4.6 KB', name: 'README.md', path: 'README.md' }
+];
+
+const SPECS = {
+  a: '<strong>方案 A · 无缝原位延展胶囊（最贴近参考图）</strong>：悬停被截断行时，原行背景平滑向右自然伸出一截，保持图标与文字基线 0px 跳动，极轻描边 + 柔影防串字，点击完全透传。',
+  b: '<strong>方案 B · 实色尾翼浮层（高可读边界）</strong>：侧栏内保持整齐矩形行，从文件名起点浮起一层实体高对比浮层向右延伸，用主色微强调扩展名（如 .js.map），右侧即使满屏密集终端字也清晰不透底。',
+  c: '<strong>方案 C · 智能后缀与元信息条（效率增强）</strong>：原位延展同时将复合后缀以等宽轻胶囊标出，并在尾部追加紧凑元信息（Git 状态 / 文件大小），适合深层构建产物与同名文件快速分辨。',
+  compare: '<strong>三方案同场景并排对比</strong>：同一条被截断的 <code>chunk-RBUPNBRF.js.map</code> 与 <code>react_jsx-dev-runtime.js.map</code> 在相同窄侧栏与编辑器边界下的直观差异。'
+};
+
+// ─── 3. 状态 ────────────────────────────────────────────────
+let state = {
+  mode: 'a',          // 'a' | 'b' | 'c' | 'compare'
+  selectedId: 'f5g',
+  hoveredId: null,
+  pinnedDemo: true,
+  delayEnabled: true,
+  denseRight: false,
+  spillVisible: false,
+  sidebarWidth: 228,
+  hoverTimer: null,
+  graceTimer: null,
+  inGraceWindow: false
+};
+
+const $ = id => document.getElementById(id);
+const treeEl = $('tree');
+const layerEl = $('spillover-layer');
+const sidebarEl = $('sidebar');
+
+// ─── 4. 渲染文件树与截断检测 ────────────────────────────────
+function renderTree() {
+  treeEl.innerHTML = '';
+  TREE_DATA.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'tree-row';
+    row.dataset.id = item.id;
+    if (item.id === state.selectedId) row.classList.add('selected');
+    if (item.ignored) row.classList.add('ignored');
+    if (item.excluded) row.classList.add('excluded');
+    if (item.git) row.classList.add('git-' + item.git);
+    row.style.paddingLeft = (4 + item.depth * 16) + 'px';
+
+    // 缩进竖向引导线
+    if (item.depth > 0) {
+      const guides = document.createElement('div');
+      guides.className = 'indent-guides';
+      for (let d = 0; d < item.depth; d++) {
+        const g = document.createElement('div');
+        g.className = 'indent-guide';
+        g.style.left = (10 + d * 16) + 'px';
+        guides.appendChild(g);
+      }
+      row.appendChild(guides);
+    }
+
+    const chev = document.createElement('span');
+    chev.className = 'row-chevron';
+    if (item.dir) chev.innerHTML = item.open ? ICONS.chevronDown : ICONS.chevronRight;
+    row.appendChild(chev);
+
+    const icon = document.createElement('span');
+    icon.className = 'row-icon';
+    icon.innerHTML = fileIcon(item);
+    row.appendChild(icon);
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'row-name';
+    nameSpan.textContent = item.name;
+    row.appendChild(nameSpan);
+
+    if (item.dot) {
+      const dot = document.createElement('span');
+      dot.className = 'row-dot';
+      row.appendChild(dot);
+    }
+    if (item.git) {
+      const git = document.createElement('span');
+      git.className = 'row-git';
+      git.textContent = item.git;
+      row.appendChild(git);
+    }
+
+    row.addEventListener('pointerenter', () => onRowEnter(item, row));
+    row.addEventListener('pointerleave', () => onRowLeave(item.id));
+    row.addEventListener('click', () => onRowClick(item));
+    treeEl.appendChild(row);
+  });
+
+  refreshTruncationMarks();
+}
+
+function isRowTruncated(rowEl) {
+  const nameEl = rowEl.querySelector('.row-name');
+  if (!nameEl) return false;
+  return nameEl.scrollWidth > nameEl.clientWidth + 1;
+}
+
+function refreshTruncationMarks() {
+  treeEl.querySelectorAll('.tree-row').forEach(row => {
+    row.classList.toggle('is-truncated', isRowTruncated(row));
+  });
+}
+
+// ─── 5. 悬停原位延展核心逻辑（防误触 + 连续滑动 0ms 瞬切） ───
+function clearSpillover(enterGrace = false) {
+  clearTimeout(state.hoverTimer);
+  layerEl.innerHTML = '';
+  state.spillVisible = false;
+  if (enterGrace) {
+    state.inGraceWindow = true;
+    clearTimeout(state.graceTimer);
+    state.graceTimer = setTimeout(() => { state.inGraceWindow = false; }, 220);
+  }
+}
+
+function onRowEnter(item, rowEl) {
+  state.hoveredId = item.id;
+  clearTimeout(state.hoverTimer);
+  clearTimeout(state.graceTimer);
+
+  const truncated = isRowTruncated(rowEl);
+  const metricEl = $('metric-hover');
+  if (!truncated) {
+    clearSpillover(false);
+    metricEl.textContent = `未截断（完整可见）：${item.name} → 不触发伸出`;
+    return;
+  }
+
+  metricEl.textContent = `已截断：${item.name} → 方案 ${state.mode.toUpperCase()} 原位延展`;
+
+  const delay = (state.delayEnabled && !state.inGraceWindow && !state.spillVisible) ? 140 : 0;
+  if (delay === 0) {
+    showSpillover(item, rowEl);
+  } else {
+    state.hoverTimer = setTimeout(() => {
+      if (state.hoveredId === item.id) showSpillover(item, rowEl);
+    }, delay);
+  }
+}
+
+function onRowLeave(id) {
+  if (state.hoveredId === id) {
+    state.hoveredId = null;
+    if (state.pinnedDemo) {
+      renderPinnedSpillover();
+    } else {
+      clearSpillover(true);
+      $('metric-hover').textContent = '将鼠标移到左侧被省略的文件名上体验';
+    }
+  }
+}
+
+function renderPinnedSpillover() {
+  if (!state.pinnedDemo || state.mode === 'compare') return;
+  const target = TREE_DATA.find(x => x.id === state.selectedId) || TREE_DATA.find(x => x.id === 'f5g');
+  const rowEl = treeEl.querySelector(`.tree-row[data-id="${target.id}"]`);
+  if (rowEl && isRowTruncated(rowEl)) {
+    showSpillover(target, rowEl);
+    $('metric-hover').textContent = `已固定演示：${target.name}（切换方案或主题实时更新）`;
+  } else {
+    clearSpillover(false);
+    $('metric-hover').textContent = `当前选中项在 ${state.sidebarWidth}px 宽度下未截断，请拉窄侧栏或点击更长文件名`;
+  }
+}
+
+function onRowClick(item) {
+  state.selectedId = item.id;
+  treeEl.querySelectorAll('.tree-row').forEach(r => {
+    r.classList.toggle('selected', r.dataset.id === item.id);
+  });
+  if (!item.dir) {
+    $('tab-title').textContent = item.name;
+    $('tab-icon').innerHTML = fileIcon(item);
+    $('status-path').textContent = 'Termflow › ' + item.path.replaceAll('/', ' › ');
+  }
+  // 如果当前正好悬浮在该行或开启了固定演示，刷新样式
+  const activeRow = treeEl.querySelector(`.tree-row[data-id="${item.id}"]`);
+  if (state.spillVisible && activeRow && state.hoveredId === item.id) {
+    showSpillover(item, activeRow);
+  } else if (state.pinnedDemo) {
+    renderPinnedSpillover();
+  }
+}
+
+function showSpillover(item, rowEl) {
+  if (state.mode === 'compare') return;
+  const rowRect = rowEl.getBoundingClientRect();
+  const treeRect = treeEl.getBoundingClientRect();
+  // 超出滚动可视区时不渲染
+  if (rowRect.bottom <= treeRect.top + 2 || rowRect.top >= treeRect.bottom - 2) {
+    clearSpillover(false);
+    return;
+  }
+
+  const nameEl = rowEl.querySelector('.row-name');
+  const iconEl = rowEl.querySelector('.row-icon');
+  const nameRect = nameEl.getBoundingClientRect();
+  const iconRect = iconEl.getBoundingClientRect();
+
+  const pill = document.createElement('div');
+  pill.className = `spillover-pill variant-${state.mode}`;
+  if (item.id === state.selectedId) pill.classList.add('is-selected');
+  if (item.ignored) pill.classList.add('is-ignored');
+  if (item.git) pill.classList.add('git-' + item.git);
+
+  const { stem, ext } = splitFileName(item.name, item.dir);
+
+  if (state.mode === 'a') {
+    // 方案 A：从整行左起点无缝覆盖并向右自然延展（与参考图完全一致）
+    pill.style.left = rowRect.left + 'px';
+    pill.style.top = rowRect.top + 'px';
+    pill.style.paddingLeft = rowEl.style.paddingLeft;
+    pill.style.maxWidth = Math.min(540, window.innerWidth - rowRect.left - 16) + 'px';
+    pill.innerHTML = `
+      <span class="row-chevron">${item.dir ? (item.open ? ICONS.chevronDown : ICONS.chevronRight) : ''}</span>
+      <span class="row-icon">${fileIcon(item)}</span>
+      <span class="sp-name">${escapeHtml(item.name)}</span>
+      ${item.git ? `<span class="row-git">${item.git}</span>` : ''}
+    `;
+  } else if (state.mode === 'b') {
+    // 方案 B：侧栏内保持规整矩形，从图标右侧/文件名起点浮起实体尾翼向右展开
+    const left = iconRect.left - 7;
+    pill.style.left = left + 'px';
+    pill.style.top = rowRect.top + 'px';
+    pill.style.maxWidth = Math.min(520, window.innerWidth - left - 16) + 'px';
+    pill.innerHTML = `
+      <span class="row-icon">${fileIcon(item)}</span>
+      <span class="sp-name"><span class="sp-stem">${escapeHtml(stem)}</span><span class="sp-ext">${escapeHtml(ext)}</span></span>
+      ${item.git ? `<span class="sp-git-chip">${item.git}</span>` : ''}
+    `;
+  } else if (state.mode === 'c') {
+    // 方案 C：从图标处无缝延展 + 复合后缀轻徽标 + 紧凑元信息尾标
+    const left = iconRect.left - 7;
+    pill.style.left = left + 'px';
+    pill.style.top = rowRect.top + 'px';
+    pill.style.paddingLeft = '6px';
+    pill.style.maxWidth = Math.min(600, window.innerWidth - left - 16) + 'px';
+    const metaParts = [];
+    if (item.git) metaParts.push(item.git === 'M' ? '已修改' : item.git === 'A' ? '新增' : item.git);
+    if (item.size) metaParts.push(item.size);
+    if (item.dir) metaParts.push('目录');
+    pill.innerHTML = `
+      <span class="row-icon">${fileIcon(item)}</span>
+      <span class="sp-name"><span class="sp-stem">${escapeHtml(stem)}</span>${ext ? `<span class="sp-ext-badge">${escapeHtml(ext)}</span>` : ''}</span>
+      ${metaParts.length ? `<span class="sp-divider"></span><span class="sp-meta">${escapeHtml(metaParts.join(' · '))}</span>` : ''}
+    `;
+  }
+
+  layerEl.innerHTML = '';
+  layerEl.appendChild(pill);
+  state.spillVisible = true;
+}
+
+function escapeHtml(str) {
+  return str.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ─── 6. 编辑器 / 密集终端背景渲染 ───────────────────────────
+function renderEditor() {
+  const el = $('editor-body');
+  el.classList.toggle('dense-mode', state.denseRight);
+  if (state.denseRight) {
+    el.innerHTML = [
+      `<div class="code-line"><span class="com">[16:28:11]</span> <span class="fn">vite:deps</span> optimized 14 chunks in 182ms → .vite-editor-memory-probe/deps_temp_be75f38b</div>`,
+      `<div class="code-line"><span class="com">[16:28:12]</span> <span class="prop">chunk-RBUPNBRF.js.map</span>  412.4 kB │ sourcemap verified │ mappings: 18,402</div>`,
+      `<div class="code-line"><span class="com">[16:28:12]</span> <span class="prop">react_jsx-dev-runtime.js.map</span>  94.2 kB │ sources: ["react/jsx-dev-runtime.js"]</div>`,
+      `<div class="code-line"><span class="com">[16:28:12]</span> <span class="kw">WARN</span> sidebar width=248px clips 9 deep entries; testing spillover readability over text</div>`,
+      `<div class="code-line"><span class="com">[16:28:13]</span> <span class="str">PASS</span> crates/gpui-shell/src/native/explorer_menu_tests.rs (12 passed, 0 failed)</div>`,
+      `<div class="code-line"><span class="com">[16:28:13]</span> <span class="fn">gpui::render</span> frame=4912 layout=0.41ms paint=1.18ms overlay_layers=1</div>`,
+      `<div class="code-line"><span class="com">[16:28:14]</span> <span class="kw">INFO</span> hover hit-test transparent: click-through preserved for uniform_list row[15]</div>`,
+      `<div class="code-line"><span class="com">[16:28:14]</span> <span class="str">READY</span> local workbench listening on pipe \\\\.\\pipe\\krosna-runtime-dev</div>`,
+      `<div class="code-line"><span class="com">[16:28:15]</span> <span class="prop">deps_temp_be75f38b</span> watching 28 entries (non-recursive notify watcher active)</div>`,
+      `<div class="code-line"><span class="com">[16:28:16]</span> <span class="num">0x004F</span> pointer move x=192 y=412 -> row truncated=true -> show spillover pill</div>`,
+      `<div class="code-line"><span class="com">[16:28:17]</span> <span class="fn">diff::status</span> M crates/gpui-shell/explorer_hover_spillover_controller.rs</div>`,
+      `<div class="code-line"><span class="com">[16:28:18]</span> <span class="fn">diff::status</span> A crates/gpui-shell/terminal_webgl_glyph_atlas_reconciler.test.ts</div>`
+    ].join('');
+  } else {
+    const lines = [
+      `{`,
+      `  <span class="prop">"version"</span>: <span class="num">3</span>,`,
+      `  <span class="prop">"file"</span>: <span class="str">"chunk-RBUPNBRF.js"</span>,`,
+      `  <span class="prop">"sources"</span>: [`,
+      `    <span class="str">"../../../node_modules/react/cjs/react.development.js"</span>,`,
+      `    <span class="str">"../../../node_modules/react/jsx-dev-runtime.js"</span>`,
+      `  ],`,
+      `  <span class="prop">"mappings"</span>: <span class="str">";;;;AAAA,SAAS,QAAQ,CAAC,IAAI,EAAE,KAAK,EAAE"</span>,`,
+      `  <span class="prop">"names"</span>: []`,
+      `}`,
+      ``,
+      `<span class="com">// 提示：点击顶部「右侧密集背景测试」可验证无行号留白时的遮挡清晰度</span>`
+    ];
+    el.innerHTML = lines.map((l, i) => `<div class="code-line"><span class="code-ln">${i + 1}</span><span>${l}</span></div>`).join('');
+  }
+}
+
+// ─── 7. 三方案并排静态对比视图 ──────────────────────────────
+function renderCompare() {
+  const wrap = $('compare-wrap');
+  const cards = [
+    {
+      key: 'a',
+      title: '方案 A · 无缝原位延展胶囊',
+      badge: '最贴近参考图',
+      desc: '整行高亮自然冲破侧栏右边界向右伸出一截，图标、字号、基线零位移，最轻盈直觉。',
+      pro: '与截图交互直觉 100% 吻合；视觉噪声最低，日常浏览深层目录最顺眼。',
+      con: '若右侧编辑器没有行号留白（如紧贴左边的终端文字），浅底与底层文字隔离度略弱于方案 B。',
+      pillHtml: `
+        <div class="mini-pill spillover-pill variant-a is-selected" style="left:6px;top:85px;padding-left:36px;">
+          <span class="row-icon">${ICONS.file}</span>
+          <span class="sp-name">chunk-RBUPNBRF.js.map</span>
+        </div>
+        <div class="mini-pill spillover-pill variant-a is-ignored" style="left:6px;top:160px;padding-left:36px;">
+          <span class="row-icon">${ICONS.file}</span>
+          <span class="sp-name">react_jsx-dev-runtime.js.map</span>
+        </div>`
+    },
+    {
+      key: 'b',
+      title: '方案 B · 实色尾翼浮层',
+      badge: '高可读 / 强秩序',
+      desc: '侧栏内保留标准对齐行，仅从图标起浮出实体高对比尾翼卡片，并用主题色微突出扩展名。',
+      pro: '实体面板底 + 1px 描边在任何暗/亮主题及密集终端代码上都有极佳对比度，且不破坏侧栏多选矩形秩序。',
+      con: '比方案 A 多一层卡片抬升感，快速上下扫过时视觉存在感稍强。',
+      pillHtml: `
+        <div class="mini-pill spillover-pill variant-b is-selected" style="left:35px;top:85px;">
+          <span class="row-icon">${ICONS.file}</span>
+          <span class="sp-name"><span class="sp-stem">chunk-RBUPNBRF</span><span class="sp-ext">.js.map</span></span>
+        </div>
+        <div class="mini-pill spillover-pill variant-b is-ignored" style="left:35px;top:160px;">
+          <span class="row-icon">${ICONS.file}</span>
+          <span class="sp-name"><span class="sp-stem">react_jsx-dev-runtime</span><span class="sp-ext">.js.map</span></span>
+        </div>`
+    },
+    {
+      key: 'c',
+      title: '方案 C · 智能后缀与元信息条',
+      badge: '深层目录效率',
+      desc: '在原位伸出的同时将复合后缀标为等宽轻胶囊，并附加紧凑的 Git 状态与文件体积尾标。',
+      pro: '非常适合排查 .js / .js.map / .d.ts 等成对构建产物与修改文件，一眼辨清扩展名和体量。',
+      con: '横向占用更宽（覆盖右侧内容略多），且需在树节点数据层附带或按需读取文件大小。',
+      pillHtml: `
+        <div class="mini-pill spillover-pill variant-c is-selected" style="left:35px;top:85px;padding-left:6px;">
+          <span class="row-icon">${ICONS.file}</span>
+          <span class="sp-name"><span class="sp-stem">chunk-RBUPNBRF</span><span class="sp-ext-badge">.js.map</span></span>
+          <span class="sp-divider"></span>
+          <span class="sp-meta">412 KB</span>
+        </div>
+        <div class="mini-pill spillover-pill variant-c git-M" style="left:35px;top:160px;padding-left:6px;">
+          <span class="row-icon">${ICONS.rs}</span>
+          <span class="sp-name"><span class="sp-stem">explorer_hover_spillover</span><span class="sp-ext-badge">.rs</span></span>
+          <span class="sp-divider"></span>
+          <span class="sp-meta">已修改 · 54.8 KB</span>
+        </div>`
+    }
+  ];
+
+  wrap.innerHTML = cards.map(c => `
+    <section class="compare-col">
+      <div class="compare-head">
+        <div class="compare-title-row">
+          <span class="compare-title">${c.title}</span>
+          <span class="compare-rec">${c.badge}</span>
+        </div>
+        <div class="compare-desc">${c.desc}</div>
+      </div>
+      <div class="mini-stage">
+        <div class="mini-sidebar">
+          <div class="mini-row dim" style="padding-left:4px">${ICONS.chevronDown}${ICONS.folder}<span class="mini-text">.vite-editor-memory-probe</span></div>
+          <div class="mini-row dim" style="padding-left:20px">${ICONS.chevronDown}${ICONS.folder}<span class="mini-text">deps_temp_be75f38b</span></div>
+          <div class="mini-row dim" style="padding-left:36px">${ICONS.js}<span class="mini-text">chunk-RBUPNBRF.js</span></div>
+          <div class="mini-row" style="padding-left:36px;background:var(--cs-bg-active);opacity:.35">${ICONS.file}<span class="mini-text">chunk-RBUPNBRF.js.map</span></div>
+          <div class="mini-row dim" style="padding-left:36px">${ICONS.json}<span class="mini-text short">package.json</span></div>
+          <div class="mini-row dim" style="padding-left:36px">${ICONS.js}<span class="mini-text">react_jsx-dev-runtime.js</span></div>
+          <div class="mini-row dim" style="padding-left:36px;background:var(--cs-bg-hover);opacity:.35">${ICONS.file}<span class="mini-text">react_jsx-dev-runtime.js.map</span></div>
+        </div>
+        <div class="mini-editor"> 5  "sources": [
+ 6    "react.dev.js"
+ 7  ],
+ 8  "mappings": ";;AA",
+ 9  "names": []
+10 }</div>
+        ${c.pillHtml}
+      </div>
+      <div class="compare-points">
+        <div><span class="pt-tag pro">优势</span><span>${c.pro}</span></div>
+        <div><span class="pt-tag con">权衡</span><span>${c.con}</span></div>
+      </div>
+      <div class="compare-action">
+        <button class="try-btn" data-jump="${c.key}">切换到「方案 ${c.key.toUpperCase()}」实时交互体验</button>
+      </div>
+    </section>
+  `).join('');
+
+  wrap.querySelectorAll('.try-btn').forEach(btn => {
+    btn.addEventListener('click', () => setMode(btn.dataset.jump));
+  });
+}
+
+// ─── 8. 交互控制与侧栏拖拽 ──────────────────────────────────
+function setMode(mode) {
+  state.mode = mode;
+  clearSpillover(false);
+  document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  $('spec-desc').innerHTML = SPECS[mode];
+  const isCompare = mode === 'compare';
+  $('workbench-wrap').classList.toggle('hidden', isCompare);
+  $('compare-wrap').classList.toggle('hidden', !isCompare);
+  if (!isCompare) {
+    requestAnimationFrame(() => {
+      refreshTruncationMarks();
+      if (state.pinnedDemo) renderPinnedSpillover();
+    });
+  }
+}
+
+$('btn-pin').addEventListener('click', e => {
+  state.pinnedDemo = !state.pinnedDemo;
+  e.currentTarget.classList.toggle('on', state.pinnedDemo);
+  if (state.pinnedDemo) {
+    if (state.mode === 'compare') setMode('a');
+    renderPinnedSpillover();
+  } else {
+    clearSpillover(false);
+    $('metric-hover').textContent = '将鼠标移到左侧被省略的文件名上体验';
+  }
+});
+
+document.querySelectorAll('.seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => setMode(btn.dataset.mode));
+});
+
+document.querySelectorAll('.theme-dot').forEach(dot => {
+  dot.addEventListener('click', () => {
+    const t = dot.dataset.themeSet;
+    document.documentElement.dataset.theme = t;
+    document.querySelectorAll('.theme-dot').forEach(d => d.classList.toggle('active', d === dot));
+  });
+});
+
+$('btn-delay').addEventListener('click', e => {
+  state.delayEnabled = !state.delayEnabled;
+  const btn = e.currentTarget;
+  btn.classList.toggle('on', state.delayEnabled);
+  btn.firstElementChild.textContent = state.delayEnabled ? '防误触延迟 140ms' : '立即触发 0ms';
+});
+
+$('btn-dense').addEventListener('click', e => {
+  state.denseRight = !state.denseRight;
+  e.currentTarget.classList.toggle('on', state.denseRight);
+  renderEditor();
+});
+
+// 滚轮滚动或窗口缩放时立即隐藏浮层，防止残留错位
+treeEl.addEventListener('scroll', () => clearSpillover(false));
+window.addEventListener('resize', () => {
+  clearSpillover(false);
+  refreshTruncationMarks();
+  if (state.pinnedDemo) renderPinnedSpillover();
+});
+
+// 侧栏宽度拖拽
+const splitter = $('splitter');
+let resizing = false;
+splitter.addEventListener('pointerdown', e => {
+  resizing = true;
+  splitter.classList.add('dragging');
+  splitter.setPointerCapture(e.pointerId);
+  clearSpillover(false);
+});
+splitter.addEventListener('pointermove', e => {
+  if (!resizing) return;
+  const rect = sidebarEl.getBoundingClientRect();
+  const next = Math.round(Math.max(170, Math.min(420, e.clientX - rect.left)));
+  state.sidebarWidth = next;
+  sidebarEl.style.width = next + 'px';
+  $('width-badge').textContent = next + ' px';
+  refreshTruncationMarks();
+  if (state.pinnedDemo) renderPinnedSpillover();
+});
+splitter.addEventListener('pointerup', () => {
+  resizing = false;
+  splitter.classList.remove('dragging');
+});
+
+// 初始渲染
+$('tab-icon').innerHTML = ICONS.file;
+renderTree();
+renderEditor();
+renderCompare();
+setMode('a');
+</script>
+</body>
+</html>

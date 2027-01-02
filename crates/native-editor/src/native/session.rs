@@ -23,6 +23,7 @@ struct Search {
 }
 
 pub(super) struct Session {
+    pub syntax: std::sync::Weak<super::syntax::document::Parsed>,
     pub locale: super::locale::Locale,
     pub doc: Document,
     pub diff: Option<super::DiffSide>,
@@ -46,6 +47,7 @@ impl Session {
         let head = doc.line_start(line.saturating_sub(1).min(doc.line_count() - 1))?;
         let editing = editing::Editing::detect(&mut doc)?;
         Ok(Self {
+            syntax: Default::default(),
             diff: None,
             extra: Vec::new(),
             extra_revision: doc.revision(),
@@ -65,6 +67,11 @@ impl Session {
         })
     }
 
+    pub fn parsed(&self) -> Option<std::sync::Arc<super::syntax::document::Parsed>> {
+        self.syntax
+            .upgrade()
+            .filter(|p| p.version == self.doc.syntax.version)
+    }
     pub fn range(&self) -> Range<u64> {
         self.head.min(self.anchor)..self.head.max(self.anchor)
     }

@@ -87,7 +87,8 @@ fn embedded_preview_to_full_edit_preserves_every_other_byte() -> Result<()> {
         recovery: false,
         colors: [
             0xc398ff, 0x99dfbd, 0xffbf87, 0x79c3ee, 0xd5ba92, 0xba91ff, 0x9eafc9, 0x131722,
-            0xe4edf9, 0x9eafc9, 0x303c56, 0x8198ff,
+            0xe4edf9, 0x9eafc9, 0x303c56, 0x8198ff, 0xc7a4ff, 0x65d6e3, 0xf69a95, 0xf3a6d0,
+            0xf7c494,
         ],
     };
     // Hidden parent keeps the test isolated from the user's active application.
@@ -163,7 +164,8 @@ fn embedded_preview_to_full_edit_preserves_every_other_byte() -> Result<()> {
             tab_size: 2,
             cursor_count: 1,
             read_only: true,
-            insert_spaces: true
+            insert_spaces: true,
+            ..
         }
     ));
     let preview = start.elapsed();
@@ -254,7 +256,7 @@ fn paired_git_snapshots_scroll_and_jump_without_touching_workspace() -> Result<(
             dark: false,
             ligatures: false,
             recovery: true,
-            colors: [0xabcdef; 12],
+            colors: [0xabcdef; krosna_native_editor::native::EDITOR_COLOR_COUNT],
         };
         let tx = tx.clone();
         let hint = path.clone();

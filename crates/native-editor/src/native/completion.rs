@@ -52,6 +52,9 @@ fn snapshot(s: &mut Session, explicit: bool) -> Result<Option<Snapshot>> {
     if s.prompt.is_some() || s.head != s.anchor || s.head > s.doc.len() {
         return Ok(None);
     }
+    if !explicit && s.parsed().and_then(|p| p.code(s.head as usize)) == Some(false) {
+        return Ok(None);
+    }
     let mut base = s.head.saturating_sub(16384);
     while !s.doc.is_boundary(base)? {
         base += 1;

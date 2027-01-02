@@ -53,6 +53,15 @@
         ],
         "createdAt": "2026-12-29T10:15:00.338Z",
         "reason": "Codex review: the desktop window contains transient anchored popovers, with flat notification rows separated by dividers. Removing the overlays in a test copy clears this finding."
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "prototypes/file-tree-hover-overflow.html"
+        ],
+        "createdAt": "2027-01-02T08:40:44.850Z",
+        "reason": "Codex review: DESIGN.md line 182 specifies Inter for web UI and this prototype mirrors Krosna typography."
       }
     ]
   }

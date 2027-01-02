@@ -37,7 +37,7 @@ pub struct Theme {
     pub about_footer: Rgba,
     pub about_flow: [Rgba; 6],
     pub project_colors: [Rgba; 12],
-    pub editor: [u32; 12],
+    pub editor: [u32; krosna_native_editor::native::EDITOR_COLOR_COUNT],
     pub on_primary: Rgba,
     pub sidebar_border: Rgba,
     pub folder: Rgba,
@@ -129,6 +129,11 @@ impl Theme {
                 "text-tertiary",
                 "bg-active",
                 "primary",
+                "code-property",
+                "code-builtin",
+                "code-escape",
+                "code-tag",
+                "code-constant",
             ]
             .map(token),
             on_primary: color("text-on-primary"),
@@ -140,12 +145,8 @@ impl Theme {
             yellow: color("accent-yellow"),
             green: color("accent-green"),
             app: color("bg-app"),
-            add: color(if index < 2 {
-                "code-string"
-            } else {
-                "code-number"
-            }),
-            remove: color(if index < 2 { "danger" } else { "code-string" }),
+            add: color("git-add"),
+            remove: color("git-remove"),
             diff_stat_add: color("diff-stat-add"),
             diff_stat_del: color("diff-stat-del"),
             panel: color("bg-card-solid"),
@@ -208,7 +209,7 @@ fn parse_locale(index: usize) -> serde_json::Value {
     for (group, keys) in [
         ("tabBar", "allTabs restartSession restartSessionTitle splitMoveRight splitMoveDown closeTab closeOtherTabs closeAllTabs"),
         ("sidebar", "openSession copyProjectPath renameSession pinSession unpinSession pinnedSection sessionsSection archiveSession sessionArchived gitFileHistory"),
-        ("common", "openInFileManager openInExplorer openInAssociatedApp"),
+        ("common", "refresh openRootTerminal searchProject openInFileManager openInExplorer openInAssociatedApp"),
         ("fileTabs", "openInBrowser previewModeSource previewModeSplit previewModePreview zoomReset zoomFit pictureReadError pictureInvalid pictureByteLimit pictureSvgLimit pictureDimensions pictureLegacyLimit pictureLoading pictureOriginal pictureFullError pdfZoomIn pdfZoomOut mediaPlay mediaPause mediaMute mediaUnmute mediaVolume mediaSeek mediaLoading mediaUnavailable pdfPreviousPage pdfNextPage openFailed binaryUnsupported"),
     ] {
         for key in keys.split_whitespace() {
@@ -563,5 +564,28 @@ fn literal_translations_exist_in_all_locales() {
                 "{i} {key}"
             );
         }
+    }
+}
+
+#[test]
+fn syntax_colors_are_readable_in_every_theme() {
+    let luminance = |color: Rgba| {
+        let channel = |v: f32| {
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    };
+    for (index, name) in THEMES.iter().enumerate() {
+        let t = Theme::load(index);
+        let bg = luminance(t.panel);
+        for &color in t.editor[..7].iter().chain(&t.editor[12..]) {
+            let fg = luminance(rgb(color));
+            assert!((fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5, "{name} {color:#x}");
+        }
+        let mut colors = std::collections::HashSet::new();
+        for slot in [1, 2, 12, 13] {
+            assert!(colors.insert(t.editor[slot]), "{name} JSON color collision");
+        }
+        assert!(t.add.g > t.add.r && t.remove.r > t.remove.g);
     }
 }

@@ -237,6 +237,45 @@ fn find_blob<'a>(repo: &'a Repository, c: &git2::Commit, path: &str) -> Option<g
     repo.find_blob(entry.id()).ok()
 }
 
+type Highlights = Vec<(Range<usize>, u8)>;
+
+// Parse each revision in source coordinates, then split and expand tabs only
+// for presentation. Deletions belong to the old blob, even across a rename.
+fn revision_colors(path: &str, bytes: &[u8]) -> Vec<Highlights> {
+    let text = String::from_utf8_lossy(bytes);
+    let spans = krosna_native_editor::native::SyntaxHighlighter::new(Path::new(path))
+        .spans_bytes(&text);
+    let mut offset = 0;
+    let mut index = 0;
+    text.split_inclusive('\n').map(|raw| {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let mut result = vec![];
+        let mut prior = 0;
+        let mut extra = 0;
+        let mut display = |column: usize| {
+            extra += line[prior..column].bytes().filter(|&b| b == b'\t').count() * 3;
+            prior = column;
+            column + extra
+        };
+        while index < spans.len() && spans[index].0.end <= offset { index += 1; }
+        for (range, kind) in &spans[index..] {
+            if range.start >= offset + line.len() { break; }
+            let a = range.start.saturating_sub(offset);
+            let b = (range.end - offset).min(line.len());
+            if a < b { result.push((display(a)..display(b), *kind)); }
+        }
+        offset += raw.len();
+        result
+    }).collect()
+}
+
+#[test]
+fn revision_colors_preserve_multiline_context_and_display_columns() {
+    let lines = revision_colors("test.rs", b"/*\r\n\t42\r\n*/ let a =\t42;\n");
+    assert_eq!(lines[1], vec![(0..6, 6)]);
+    assert!(lines[2].contains(&(14..16, 2)), "{lines:?}");
+}
+
 pub(crate) fn content(root: &Path, r: &Revision) -> Result<Content, String> {
     let repo = Repository::open(root).map_err(error)?;
     let detail = log::inspect(root, r.id, &r.path).map_err(error)?;
@@ -288,7 +327,8 @@ pub(crate) fn content(root: &Path, r: &Revision) -> Result<Content, String> {
     let mut opts = git2::DiffOptions::new();
     opts.context_lines(MAX_FILE_LINES as u32 + 2);
     let patch = git2::Patch::from_buffers(a, None, b, None, Some(&mut opts)).map_err(error)?;
-    let mut highlighter = krosna_native_editor::native::SyntaxHighlighter::new(Path::new(&r.path));
+    let mut new_colors = revision_colors(&r.path, b);
+    let mut old_colors = if a == b { vec![] } else { revision_colors(&r.old, a) };
     for i in 0..patch.num_hunks() {
         let (_, n) = patch.hunk(i).map_err(error)?;
         for j in 0..n {
@@ -299,7 +339,9 @@ pub(crate) fn content(root: &Path, r: &Revision) -> Result<Content, String> {
             let text = String::from_utf8_lossy(l.content())
                 .trim_end_matches(['\r', '\n'])
                 .replace('\t', "    ");
-            let highlights = highlighter.spans_bytes(&text);
+            let highlights = l.new_lineno().and_then(|line| new_colors.get_mut(line as usize - 1))
+                .or_else(|| l.old_lineno().and_then(|line| old_colors.get_mut(line as usize - 1)))
+                .map(std::mem::take).unwrap_or_default();
             result.lines.push(Line {
                 old: l.old_lineno(),
                 new: l.new_lineno(),
@@ -314,7 +356,7 @@ pub(crate) fn content(root: &Path, r: &Revision) -> Result<Content, String> {
             .enumerate()
             .map(|(i, s)| {
                 let text = s.replace('\t', "    ");
-                let highlights = highlighter.spans_bytes(&text);
+                let highlights = std::mem::take(&mut new_colors[i]);
                 Line {
                     old: Some(i as u32 + 1),
                     new: Some(i as u32 + 1),

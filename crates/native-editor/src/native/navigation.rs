@@ -2,6 +2,10 @@ use super::{Result, Session};
 
 impl super::Window {
     pub(super) fn navigate_symbol(&mut self, at: u64, references: bool) -> Result<()> {
+        let parsed = self.session.parsed();
+        if parsed.as_ref().and_then(|p| p.code(at as usize)) == Some(false) {
+            return Ok(());
+        }
         let doc = &mut self.session.doc;
         if doc.len() > 2 * 1024 * 1024 {
             self.emit(super::EmbeddedEvent::Navigate(
@@ -18,6 +22,20 @@ impl super::Window {
         let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
         let start = text[..index].trim_end_matches(word).len();
         let end = text.len() - text[index..].trim_start_matches(word).len();
+        let (start, end) = parsed
+            .as_ref()
+            .and_then(|p| p.tree.as_ref())
+            .and_then(|t| {
+                t.root_node()
+                    .descendant_for_byte_range(at as usize, at as usize + 1)
+            })
+            .filter(|n| {
+                n.kind().contains("identifier")
+                    && n.start_byte() >= base as usize
+                    && n.end_byte() <= base as usize + text.len()
+            })
+            .map(|n| (n.start_byte() - base as usize, n.end_byte() - base as usize))
+            .unwrap_or((start, end));
         let symbol = &text[start..end];
         if symbol.is_empty() || symbol.len() > 256 || symbol.starts_with(char::is_numeric) {
             return Ok(());
@@ -50,6 +68,14 @@ pub(super) fn matching_pair(s: &mut Session) -> Result<Option<(u64, u64)>> {
     } else {
         return Ok(None);
     };
+    if let Some(parsed) = s.parsed() {
+        if parsed.code(target as usize) == Some(false) {
+            return Ok(None);
+        }
+        if let Some(pair) = parsed.pair(target as usize) {
+            return Ok(Some(pair));
+        }
+    }
     let mut start = target.saturating_sub(32768);
     if start > 0 {
         let row = s.doc.line_of(start)?;

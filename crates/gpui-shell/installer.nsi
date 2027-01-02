@@ -11,6 +11,9 @@ AllowSkipFiles off
 !define BINARY "Krosna.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.krosna.desktop"
 !define LEGACY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Krosna"
+!define PROGID_MD "Krosna.Markdown"
+!define CAPABILITIES_KEY "Software\Krosna\Capabilities"
+!define REGISTERED_APPS_KEY "Software\RegisteredApplications"
 Name "${PRODUCT}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
@@ -186,6 +189,23 @@ Section "-Install" MainSection
   WriteRegStr HKCU "$UninstallKey" "UninstallString" '"$INSTDIR\$Uninstaller"'
   WriteRegDWORD HKCU "$UninstallKey" "NoModify" 1
   WriteRegDWORD HKCU "$UninstallKey" "NoRepair" 1
+  ; 仅注册为 .md / .markdown 的可选打开方式候选，不强行覆盖系统默认关联。
+  WriteRegStr HKCU "Software\Classes\Applications\${BINARY}" "FriendlyAppName" "${PRODUCT}"
+  WriteRegStr HKCU "Software\Classes\Applications\${BINARY}\DefaultIcon" "" "$INSTDIR\${BINARY},0"
+  WriteRegStr HKCU "Software\Classes\Applications\${BINARY}\shell\open\command" "" '"$INSTDIR\${BINARY}" "%1"'
+  WriteRegStr HKCU "Software\Classes\Applications\${BINARY}\SupportedTypes" ".md" ""
+  WriteRegStr HKCU "Software\Classes\Applications\${BINARY}\SupportedTypes" ".markdown" ""
+  WriteRegStr HKCU "Software\Classes\${PROGID_MD}" "" "Markdown Document"
+  WriteRegStr HKCU "Software\Classes\${PROGID_MD}\DefaultIcon" "" "$INSTDIR\${BINARY},0"
+  WriteRegStr HKCU "Software\Classes\${PROGID_MD}\shell\open\command" "" '"$INSTDIR\${BINARY}" "%1"'
+  WriteRegStr HKCU "Software\Classes\.md\OpenWithProgids" "${PROGID_MD}" ""
+  WriteRegStr HKCU "Software\Classes\.markdown\OpenWithProgids" "${PROGID_MD}" ""
+  WriteRegStr HKCU "${CAPABILITIES_KEY}" "ApplicationName" "${PRODUCT}"
+  WriteRegStr HKCU "${CAPABILITIES_KEY}" "ApplicationDescription" "${PRODUCT} Desktop Workbench"
+  WriteRegStr HKCU "${CAPABILITIES_KEY}\FileAssociations" ".md" "${PROGID_MD}"
+  WriteRegStr HKCU "${CAPABILITIES_KEY}\FileAssociations" ".markdown" "${PROGID_MD}"
+  WriteRegStr HKCU "${REGISTERED_APPS_KEY}" "${PRODUCT}" "${CAPABILITIES_KEY}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   Goto done
   write_failed:
     SetErrorLevel 5
@@ -223,6 +243,14 @@ Section "Uninstall"
   Delete "$INSTDIR\LICENSE.txt"
   !insertmacro ResolveUninstaller
   Delete "$INSTDIR\$Uninstaller"
+  DeleteRegValue HKCU "${REGISTERED_APPS_KEY}" "${PRODUCT}"
+  DeleteRegKey HKCU "${CAPABILITIES_KEY}"
+  DeleteRegKey HKCU "Software\Krosna"
+  DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "${PROGID_MD}"
+  DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "${PROGID_MD}"
+  DeleteRegKey HKCU "Software\Classes\${PROGID_MD}"
+  DeleteRegKey HKCU "Software\Classes\Applications\${BINARY}"
   DeleteRegKey HKCU "$UninstallKey"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   RMDir "$INSTDIR"
 SectionEnd

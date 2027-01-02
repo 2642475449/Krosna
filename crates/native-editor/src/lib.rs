@@ -3,6 +3,8 @@
 mod backing;
 mod piece_tree;
 mod recovery;
+#[cfg(windows)]
+mod snapshot;
 use backing::Backing;
 use piece_tree::{Metrics, Piece, Tree};
 use recovery::Journal;
@@ -94,6 +96,8 @@ fn add_pieces(pieces: &mut Vec<Piece>, mut text: &str, mut start: u64, added: bo
     }
 }
 pub struct Document {
+    #[cfg(windows)]
+    syntax: snapshot::History,
     journal: Option<Journal>,
     path: PathBuf,
     original: Backing,
@@ -124,6 +128,8 @@ impl Document {
         let mut pieces = Vec::new();
         add_pieces(&mut pieces, text, 0, false);
         Ok(Self {
+            #[cfg(windows)]
+            syntax: Default::default(),
             journal: None,
             path,
             original,
@@ -226,6 +232,8 @@ impl Document {
             return Err(invalid("File changed while opening; retry"));
         }
         Ok(Self {
+            #[cfg(windows)]
+            syntax: Default::default(),
             journal: None,
             path,
             original,
@@ -491,6 +499,8 @@ impl Document {
             patches,
             revision: self.next_revision,
         };
+        #[cfg(windows)]
+        self.syntax.record(&self.tree, &change);
         change.swap(&mut self.tree, &mut self.revision);
         self.undo.push(change);
         self.next_revision += 1;
@@ -508,6 +518,8 @@ impl Document {
             self.undo.push(c);
             return Err(e);
         }
+        #[cfg(windows)]
+        self.syntax.record(&self.tree, &c);
         let at = c.swap(&mut self.tree, &mut self.revision);
         self.redo.push(c);
         Ok(Some(at))
@@ -523,6 +535,8 @@ impl Document {
             self.redo.push(c);
             return Err(e);
         }
+        #[cfg(windows)]
+        self.syntax.record(&self.tree, &c);
         let at = c.swap(&mut self.tree, &mut self.revision);
         self.undo.push(c);
         Ok(Some(at))

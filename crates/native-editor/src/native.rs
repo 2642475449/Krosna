@@ -15,7 +15,7 @@ mod navigation;
 mod opening;
 mod session;
 mod syntax;
-pub use syntax::Highlighter as SyntaxHighlighter;
+pub use syntax::{Highlighter as SyntaxHighlighter, EDITOR_COLOR_COUNT};
 mod view;
 
 use crate::{Document, RecoveryStatus};
@@ -55,7 +55,7 @@ pub struct NativeConfig {
     pub font_size: f32,
     pub dark: bool,
     pub line: u64,
-    pub colors: [u32; 12],
+    pub colors: [u32; EDITOR_COLOR_COUNT],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -376,6 +376,10 @@ impl Window {
             }
             HIGHLIGHT_READY => self.repaint(hwnd),
             completion::READY => self.finish_suggestions(hwnd)?,
+            WM_SHOWWINDOW if wparam.0 == 0 => {
+                self.view.suspend_syntax();
+                self.session.syntax = Default::default();
+            }
             WM_ERASEBKGND => return Ok(Some(LRESULT(1))),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();

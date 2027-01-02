@@ -1,0 +1,162 @@
+﻿<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Krosna · 项目文件右键菜单</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#e9ecf2;color:#252934;font:14px "Segoe UI","Microsoft YaHei",sans-serif;user-select:none}
+header,footer,.bar,.line,button,.tab{display:flex;align-items:center;gap:9px}
+header,footer{padding:0 15px;height:39px;color:#505a6d;font-size:13px}
+footer{height:28px;font-size:12px}
+svg{width:16px;height:16px;flex:none;color:#5b6577}
+main{display:grid;grid-template-columns:clamp(306px,29vw,400px) 1fr;height:calc(100dvh - 67px);gap:6px;margin:0 7px}
+aside,article{background:#fafbfd;border-radius:10px;overflow:hidden;min-width:0}
+aside{display:flex;flex-direction:column}
+.bar,.tab{height:41px;border-bottom:1px solid #e5e8ee;padding:0 14px;flex:none}
+span{margin-left:auto}
+button{background:none;border:0;color:inherit;font:inherit;padding:5px;border-radius:5px;cursor:pointer}
+button:hover,.line:hover{background:#e9edf4}
+.bar{gap:2px;font-weight:500}
+#tree{flex:1;overflow:auto;padding:6px}
+.line{height:27px;padding:0 10px;border-radius:5px;gap:7px}
+.line b{width:14px;text-align:center;color:#396ea9;font:600 15px Consolas}
+.line svg:first-child{width:12px;color:#8992a2}
+.line.active{background:#e5eafa}
+input{width:80%;font:inherit;border:1px solid #4263eb;border-radius:3px;outline:none}
+.tab{background:#f1f3f7;padding:0}
+.tab div{background:#fff;height:100%;padding:10px 17px;border-right:1px solid #e5e8ee}
+article{background:white}
+pre{font:15px/1.75 Consolas,monospace;counter-reset:ln;margin:18px 0;color:#32384a}
+pre div:before{counter-increment:ln;content:counter(ln);display:inline-block;width:45px;text-align:right;margin-right:23px;color:#929bad}
+em{color:#ae3441;font-style:normal} strong{color:#345abb;font-weight:400}i{color:#277658;font-style:normal}
+#menu{position:fixed;width:min(248px,96vw);padding:5px;background:white;border:1px solid #00000016;border-radius:9px;box-shadow:0 6px 22px #12203922,0 1px 4px #1220390d;max-height:96vh;overflow:auto;font-size:13px}
+#menu button{padding:0 10px;gap:10px;width:100%;height:30px;outline:none}
+#menu button:focus-visible,#menu button:hover:enabled{background:#e7edfc;color:#233e92}
+#menu button:disabled{opacity:.45;cursor:default;background:none}
+small{margin-left:auto;font-size:12px;color:#687387}
+hr{border:none;border-top:1px solid #e6e8ed;margin:4px 6px}
+#status{color:#415578}
+@media(max-width:600px){main{grid-template-columns:1fr}article,footer span{display:none}}
+</style>
+<header><svg viewBox="0 0 24 24" style="width:21px;height:21px"><rect width="24" height="24" rx="6" fill="#4263eb"/><path d="M7 5V19M17 5L10 12L17 19" fill="none" stroke="white" stroke-width="2.4"/></svg>Krosna　 /　 Termflow <span>界面预览</span></header>
+<main><aside><div class="bar" id="bar">项目文件<span></span></div><div id="tree"></div></aside>
+<article><div class="tab"><div><b style="color:#986c09">JS</b>　frame-cache.mjs　 ×</div></div><pre id="code"></pre></article></main>
+<footer id="foot"><div id="status">在文件树空白处右键打开菜单</div><span>Termflow　›　public　›　vendor　›　ppt　›　frame-cache.mjs　　 UTF-8</span></footer>
+<div id="menu" role="menu"></div>
+<script>
+const $=id=>document.getElementById(id), tree=$('tree'), menu=$('menu');
+const paths=[
+'M14 2H5v20h14V7z M14 2v6h5M9 14h6m-3-3v6',
+'M3 5h7l2 3h9v12H3z M9 14h6m-3-3v6',
+'M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4',
+'M3 19V5h7l2 3h8v3M3 19l3-8h16l-3 8z',
+'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
+'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+'M9 9h12v12H9zM15 6V3H3v12h3',
+'M20 9a8 8 0 1 0 0 6M20 4v5h-5',
+'M7 4l5 5 5-5M7 20l5-5 5 5',
+'M9 6l6 6-6 6','M3 5h7l2 3h9v12H3z'];
+const icon=n=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[n]+'"/></svg>';
+const labels=['新建文件…','新建文件夹…','粘贴','在文件资源管理器中打开','在终端中打开','在项目中搜索','复制项目路径','刷新','全部折叠'];
+const folders=['prototypes','public','release-notes','scripts','src','src-tauri'];
+const files=['.gitattributes','.gitignore','AGENTS.md','DESIGN.md','LICENSE','package.json','PRODUCT.md','README.md'];
+function render(){
+ tree.replaceChildren();
+ function row(name,dir,child=false){
+ const r=document.createElement('div');r.className='line';
+ if(child)r.style.paddingLeft='31px';
+ r.innerHTML=dir?icon(9)+icon(10):'<b></b><b>'+ (name.startsWith('.')?'◇':name.endsWith('md')?'#':name.endsWith('json')?'{}':'≡')+'</b>';
+ if(name.startsWith('.')||name.endsWith('json'))r.lastChild.style.color='#c54530';
+ r.append(name);
+ if(name==='LICENSE'){r.style.color='#315edb';r.innerHTML+='<span>M</span>'}
+ tree.append(r);
+ if(dir){
+ const sub=row('index.ts',false,true);sub.style.display='none';
+ r.onclick=()=>{const open=sub.style.display==='none';sub.style.display=open?'flex':'none';r.firstChild.style.transform=open?'rotate(90deg)':''}
+ }else r.onclick=()=>{tree.querySelector('.active')?.classList.remove('active');r.classList.add('active')};
+ return r
+ }
+ folders.forEach(n=>row(n,true));files.forEach(n=>row(n,false))
+}
+render();
+function act(i){
+ menu.hidden=true;
+ if(i<2){
+ render();tree.scrollTop=0;
+ const r=document.createElement('div');r.className='line';r.innerHTML=icon(i)+'<input placeholder="输入名称，回车确认">';
+ tree.prepend(r);const input=r.lastChild;input.focus();
+ input.onblur=()=>r.remove();
+ input.onkeydown=e=>{
+ if(e.key==='Escape')input.blur();
+ const name=input.value.trim();
+ if(e.key==='Enter'&&name){
+ if([...folders,...files].includes(name))return $('status').textContent='名称已存在';
+ (i?folders:files).unshift(name);render();$('status').textContent='预览中已创建 '+name
+ }};
+ }else{
+ if(i>=7)render();
+ $('status').textContent=['','','','模拟打开项目目录','模拟打开终端 · Termflow','模拟搜索 · Termflow','示例路径 D:/Projects/Termflow','已刷新预览','已全部折叠'][i]
+ }
+}
+labels.forEach((label,i)=>{
+ if([2,3,6,7].includes(i))menu.append(document.createElement('hr'));
+ const b=document.createElement('button');b.innerHTML=icon(i)+label+'<small>'+({2:'Ctrl+V',5:'Ctrl+Shift+F'}[i]||'')+'</small>';
+ b.disabled=i===2;b.onclick=()=>act(i);if(i!==8)menu.append(b);
+ if([0,1,7,8].includes(i)){const t=b.cloneNode(false);t.innerHTML=icon(i);t.title=label;t.onclick=b.onclick;$('bar').append(t)}
+});
+function show(x,y){
+ menu.hidden=false;
+ const w=menu.offsetWidth,h=menu.offsetHeight;
+ menu.style.left=Math.max(4,Math.min(innerWidth-w-5,x))+'px';
+ menu.style.top=Math.max(4,Math.min(innerHeight-h-5,y+h>innerHeight&&y>=h?y-h:y))+'px'
+}
+function preview(){show(Math.min(tree.clientWidth*.47,innerWidth-menu.offsetWidth-12),Math.min(tree.lastChild.getBoundingClientRect().bottom+22,innerHeight-menu.offsetHeight-48))}
+document.oncontextmenu=e=>{
+ if(e.target.closest('aside,#menu')){
+ e.preventDefault();
+ if(e.target.closest('.line')){menu.hidden=true;$('status').textContent='请在最后一行下方的空白区域右键';return}
+ show(e.clientX,e.clientY)
+ }};
+document.onpointerdown=e=>{if(!menu.contains(e.target))menu.hidden=true};
+document.onkeydown=e=>{
+ if(menu.hidden)return;
+ if(e.key==='Escape')menu.hidden=true;
+ if(['ArrowDown','ArrowUp'].includes(e.key)){
+ e.preventDefault();const bs=[...menu.querySelectorAll('button:enabled')],i=bs.indexOf(document.activeElement);
+ bs[(i+(e.key==='ArrowDown'?1:i<0?0:-1)+bs.length)%bs.length].focus()
+ }};
+window.onresize=()=>{if(!menu.hidden)preview()};
+$('code').innerHTML=`const DEFAULT_LIMIT = 48
+const FRAME_TTL = 30_000
+
+export function createFrameCache(limit = DEFAULT_LIMIT) {
+  const frames = new Map()
+
+  function read(key) {
+    const entry = frames.get(key)
+    if (!entry) return null
+
+    if (Date.now() - entry.time > FRAME_TTL) {
+      frames.delete(key)
+      return null
+    }
+
+    return entry.frame
+  }
+
+  function write(key, frame) {
+    if (frames.size >= limit) {
+      const oldest = frames.keys().next().value
+      frames.delete(oldest)
+    }
+
+    frames.set(key, {
+      frame,
+      time: Date.now()
+    })
+  }
+
+  return { read, write }
+}`.replace(/\b(const|export|function|new|if|return|null)\b/g,'<em>$1</em>').replace(/\w+(?=\()/g,'<strong>$&</strong>').replace(/\d[\d_]*/g,'<i>$&</i>').split('\n').map(s=>'<div>'+s+'</div>').join('');
+preview()
+</script></html>

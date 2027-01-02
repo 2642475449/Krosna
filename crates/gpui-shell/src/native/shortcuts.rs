@@ -133,7 +133,7 @@ impl Bindings {
     pub(super) fn search_key(&self) -> &str {
         self.get(SEARCH)
     }
-    fn get(&self, id: &str) -> &str {
+    pub(super) fn get(&self, id: &str) -> &str {
         self.values
             .get(id)
             .map(String::as_str)

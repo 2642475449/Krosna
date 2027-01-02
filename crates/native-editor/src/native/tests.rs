@@ -32,7 +32,7 @@ pub(super) fn test_window(
         hide_numbers: false,
         font_size: 14.,
         dark: false,
-        colors: [0xabcdef; 12],
+        colors: [0xabcdef; crate::native::EDITOR_COLOR_COUNT],
     };
     let mut view = View::new(hwnd, &config, &session)?;
     view.paint(&mut session, false)?;
@@ -271,7 +271,7 @@ fn hidden_hwnd_directwrite_hit_test_and_direct2d_paint() -> Result<()> {
         font_size: 14.,
         dark: true,
         line: 1,
-        colors: [0xefece9; 12],
+        colors: [0xefece9; crate::native::EDITOR_COLOR_COUNT],
     };
     unsafe {
         let hwnd = CreateWindowExW(
@@ -331,7 +331,7 @@ fn benchmark_viewport() -> Result<()> {
         font_size: 14.,
         dark: true,
         line: 1,
-        colors: [0xefece9; 12],
+        colors: [0xefece9; crate::native::EDITOR_COLOR_COUNT],
     };
     for pass in 1..=2 {
         let start = Instant::now();
@@ -508,7 +508,7 @@ fn embedded_editor_is_a_hidden_child_and_obeys_host_commands() -> Result<()> {
         font_size: 14.,
         dark: true,
         line: 1,
-        colors: [0x77ccbb; 12],
+        colors: [0x77ccbb; crate::native::EDITOR_COLOR_COUNT],
     };
     let (tx, rx) = channel();
     let initial = config.clone();
@@ -721,7 +721,7 @@ fn java_completion_folding_multiple_selection_and_undo_share_one_document() -> R
         ligatures: false,
         recovery: false,
         line: 1,
-        colors: [0x445566; 12],
+        colors: [0x445566; crate::native::EDITOR_COLOR_COUNT],
     };
     let hwnd = unsafe {
         CreateWindowExW(

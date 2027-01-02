@@ -362,7 +362,7 @@ impl Workbench {
         cx.notify();
     }
     pub(super) fn flush(&mut self) -> bool {
-        if !self.dirty {
+        if self.standalone || !self.dirty {
             return true;
         }
         match self.database.save(&mut self.project) {

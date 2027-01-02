@@ -84,7 +84,11 @@ pub enum EmbeddedAction {
     MarkdownSnapshot,
     MarkdownScrollTo(u64),
     MarkdownInsert(String),
-    MarkdownToggle { offset: u64, checked: bool, expected: String },
+    MarkdownToggle {
+        offset: u64,
+        checked: bool,
+        expected: String,
+    },
     BlamePatch {
         line: u64,
         hash: String,
@@ -118,7 +122,10 @@ pub enum EmbeddedEvent {
     MarkdownRevision(u64),
     MarkdownPasteImage,
     MarkdownViewport(u64),
-    MarkdownSnapshot { revision: u64, text: String },
+    MarkdownSnapshot {
+        revision: u64,
+        text: String,
+    },
     DiffAction {
         index: usize,
         action: String,
@@ -296,8 +303,14 @@ impl Window {
         let connection = &mut self.embedded;
         let doc = &mut self.session.doc;
         let (line, column) = doc.position_utf16(self.session.head)?;
-        if !self.loading && doc.path().extension().and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+        if !self.loading
+            && doc
+                .path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+                })
         {
             let revision = doc.revision();
             if connection.markdown_revision.replace(revision) != Some(revision) {
@@ -413,6 +426,8 @@ impl Window {
             } => {
                 let visible = visible && width > 0 && height > 0;
                 if !visible {
+                    self.view.suspend_syntax();
+                    self.session.syntax = Default::default();
                     self.view.fold_hover_y = None;
                 }
                 if visible {
@@ -461,9 +476,15 @@ impl Window {
                     self.changed(hwnd)?;
                 }
             }
-            EmbeddedAction::MarkdownToggle { offset, checked, expected } => {
+            EmbeddedAction::MarkdownToggle {
+                offset,
+                checked,
+                expected,
+            } => {
                 let doc = &mut self.session.doc;
-                if !self.loading && !doc.read_only && doc.len() == expected.len() as u64
+                if !self.loading
+                    && !doc.read_only
+                    && doc.len() == expected.len() as u64
                     && doc.read_text(0, expected.len())? == expected
                 {
                     let marker = doc.read_text(offset, 1)?;
@@ -478,7 +499,9 @@ impl Window {
             EmbeddedAction::MarkdownScrollTo(line) => {
                 if self.embedded.markdown_revision.is_some() {
                     self.view.markdown_scroll_to(&self.session, line);
-                    self.embedded.markdown_viewport.set(Some(self.view.markdown_top()));
+                    self.embedded
+                        .markdown_viewport
+                        .set(Some(self.view.markdown_top()));
                     self.repaint(hwnd);
                 }
             }

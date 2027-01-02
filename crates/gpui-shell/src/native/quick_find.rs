@@ -660,7 +660,9 @@ fn split_query(input: &str) -> (&str, Option<usize>) {
 
 impl Workbench {
     pub(super) fn record_recent_file(&mut self, path: &Path) {
-        if !is_under_root(&self.project.root, path) || is_under_ignored_dir(&self.project.root, path)
+        if self.standalone
+            || !is_under_root(&self.project.root, path)
+            || is_under_ignored_dir(&self.project.root, path)
         {
             return;
         }

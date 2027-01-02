@@ -316,7 +316,7 @@ pub(super) fn quit_all(cx: &mut App) {
                 }
                 if let Some(last) = views.iter().find(|v| Some(v.entity_id()) == restore) {
                     let this = last.read(cx);
-                    if this.database.remember_closed(&this.project.root).is_err() {
+                    if !this.standalone && this.database.remember_closed(&this.project.root).is_err() {
                         abort(last.entity_id(), "exitSaveFailed", cx);
                         return true;
                     }

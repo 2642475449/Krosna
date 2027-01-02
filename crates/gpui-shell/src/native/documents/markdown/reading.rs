@@ -114,29 +114,11 @@ pub(super) fn index_anchors(blocks: &mut [Block]) {
 }
 
 pub(super) fn highlight(language: &str, text: &str) -> Vec<(Range<usize>, u8)> {
-    let extension = match language.to_ascii_lowercase().as_str() {
-        "rust" | "rs" => "rs",
-        "javascript" | "js" | "jsx" => "js",
-        "typescript" | "ts" => "ts",
-        "python" | "py" => "py",
-        "c++" | "cpp" | "cxx" => "cpp",
-        "html" | "xml" | "svg" => "xml",
-        "yaml" | "yml" => "yaml",
-        "java" => "java",
-        "go" => "go",
-        "json" => "json",
-        "c" => "c",
-        "tsx" => "tsx",
-        _ => return Vec::new(),
-    };
-    krosna_native_editor::native::SyntaxHighlighter::new(
-        &Path::new("snippet").with_extension(extension),
-    )
-    .spans_bytes(text)
+    krosna_native_editor::native::SyntaxHighlighter::fenced(language, text)
 }
 
 pub(super) fn syntax_color(t: crate::style::Theme, kind: u8) -> gpui::Hsla {
-    gpui::rgb(t.editor[usize::from(kind).min(6)]).into()
+    gpui::rgb(t.editor[usize::from(kind)]).into()
 }
 
 impl Workbench {

@@ -2,6 +2,7 @@
 //! on any character boundary without touching either backing file.
 use super::CHUNK;
 use std::ops::{Add, Range, Sub};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Metrics {
@@ -56,9 +57,10 @@ pub(super) struct Piece {
     pub size: Metrics,
 }
 
-#[derive(Default)]
-pub(super) struct Tree(Option<Box<Node>>);
+#[derive(Clone, Default)]
+pub(super) struct Tree(Option<Arc<Node>>);
 
+#[derive(Clone)]
 struct Node {
     piece: Piece,
     left: Tree,
@@ -74,42 +76,42 @@ impl Node {
         self.height = 1 + self.left.height().max(self.right.height());
         self.count = 1 + self.left.count() + self.right.count();
     }
-    fn rotate_left(mut self: Box<Self>) -> Box<Self> {
-        let mut r = self.right.0.take().unwrap();
+    fn rotate_left(mut self) -> Self {
+        let mut r = Arc::unwrap_or_clone(self.right.0.take().unwrap());
         self.right = r.left;
         self.update();
-        r.left = Tree(Some(self));
+        r.left = Tree(Some(Arc::new(self)));
         r.update();
         r
     }
-    fn rotate_right(mut self: Box<Self>) -> Box<Self> {
-        let mut l = self.left.0.take().unwrap();
+    fn rotate_right(mut self) -> Self {
+        let mut l = Arc::unwrap_or_clone(self.left.0.take().unwrap());
         self.left = l.right;
         self.update();
-        l.right = Tree(Some(self));
+        l.right = Tree(Some(Arc::new(self)));
         l.update();
         l
     }
-    fn balance(mut self: Box<Self>) -> Tree {
+    fn balance(mut self) -> Tree {
         self.update();
         if self.left.height() > self.right.height() + 1 {
-            let l = self.left.0.take().unwrap();
-            self.left = Tree(Some(if l.right.height() > l.left.height() {
+            let l = Arc::unwrap_or_clone(self.left.0.take().unwrap());
+            self.left = Tree(Some(Arc::new(if l.right.height() > l.left.height() {
                 l.rotate_left()
             } else {
                 l
-            }));
+            })));
             self = self.rotate_right();
         } else if self.right.height() > self.left.height() + 1 {
-            let r = self.right.0.take().unwrap();
-            self.right = Tree(Some(if r.left.height() > r.right.height() {
+            let r = Arc::unwrap_or_clone(self.right.0.take().unwrap());
+            self.right = Tree(Some(Arc::new(if r.left.height() > r.right.height() {
                 r.rotate_right()
             } else {
                 r
-            }));
+            })));
             self = self.rotate_left();
         }
-        Tree(Some(self))
+        Tree(Some(Arc::new(self)))
     }
 }
 
@@ -158,28 +160,28 @@ impl Tree {
     // heights differ by much more than a single AVL rotation can repair.
     fn join(left: Self, piece: Piece, right: Self) -> Self {
         if left.height() > right.height() + 1 {
-            let mut n = left.0.unwrap();
+            let mut n = Arc::unwrap_or_clone(left.0.unwrap());
             n.right = Self::join(n.right, piece, right);
             n.balance()
         } else if right.height() > left.height() + 1 {
-            let mut n = right.0.unwrap();
+            let mut n = Arc::unwrap_or_clone(right.0.unwrap());
             n.left = Self::join(left, piece, n.left);
             n.balance()
         } else {
-            let mut n = Box::new(Node {
+            let mut n = Node {
                 piece,
                 left,
                 right,
                 total: Metrics::default(),
                 height: 1,
                 count: 1,
-            });
+            };
             n.update();
-            Self(Some(n))
+            Self(Some(Arc::new(n)))
         }
     }
     fn pop_last(self) -> (Self, Piece) {
-        let mut n = self.0.unwrap();
+        let mut n = Arc::unwrap_or_clone(self.0.unwrap());
         if n.right.0.is_none() {
             return (n.left, n.piece);
         }
@@ -215,7 +217,7 @@ impl Tree {
         if at.bytes == self.total().bytes {
             return (self, Self::default());
         }
-        let n = self.0.unwrap();
+        let n = Arc::unwrap_or_clone(self.0.unwrap());
         let start = n.left.total();
         let end = start + n.piece.size;
         if at.bytes <= start.bytes {

@@ -231,6 +231,7 @@ fn symbol_svg(key: &str, side: f32, pixels: u32) -> String {
         "branch-star" => r#"<path d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5L7 14.5l-5-5 7-1Z"/>"#,
         "branch-starred" => r#"<path fill="currentColor" d="m12 2 3 6.5 7 1-5 5 1.2 7L12 18l-6.2 3.5L7 14.5l-5-5 7-1Z"/>"#,
         "branch-tag" => r#"<path d="M3 3h10l9 9-10 10-9-9Z"/><circle cx="8" cy="8" r="1.5"/>"#,
+        "root-terminal" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>"#,
         "search" => r#"<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>"#,
         "md-source" => r#"<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>"#,
         "split" => {
@@ -1224,6 +1225,12 @@ impl Workbench {
                         );
                     }
                     for (key, icon) in group {
+                        let disabled = key == "paste" && self.chrome.file_clip.is_none();
+                        let hint = match key {
+                            "searchProject" => self.bindings.get("globalTextSearch"),
+                            "paste" => "Ctrl+V",
+                            _ => "",
+                        };
                         let danger = key == "delete";
                         let is_copy_path = key == "copyPath";
                         if is_copy_path {
@@ -1249,6 +1256,9 @@ impl Workbench {
                                     .child(symbol(icon, 16.)),
                             )
                             .child(div().flex_1().truncate().child(self.t(key)))
+                            .when(!hint.is_empty(), |d| {
+                                d.child(div().text_size(px(11.)).text_color(t.muted).child(hint.to_owned()))
+                            })
                             .when(is_copy_path, |d| {
                                 d.child(
                                     div()
@@ -1267,7 +1277,9 @@ impl Workbench {
                                     cx.notify();
                                 }
                             }));
-                        if is_copy_path {
+                        if disabled {
+                            item_el = item_el.opacity(0.45).cursor_default();
+                        } else if is_copy_path {
                             item_el = item_el.on_click(cx.listener(|this, _, _, cx| {
                                 this.chrome.file_copy_submenu = true;
                                 cx.notify();
@@ -1423,7 +1435,9 @@ impl Workbench {
             Popup::Session(id) => self.session_keys(id),
             Popup::Tab(pane, tab) => self.tab_keys(pane, tab, cx),
             Popup::File if sub => COPY_KEYS.map(Some).to_vec(),
-            Popup::File => group_keys(self.file_menu_groups(), |_| true),
+            Popup::File => group_keys(self.file_menu_groups(), |key| {
+                key != "paste" || self.chrome.file_clip.is_some()
+            }),
             Popup::GitMore | Popup::GitActions => self.git_menu_keys(kind, cx),
             Popup::GitFile => {
                 let busy = self.tools.git_busy;
@@ -1489,7 +1503,20 @@ impl Workbench {
             }
             "gitFileHistory" => self.open_file_history(target, cx),
             "openInAssociatedApp" => cx.open_with_system(&target),
+            "openInFileManager" if target == self.project.root => cx.open_with_system(&target),
             "openInFileManager" => cx.reveal_path(&target),
+            "searchProject" => self.action(Command::Search, cx),
+            "refresh" => self.navigate(self.project.dir.clone(), cx),
+            "copyProjectPath" => self.copy_path(&target, cx),
+            "openRootTerminal" => {
+                let agent = match self.agent_panel.default_agent().unwrap_or(self.project.preferences.agent) {
+                    Agent::Cmd => Agent::Cmd,
+                    _ => Agent::PowerShell,
+                };
+                let id = self.project.model.create_session(agent, target);
+                self.launch_new(id, cx);
+                self.changed(cx);
+            }
             "copyRelativePath" | "copyAbsolutePath" => {
                 let path = if key == "copyRelativePath" {
                     target.strip_prefix(&self.project.root).unwrap_or(&target)
@@ -1607,6 +1634,19 @@ fn file_menu_sections(
     folder: bool,
     has_clip: bool,
 ) -> Vec<Vec<(&'static str, &'static str)>> {
+    if is_root {
+        return vec![
+            vec![("createFile", "file-plus"), ("createFolder", "create-folder")],
+            vec![("paste", "paste")],
+            vec![
+                ("openInFileManager", "open-folder"),
+                ("openRootTerminal", "root-terminal"),
+                ("searchProject", "search"),
+            ],
+            vec![("copyProjectPath", "copy")],
+            vec![("refresh", "reload")],
+        ];
+    }
     let raw: [&[(&'static str, &'static str)]; 3] = [
         &[("createFile", "file-plus"), ("createFolder", "create-folder")],
         &[
@@ -1626,8 +1666,7 @@ fn file_menu_sections(
                 .iter()
                 .copied()
                 .filter(|(key, _)| {
-                    if (is_root && matches!(*key, "cut" | "copy" | "delete" | "rename"))
-                        || (*key == "paste" && !has_clip)
+                    if *key == "paste" && !has_clip
                     {
                         return false;
                     }
@@ -1721,12 +1760,13 @@ mod tests {
         let root_no_clip = file_menu_sections(true, true, false);
         assert_eq!(
             root_no_clip.iter().map(Vec::len).collect::<Vec<_>>(),
-            [2, 2]
+            [2, 1, 3, 1, 1]
         );
+        assert_eq!(root_no_clip, file_menu_sections(true, true, true));
         assert!(root_no_clip
             .iter()
             .flatten()
-            .all(|(k, _)| !matches!(*k, "cut" | "copy" | "delete" | "rename" | "paste")));
+            .all(|(k, _)| !matches!(*k, "cut" | "copy" | "delete" | "rename" | "collapseTree")));
 
         let (right_x, right_y) = file_copy_submenu_rect(100., 232., 300., 160., 72., 1280., 720.);
         assert_eq!((right_x, right_y), (331., 295.));
@@ -1739,6 +1779,7 @@ mod tests {
                 .iter()
                 .flatten()
                 .map(|(k, _)| *k)
+                .chain(root_no_clip.iter().flatten().map(|(k, _)| *k))
                 .chain(["copyRelativePath", "copyAbsolutePath"])
             {
                 assert!(

@@ -17,6 +17,21 @@ pub(in crate::native) fn tags(text: &str) -> Vec<Tag> {
     out
 }
 
+pub(super) fn spans_bytes(text: &str) -> Vec<(Range<usize>, u8)> {
+    let mut out = Vec::new();
+    scan::<true>(
+        text,
+        |_| {},
+        |r, color| {
+            if !r.is_empty() {
+                out.push((r, color as u8));
+            }
+        },
+    );
+    out
+}
+
+#[cfg(test)]
 pub(super) fn spans(text: &str) -> Vec<super::Span> {
     let mut out = Vec::new();
     let (mut byte, mut units) = (0, 0);
@@ -86,12 +101,20 @@ fn value(s: &str, r: Range<usize>, quoted: bool, emit: &mut impl FnMut(Range<usi
     let text = &s[r.clone()];
     if !quoted {
         let v = text.trim();
-        if matches!(v, "true" | "false")
+        let boolean = matches!(v, "true" | "false");
+        if boolean
             || (v.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
                 && v.parse::<f64>().is_ok())
         {
             let start = at + text.len() - text.trim_start().len();
-            emit(start..start + v.len(), 2);
+            emit(
+                start..start + v.len(),
+                if boolean {
+                    super::Token::Builtin
+                } else {
+                    super::Token::Number
+                } as usize,
+            );
             return;
         }
     }
@@ -158,7 +181,7 @@ fn scan<const HIGHLIGHT: bool>(
         if name.is_empty() {
             continue;
         }
-        emit(name.clone(), 0);
+        emit(name.clone(), super::Token::Tag as usize);
         i = name.end;
         while i < b.len() {
             match b[i] {
@@ -246,14 +269,14 @@ mod tests {
             .collect();
         for (value, color) in [
             ("</", 9),
-            ("version", 0),
+            ("version", super::super::Token::Tag as usize),
             ("prefix", 5),
             ("\"x\"", 1),
             ("${base}", 3),
             ("/path'", 1),
             ("${project.version}", 3),
             ("42", 2),
-            ("true", 2),
+            ("true", super::super::Token::Builtin as usize),
             ("<!-- 注释 -->", 6),
         ] {
             assert!(

@@ -655,6 +655,8 @@
     "rename": "名前を変更",
     "copyPath": "パスをコピー",
     "paste": "貼り付け",
+    "openRootTerminal": "ターミナルで開く",
+    "searchProject": "プロジェクト内を検索",
     "openInFileManager": "ファイルマネージャーで開く",
     "openInAssociatedApp": "関連付けられたアプリで開く",
     "openInExplorer": "サイドバーで表示",

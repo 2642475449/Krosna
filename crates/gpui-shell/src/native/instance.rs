@@ -79,8 +79,8 @@ fn start(dir: &Path, path: Option<&Path>) -> io::Result<Option<Primary>> {
                     }
                     if submitted.as_ref().is_none_or(|(prev, _)| prev != &info) {
                         let path = path.map(dunce::canonicalize).transpose()?;
-                        if path.as_ref().is_some_and(|p| !p.is_dir()) {
-                            return Err(io::ErrorKind::NotADirectory.into());
+                        if path.as_ref().is_some_and(|p| !p.is_dir() && !p.is_file()) {
+                            return Err(io::ErrorKind::NotFound.into());
                         }
                         if let Ok(pid) = pid.parse::<u32>() {
                             unsafe {
@@ -125,7 +125,10 @@ impl Primary {
                 continue;
             };
             if let Ok(path) = serde_json::from_slice::<Option<PathBuf>>(&data) {
-                if path.as_ref().is_none_or(|p| p.is_absolute() && p.is_dir()) {
+                if path
+                    .as_ref()
+                    .is_none_or(|p| p.is_absolute() && (p.is_dir() || p.is_file()))
+                {
                     deliver(path);
                 }
             }
@@ -149,13 +152,17 @@ fn separate_process_forwards_once_and_releases_lock() {
     const CHILD: &str = "KROSNA_TEST_INSTANCE_CHILD";
     if let Some(dir) = std::env::var_os(CHILD) {
         let root = PathBuf::from(dir);
+        let note = root.join("note.md");
         assert!(start(&root, Some(Path::new(".")))
-            .expect("forward")
+            .expect("forward dir")
             .is_none());
+        assert!(start(&root, Some(&note)).expect("forward file").is_none());
         assert!(start(&root, None).expect("activate").is_none());
         return;
     }
     let dir = tempfile::tempdir().expect("temp");
+    let note = dir.path().join("note.md");
+    fs::write(&note, "# hello").expect("note");
     let primary = start(dir.path(), None).expect("start").expect("primary");
     let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
@@ -176,7 +183,11 @@ fn separate_process_forwards_once_and_releases_lock() {
     assert!(child.wait().expect("child").success());
     assert_eq!(
         requests,
-        vec![Some(dunce::canonicalize(dir.path()).expect("path")), None]
+        vec![
+            Some(dunce::canonicalize(dir.path()).expect("path")),
+            Some(dunce::canonicalize(&note).expect("note path")),
+            None,
+        ]
     );
     drop(primary);
     assert!(start(dir.path(), None).expect("restart").is_some());

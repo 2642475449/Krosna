@@ -68,16 +68,21 @@ impl Scope {
         }
         self.names = None;
         self.guide = None;
-        if self.window.as_ref().is_none_or(|w| !w.covers(s)) {
-            self.window = Some(Window::parse(s)?);
-        }
-        let window = self.window.as_ref().unwrap();
-        let base = window.base;
-        let source = &window.source;
+        let parsed = s.parsed();
+        let (base, source, pairs) = if let Some(xml) = parsed.as_ref().and_then(|p| p.xml.as_ref())
+        {
+            (0, &xml.source, &xml.pairs)
+        } else {
+            if self.window.as_ref().is_none_or(|w| !w.covers(s)) {
+                self.window = Some(Window::parse(s)?);
+            }
+            let window = self.window.as_ref().unwrap();
+            (window.base, &window.source, &window.pairs)
+        };
         let head = (s.head - base) as usize;
         // Closing offsets are ordered, so the innermost match comes first.
-        let first = window.pairs.partition_point(|(_, close)| close.end < head);
-        for (open, tag) in &window.pairs[first..] {
+        let first = pairs.partition_point(|(_, close)| close.end < head);
+        for (open, tag) in &pairs[first..] {
             if open.start > head {
                 continue;
             }
