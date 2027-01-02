@@ -1,6 +1,6 @@
 ---
 name: krosna-github-release
-description: Prepare, publish, and verify Krosna releases and signed Tauri updates on GitHub Releases and the China mirror. Use when changing a release version, creating or repairing a Krosna GitHub Release, updating the updater manifest, investigating an update check, or modifying the release workflow.
+description: Prepare, publish, and verify native GPUI releases and signed Krosna updates on GitHub Releases and the China mirror. Use when changing a release version, creating or repairing a Krosna GitHub Release, updating the updater manifest, investigating an update check, or modifying the release workflow.
 ---
 
 # Krosna GitHub Release
@@ -9,11 +9,11 @@ Build and sign each release once. Publish the original installer, signature and 
 
 ## Release contract
 
-- Keep `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` on the identical SemVer version. Keep the Krosna package entry in `src-tauri/Cargo.lock` in sync.
+- Keep `package.json` and `crates/gpui-shell/Cargo.toml` on the same stable version. Keep the `krosna-gpui` entry in `crates/gpui-shell/Cargo.lock` in sync.
 - Publish the signed Windows NSIS installer and its `.sig` file as assets of the matching `v<version>` GitHub Release.
 - Generate and upload `latest.json` to that same release.
 - Publish substantive, user-facing Release notes that explain what was added or upgraded and what was fixed. The automatically generated `Full Changelog` link alone is not an acceptable release description.
-- Keep both updater endpoints in `src-tauri/tauri.conf.json` (`https://github.com/2642475449/Krosna/releases/latest/download/latest.json` and `https://termflow.jianglan.online/latest.json`).
+- Keep both updater endpoints in `crates/gpui-shell/src/native/quick_settings.rs` (`https://github.com/2642475449/Krosna/releases/latest/download/latest.json` and `https://termflow.jianglan.online/latest.json`).
 - Each manifest must name its own host's immutable artifact. GitHub serves `/2642475449/Krosna/releases/download/v<version>/Krosna_<version>_x64-setup.exe` and the China mirror serves `/releases/Termflow_<version>_x64-setup.exe`. Both manifests carry the same signature, version and notes.
 
 ## Prepare a release
@@ -23,7 +23,7 @@ Build and sign each release once. Publish the original installer, signature and 
 3. Update the version files and lockfile entry, then confirm they match the planned `v<version>` tag. Keep the release preparation commit scoped to those files and the release notes unless the task requires a separate fix.
 4. Draft `release-notes/v<version>.md` from the complete diff and commit range between the previous published release tag and the planned tag. Verify important claims against the implementation.
 5. Run the relevant tests and the Windows packaging preflight below on the intended release contents. Inspect the staged diff before committing and confirm that the tag points to the tested source.
-6. In the standard tag-triggered workflow, GitHub Actions supplies `TAURI_SIGNING_PRIVATE_KEY`, signs the installer, and runs `pnpm update:manifest --notes-file release-notes/v<version>.md` using the resulting signature. For an authorized manual publication, run the same manifest command after the signed build. Verify the version, signature, GitHub installer URL, and curated notes in the resulting `latest.json`.
+6. In the standard tag-triggered workflow, GitHub Actions supplies `TAURI_SIGNING_PRIVATE_KEY`, signs the installer, and runs `node scripts/release-assets.mjs manifest v<version>` using the resulting signature. For an authorized manual publication, run the same manifest command after the signed build. Verify the version, signature, GitHub installer URL, and curated notes in the resulting `latest.json`.
 
 ## Release notes
 
@@ -37,11 +37,10 @@ Build and sign each release once. Publish the original installer, signature and 
 
 ## Windows packaging preflight
 
-- Do not treat `pnpm build`, TypeScript checks, or unit tests as proof that a Tauri release can be packaged. Before creating the release tag, complete a local Windows `pnpm tauri build` (a no-sign local preflight is acceptable); require it to produce the NSIS installer successfully.
-- Re-run this full preflight whenever frontend dependencies that ship assets are added or upgraded, especially document, PDF, Office, font, WASM, or worker packages.
-- Preserve the Vite/Rollup asset naming invariant in `vite.config.ts`: use `assets/[name]-[hash][extname]`. Do not replace `[extname]` with `.[ext]` or another pattern that always inserts a dot.
-- Some third-party packages ship extensionless files such as `LICENSE` and `NOTICE`. With a `.[ext]` suffix, Rollup can reference them as `LICENSE-<hash>.` or `NOTICE-<hash>.`. Windows cannot reliably address paths ending in a dot, so `tauri::generate_context!` then fails while embedding `dist`, even though the ordinary Vite build succeeded.
-- If the build reports `failed to read asset ... because file not found`, inspect the complete path first. A basename ending in `.` is this asset-naming failure; correct the Rollup naming rule, rebuild `dist`, and repeat the full Tauri packaging preflight before tagging. Do not work around it by deleting the dependency license asset.
+- Run `node --test scripts/release-assets.test.mjs`, `cargo +1.100.1 test --locked --manifest-path crates/gpui-shell/Cargo.toml --no-default-features --bin krosna-native` and `pnpm package:gpui`. Confirm the NSIS installer, standalone executable and checksums under `output/release-v<version>-win-x64/`. Local preflight files are unsigned.
+- To prepare and publish together after authorization, start with a clean main branch except for the new notes file and run `pnpm release <version>`. It updates the three version files, checks notes, runs preflight, commits, tags and pushes atomically. For a manually staged release check `node scripts/release-assets.mjs check v<version>` before committing.
+- GitHub Actions tests a passive upgrade on a temporary installation before signing. The installer must continue to accept the previous client's passive upgrade and restart switches. Only the updater signer uses the Tauri CLI.
+- Verify a downloaded installer with `cargo +1.100.1 run --locked --manifest-path scripts/verify-update/Cargo.toml -- <installer> <installer.sig>`. The verifier uses the public key embedded in the previous client.
 
 ## Publish and verify
 
@@ -60,7 +59,7 @@ Build and sign each release once. Publish the original installer, signature and 
 
 ## Diagnose update checks
 
-- A green “already up to date” message means Tauri `check()` found no version greater than the app's embedded version; it is not proof that the repository's newest tag was consulted.
+- The native client reads the version from the first usable manifest. It reports availability only. Test download and installation separately for older Tauri clients.
 - Inspect the exact installed build's endpoints, its proxy mode and the public manifests. A shell process and the installed desktop process can inherit different environment proxies.
 - Krosna 1.8.36 and 1.8.37 embed only the GitHub endpoint. When GitHub cannot be reached, those versions can bootstrap by manually installing the new signed package from the China mirror. Older Termflow clients can still read their original mirror manifest.
 - Treat an updater error separately from “already up to date”; report the actual failure rather than converting it into a success message.

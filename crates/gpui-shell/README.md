@@ -70,20 +70,17 @@ GPUI 预览跳过 `voice-overlay` 和 `voice-worker` 两个 WebView。所有项�
 
 运行 `pnpm preview:gpui-voice` 可以单独查看模拟的权限等待、录音波形、实时字幕、转写和错误提示。演示约 11 秒后自动关闭，不启动工作台，不访问麦克风，也不会发送语音数据。该命令使用固定测试数据和浅色主题。实际录音需要在完整预览里验证快捷键、输入焦点、主题和文字回填。
 
-## Windows x64 试用包
+## Windows x64 打包与发布
 
-在仓库根目录运行 `pnpm package:gpui`。命令构建前端和 GPUI Release 程序，优先使用 Tauri 缓存的 NSIS，其次使用 PATH 中的 `makensis.exe`。产物写入 `output/release-v<版本号>-gpui-win-x64/`。
+在仓库根目录运行 `pnpm package:gpui` 构建原生程序和 NSIS 安装包。打包脚本优先使用本机缓存的 NSIS，其次使用 PATH 中的 `makensis.exe`。产物写入 `output/release-v<版本号>-win-x64/`。
 
-- 双击 `Krosna-GPUI.exe` 可直接试用，也可在命令行传入项目目录。两种包都使用系统的 WebView2 Runtime 和 Visual C++ x64 运行库。
-- `Krosna-GPUI-<版本号>-x64-Setup.exe` 默认安装到当前用户的应用目录，可在目录页查看所需空间并选择其他盘。安装器会在目标盘暂存程序，写入成功后再替换原文件。安装后从开始菜单打开 Krosna GPUI Preview。可从 Windows 已安装的应用中单独卸载，保留试用数据。
-- 两种方式启动同一试用版，共用配置和单实例。安装前请退出直接运行的试用版，隐藏到托盘仍会保留进程。本地构建不签名，试用包不从正式版渠道更新。
-- `SHA256SUMS.txt` 包含两份程序的校验值。
+- `Krosna.exe` 可直接运行。`Krosna_<版本号>_x64-setup.exe` 安装到当前用户目录，支持更新旧版。两份文件的 SHA-256 校验值见 `SHA256SUMS.txt`。
+- 本地打包不签名。正式发布前，在 main 分支准备 `release-notes/v<版本号>.md`，写明新增与升级、问题修复及版本对比链接。确认发布范围后执行 `pnpm release <版本号>`。命令会更新版本、运行测试、打包、提交并推送分支和标签。
+- GitHub Actions 验证旧版安装路径，签名并验签后发布安装包、独立程序、校验值、签名及 `latest.json`。服务器同步任务复用 GitHub 安装包及签名。仅需重试同步时，在 main 上手动运行 Release Krosna 工作流，输入当前最新公开标签。
 
-## 数据和回退
+## 工作区数据迁移
 
-开发预览使用 `com.krosna.gpui`，试用包使用 `com.krosna.gpui.preview`。两者分别存放数据库、WebView 存储和 CLI 文件。首次启动只读导入正式版的外观、语言、引导完成状态及键盘偏好，不复制会话、任务、凭据、权限和项目历史。项目目录、文件、Git 仓库和本机 CLI 仍是真实资源。在两个版本同时编辑同一文件时留意保存冲突。
-
-退出实验版即可回到原来的 Krosna。切换预览构建前请退出旧预览实例，隐藏到托盘仍会保留旧进程。常规开发仍然使用 `pnpm tauri dev`。未更改正式安装入口或升级渠道。
+原生工作区使用 `%LOCALAPPDATA%\com.krosna.gpui.native\workspace.sqlite3`。升级前请保存工作并退出程序。要导入旧版项目，请从其他项目进入「设置 → 数据与隐私 → 旧版数据迁移」，扫描并选择项目。旧版数据库保持只读，项目再次保存前可撤销导入。
 
 ## 验证
 

@@ -1,14 +1,18 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { checkRelease, releaseFiles } from "./release-assets.mjs";
 
 const PROJECT_ROOT = resolve(import.meta.dirname, "..");
 const version = process.argv[2]?.replace(/^v/, "");
 
-if (!version || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
-  console.error("Usage: pnpm release <version>  (example: pnpm release 1.8.41)");
+if (!version || process.argv.length !== 3) {
+  console.error("Usage: pnpm release <version>  (example: pnpm release 1.9.0)");
   process.exit(1);
 }
+const tag = `v${version}`;
+releaseFiles(tag);
+const notes = `release-notes/${tag}.md`;
 
 function git(args, { capture = false } = {}) {
   const result = spawnSync("git", args, {
@@ -25,14 +29,20 @@ function git(args, { capture = false } = {}) {
   return (result.stdout ?? "").trim();
 }
 
-const status = git(["status", "--porcelain"], { capture: true });
+const status = git(["status", "--porcelain", "--", ".", `:(exclude)${notes}`], { capture: true });
 if (status) {
   console.error("The working tree is not clean. Commit or stash changes before releasing:");
   console.error(status);
   process.exit(1);
 }
 
-const tag = `v${version}`;
+if (git(["branch", "--show-current"], { capture: true }) !== "main") {
+  throw new Error("Release from main.");
+}
+await readFile(resolve(PROJECT_ROOT, notes), "utf8");
+if (git(["ls-remote", "--tags", "origin", `refs/tags/${tag}`], { capture: true })) {
+  throw new Error(`Remote tag ${tag} already exists.`);
+}
 const existingTag = spawnSync("git", ["rev-parse", "--verify", `refs/tags/${tag}`], {
   cwd: PROJECT_ROOT,
   stdio: "ignore",
@@ -67,8 +77,18 @@ await replaceVersion(
   "crates/gpui-shell/Cargo.lock",
 );
 
-git(["add", "package.json", "crates/gpui-shell/Cargo.toml", "crates/gpui-shell/Cargo.lock"]);
-git(["commit", "-m", `release: prepare ${tag}`]);
+checkRelease(tag);
+const options = { cwd: PROJECT_ROOT, stdio: "inherit", windowsHide: true };
+execFileSync(process.execPath, ["--test", "scripts/release-assets.test.mjs"], options);
+execFileSync("cargo", ["+1.100.1", "test", "--locked", "--manifest-path",
+  "crates/gpui-shell/Cargo.toml", "--no-default-features", "--bin", "krosna-native"], options);
+execFileSync(process.execPath, ["scripts/package-gpui.mjs"], options);
+
+const files = ["package.json", "crates/gpui-shell/Cargo.toml", "crates/gpui-shell/Cargo.lock", notes];
+git(["add", "--", ...files]);
+git(["diff", "--cached", "--check"]);
+git(["diff", "--cached", "--stat"]);
+git(["commit", "-m", `chore(release): prepare ${tag}`, "--", ...files]);
 git(["tag", "-a", tag, "-m", `Krosna ${tag}`]);
 git(["push", "--atomic", "origin", "HEAD", tag]);
 

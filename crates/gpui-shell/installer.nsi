@@ -5,14 +5,16 @@ SetCompressor lzma
 AllowSkipFiles off
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 !define PRODUCT "Krosna"
 !define BINARY "Krosna.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.krosna.desktop"
+!define LEGACY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Krosna"
 Name "${PRODUCT}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
-InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
+InstallDirRegKey HKCU "${LEGACY_KEY}" "InstallLocation"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
@@ -22,10 +24,13 @@ VIAddVersionKey "LegalCopyright" "Krosna"
 !define MUI_ICON "assets\icons\icon.ico"
 !define MUI_UNICON "assets\icons\icon.ico"
 !define MUI_ABORTWARNING
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${BINARY}"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -47,6 +52,52 @@ LangString ForceCloseRunning ${LANG_ENGLISH} "Krosna is still running (it may be
 LangString ForceCloseRunning ${LANG_JAPANESE} "Krosna はまだ実行中です（バックグラウンドまたはシステムトレイにある可能性があります）。強制終了して続行しますか？"
 
 Var StagedExe
+Var PassiveMode
+Var UninstallKey
+Var Uninstaller
+
+; 旧版更新器传入 /P /R /UPDATE /ARGS。沿用其安装位置和卸载项，不覆盖并存的原生试用版。
+Function .onInit
+  ${GetOptions} $CMDLINE "/P" $0
+  ${IfNot} ${Errors}
+    StrCpy $PassiveMode 1
+    SetAutoClose true
+  ${EndIf}
+  ${If} $INSTDIR == "$LOCALAPPDATA\Programs\${PRODUCT}"
+    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 != ""
+      StrCpy $INSTDIR $0
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function SkipIfPassive
+  ${If} $PassiveMode == 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  ${If} $PassiveMode == 1
+  ${OrIf} ${Silent}
+    ${GetOptions} $CMDLINE "/R" $0
+    ${IfNot} ${Errors}
+      Exec '"$INSTDIR\${BINARY}"'
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+!macro ResolveUninstaller
+  ReadRegStr $0 HKCU "${LEGACY_KEY}" "InstallLocation"
+  ${If} $0 == '"$INSTDIR"'
+  ${OrIf} $0 == "$INSTDIR"
+    StrCpy $UninstallKey "${LEGACY_KEY}"
+    StrCpy $Uninstaller "uninstall.exe"
+  ${Else}
+    StrCpy $UninstallKey "${UNINSTALL_KEY}"
+    StrCpy $Uninstaller "Uninstall-Krosna.exe"
+  ${EndIf}
+!macroend
 
 ; 只检查并关闭从 $INSTDIR 运行的 Krosna.exe，避免误关其他目录的预览进程。
 !macro DefineRunProcessControl UN
@@ -125,15 +176,16 @@ Section "-Install" MainSection
   replaced:
   StrCpy $StagedExe ""
   File /oname=LICENSE.txt "..\..\LICENSE"
-  WriteUninstaller "$INSTDIR\Uninstall-Krosna.exe"
+  !insertmacro ResolveUninstaller
+  WriteUninstaller "$INSTDIR\$Uninstaller"
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${BINARY}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${BINARY}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall-Krosna.exe"'
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  WriteRegStr HKCU "$UninstallKey" "DisplayName" "${PRODUCT}"
+  WriteRegStr HKCU "$UninstallKey" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "$UninstallKey" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "$UninstallKey" "DisplayIcon" "$INSTDIR\${BINARY}"
+  WriteRegStr HKCU "$UninstallKey" "UninstallString" '"$INSTDIR\$Uninstaller"'
+  WriteRegDWORD HKCU "$UninstallKey" "NoModify" 1
+  WriteRegDWORD HKCU "$UninstallKey" "NoRepair" 1
   Goto done
   write_failed:
     SetErrorLevel 5
@@ -169,7 +221,8 @@ Section "Uninstall"
     Abort
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$INSTDIR\LICENSE.txt"
-  Delete "$INSTDIR\Uninstall-Krosna.exe"
-  DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  !insertmacro ResolveUninstaller
+  Delete "$INSTDIR\$Uninstaller"
+  DeleteRegKey HKCU "$UninstallKey"
   RMDir "$INSTDIR"
 SectionEnd

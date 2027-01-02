@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { releaseFiles } from "./release-assets.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const shell = join(root, "crates", "gpui-shell");
@@ -30,6 +31,7 @@ run("cargo", [
   "build",
   "--release",
   "--locked",
+  "--no-default-features",
   "--manifest-path",
   join(shell, "Cargo.toml"),
   "--target-dir",
@@ -38,10 +40,9 @@ run("cargo", [
   "krosna-native",
 ]);
 
-const out = join(root, "output", `release-v${version}-win-x64`);
+const { out, installer: setup } = releaseFiles("v" + version);
 mkdirSync(out, { recursive: true });
 const binary = "Krosna.exe";
-const setup = `Krosna-${version}-x64-Setup.exe`;
 const exePath = join(out, binary);
 copyFileSync(join(target, "release", "krosna-native.exe"), exePath);
 copyFileSync(join(root, "LICENSE"), join(out, "LICENSE.txt"));
