@@ -231,6 +231,7 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         w.on_next_frame(move |w, cx| {
             let window = w.window_handle();
             let id = view.update(cx, |this, cx| {
+                this.onboarding.hydrate(true);
                 let root = this.project.root.clone();
                 let id = this
                     .project
@@ -1674,7 +1675,16 @@ async fn check_terminal_link(
             println!("TERMINAL_QUESTION_OK {action}");
         }
         assert!(view.update(cx, |v, _| !v.chrome.links.visible()));
-        window.update(cx, |_, w, cx| assert!(term.focus_handle(cx).is_focused(w)))?;
+        // 菜单关闭后，工作台在下一次渲染时才将焦点还给终端。
+        for _ in 0..25 {
+            if window.update(cx, |_, w, cx| term.focus_handle(cx).is_focused(w))? {
+                break;
+            }
+            cx.background_executor().timer(delay()).await;
+        }
+        window.update(cx, |_, w, cx| {
+            assert!(term.focus_handle(cx).is_focused(w), "terminal focus after {action}");
+        })?;
         if action == "find" {
             assert_eq!(term.update(cx, |t, _| t.selected_text()), Some(selected.clone()));
             window.update(cx, |_, w, cx| keys(w, cx, &["escape"]))?;

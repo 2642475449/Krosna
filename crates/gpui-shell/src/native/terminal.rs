@@ -603,6 +603,32 @@ impl Terminal {
         (grid.screen().history_len(), grid.screen().history_bytes())
     }
 
+    fn smoke_ctrl_c(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // 截获发往 PTY 的字节。空白选区走复制分支，同时不改动系统剪贴板。
+        let (tx, rx) = std::sync::mpsc::sync_channel(32);
+        let input = std::mem::replace(&mut self.process.input, tx);
+        let key = |name, is_held| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(name).expect("terminal key"),
+            is_held,
+            prefer_character_input: false,
+        };
+        self.selection = Some(((2, 0), (2, 1)));
+        assert!(self.selected_text().is_none());
+        self.key(&key("ctrl-c", false), w, cx);
+        assert!(self.selection.is_none());
+        for _ in 0..5 {
+            self.key(&key("ctrl-c", true), w, cx);
+        }
+        assert!(rx.try_recv().is_err(), "copy sent an interrupt");
+        for held in [false, true, true, false] {
+            self.key(&key("ctrl-c", held), w, cx);
+        }
+        self.key(&key("backspace", true), w, cx);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["\x03", "\x03", "\x7f"]);
+        self.process.input = input;
+        println!("TERMINAL_CTRL_C_OK");
+    }
+
     pub fn contains_output(&self, needle: &str) -> bool {
         self.process
             .grid
@@ -632,6 +658,13 @@ impl Terminal {
         let k = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
 
+        // 首次复制会清空选区。长按产生的重复事件不能再变成发往 PTY 的中断。
+        let ctrl_c = m.control && k == "c";
+        if ctrl_c && !m.alt && e.is_held {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if m.control && k == "f" {
             self.search_job = None;
             self.search = Some(String::new());
@@ -669,7 +702,7 @@ impl Terminal {
             cx.notify();
             return;
         }
-        if self.readonly && !(m.control && k == "c") {
+        if self.readonly && !ctrl_c {
             return;
         }
         if (m.control && !m.alt && k == "v") || (m.shift && k == "insert") {
@@ -678,7 +711,7 @@ impl Terminal {
             self.paste_clipboard(window, cx);
             return;
         }
-        let text = if m.control && k == "c" && (self.selection.is_some() || m.shift) {
+        let text = if ctrl_c && (self.selection.is_some() || m.shift) {
             let selected = self.selected_text();
             self.selection = None;
             if let Some(text) = selected {
