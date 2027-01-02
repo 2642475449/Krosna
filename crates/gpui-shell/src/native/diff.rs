@@ -33,6 +33,16 @@ pub(super) struct Position {
     collapse: bool,
     undo: Option<Undo>,
 }
+#[derive(PartialEq)]
+struct DiffBounds {
+    width: i32,
+    height: i32,
+    y: i32,
+    left: i32,
+    visible: bool,
+    regions: editor::overlays::Regions,
+}
+
 pub(super) struct Diff {
     tab: usize,
     pub(super) root: PathBuf,
@@ -43,7 +53,7 @@ pub(super) struct Diff {
     source: Option<Snapshot>,
     plan: Option<DiffPlan>,
     children: Arc<Mutex<Children>>,
-    bounds: Option<(i32, i32, i32, i32, bool)>,
+    bounds: Option<DiffBounds>,
     index: usize,
     error: Option<String>,
     undo: Option<Undo>,
@@ -343,6 +353,7 @@ impl Workbench {
                                 return;
                             }
                             match event {
+                                Event::PointerDown => this.dismiss_editor_menus(cx),
                                 Event::DiffFailed(e) | Event::Error(e) => d.error = Some(e),
                                 Event::Closed => this.close_diff(cx),
                                 Event::DiffStep(forward) => d.jump(forward),
@@ -569,41 +580,40 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn diff_view(&mut self, r: Rect, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        self.mount_diff(w, cx);
-        let t = self.theme;
-        let scale = w.scale_factor();
+    pub(super) fn place_diff(&mut self, r: Rect, scale: f32) {
         let left = ((r.x + 1.) * scale).round() as i32;
         let y = ((r.y + TAB_BAR_OFFSET + TOOLBAR_H) * scale).round() as i32;
         let width = ((r.x + r.w - 1.) * scale).round() as i32 - left;
         let height = ((r.y + r.h - 2.) * scale).round() as i32 - y;
         let visible = self.editor_children_visible();
-        let d = self.diff.as_mut().expect("diff");
+        let Some(d) = self.diff.as_mut() else { return };
+        let bounds = DiffBounds {
+            width, height, y, left, visible, regions: self.editors.regions.clone(),
+        };
         let handles = d.children.lock().0;
         let count = if d.split { 2 } else { 1 };
         if handles[..count].iter().all(Option::is_some)
-            && d.bounds != Some((width, height, y, left, visible))
+            && d.bounds.as_ref() != Some(&bounds)
         {
             for (i, h) in handles.into_iter().flatten().enumerate() {
                 let x = width * i as i32 / count as i32;
                 let end = width * (i as i32 + 1) / count as i32;
-                let _ = control(
-                    h,
-                    Action::Bounds {
-                        occlusions: vec![],
-                        x: left + x,
-                        y,
-                        width: (end - x).max(1),
-                        height: height.max(1),
-                        visible: visible && height > 0 && end > x,
-                    },
-                );
+                editor::place(h, (
+                    left + x, y, (end - x).max(1), height.max(1),
+                    visible && height > 0 && end > x,
+                ), &bounds.regions);
                 if d.bounds.is_none() && d.plan.as_ref().is_some_and(|p| p.count > 0) {
                     let _ = control(h, Action::DiffJump(d.index));
                 }
             }
-            d.bounds = Some((width, height, y, left, visible));
+            d.bounds = Some(bounds);
         }
+    }
+
+    pub(super) fn diff_view(&mut self, r: Rect, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.mount_diff(w, cx);
+        let t = self.theme;
+        let d = self.diff.as_ref().expect("diff");
         let change_path = d.change.path.clone();
         let is_modified = d.change.code == 'M';
         let is_staged = d.change.staged;
@@ -1082,11 +1092,10 @@ fn picture(url: Option<&str>) -> Result<Option<Arc<gpui::Image>>, String> {
         .map_err(|_| "unsupported")?;
     Ok(Some(Arc::new(gpui::Image::from_bytes(format, bytes))))
 }
-// 仅在独立的临时仓库中验证窗口挂载和两种布局。
-pub(super) async fn smoke(
+pub(super) fn open_smoke_diff(
     view: &gpui::Entity<Workbench>,
     cx: &mut gpui::AsyncApp,
-) -> Result<(), String> {
+) -> Result<tempfile::TempDir, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = dir.path().join("diff.txt");
     std::fs::write(&path, "before\n").map_err(|e| e.to_string())?;
@@ -1104,6 +1113,27 @@ pub(super) async fn smoke(
             cx,
         );
     });
+    Ok(dir)
+}
+
+impl Diff {
+    pub(super) fn check_overlay(&self, menu_count: usize) {
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsWindowVisible};
+        let bounds = self.bounds.as_ref().expect("mounted diff");
+        assert_eq!(bounds.regions.len(), menu_count);
+        assert!(self.plan.as_ref().is_some_and(|p| p.added == 1));
+        for handle in self.children.lock().0 {
+            assert!(unsafe { IsWindowVisible(HWND(handle.expect("diff child") as _)).as_bool() });
+        }
+    }
+}
+
+// 仅在独立的临时仓库中验证窗口挂载和两种布局。
+pub(super) async fn smoke(
+    view: &gpui::Entity<Workbench>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<(), String> {
+    let dir = open_smoke_diff(view, cx)?;
     // 反复重建双栏和统一视图，逐一验证子窗口能响应辅助功能查询。
     const CYCLES: usize = 6;
     for step in 0..CYCLES * 2 {
@@ -1253,13 +1283,12 @@ pub(super) async fn smoke(
 #[test]
 fn diff_child_hides_for_confirm_and_modal_overlays() {
     let diff_child_visible = |chrome: &super::shell::Chrome, page, inline| {
-        editor::editor_children_visible(chrome, page, inline, false, false)
+        editor::editor_children_visible(chrome, page, inline, false)
     };
     let mut chrome = super::shell::Chrome::default();
     assert!(diff_child_visible(&chrome, false, false));
-    assert!(!editor::editor_children_visible(&chrome, false, false, false, true));
     chrome.menu = Some((crate::shell::Popup::Status(crate::status_bar::Menu::Notices), 0., 0.));
-    assert!(!diff_child_visible(&chrome, false, false));
+    assert!(diff_child_visible(&chrome, false, false));
     chrome.menu = None;
     assert!(!diff_child_visible(&chrome, true, false));
     assert!(!diff_child_visible(&chrome, false, true));

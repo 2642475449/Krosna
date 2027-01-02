@@ -63,6 +63,10 @@ pub fn popup_surface(t: Theme) -> Div {
         .border_1()
         .border_color(t.card_border)
         .occlude()
+        .overflow_hidden()
+        .on_children_prepainted(|_, window, cx| {
+            crate::editor::overlays::record(window, cx);
+        })
 }
 
 /// 可滚动弹出菜单外壳（`8px` 圆角 + `py_1` 贴边连续行布局 + `overflow_y_scroll`）。

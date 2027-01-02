@@ -254,19 +254,13 @@ pub fn list_row(t: Theme, id: impl Into<ElementId>, active: bool, height: f32) -
 
 /// 内联下拉选项列表容器（带 `shadow_lg`、`1px` `card_border` 与 `.occlude()`，采用 `py_1` 贴边连续行布局）。
 pub fn select_dropdown(t: Theme, id: impl Into<ElementId>, max_h: f32) -> Stateful<Div> {
-    col()
+    super::popup_surface(t)
+        .relative()
         .id(id)
-        .max_h(px(max_h))
-        .overflow_y_scroll()
-        .occlude()
         .min_w(px(150.))
+        .max_h(px(max_h))
         .py_1()
-        .border_1()
-        .border_color(t.card_border)
-        .rounded(px(RADIUS_OVERLAY))
-        .bg(t.panel)
-        .text_color(t.text)
-        .shadow_lg()
+        .overflow_y_scroll()
 }
 
 pub enum FieldSize {

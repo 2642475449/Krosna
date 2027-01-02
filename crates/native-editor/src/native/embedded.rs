@@ -164,6 +164,7 @@ pub enum EmbeddedEvent {
     ReloadFailed,
     Closed,
     CloseCancelled,
+    PointerDown,
     Focused,
     Shortcut(&'static str),
     Error(String),

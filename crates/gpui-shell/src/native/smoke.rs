@@ -423,17 +423,31 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
         return;
     }
     // Run against a small fixture so the bottom of the tree is blank.
+    if std::env::var_os("KROSNA_SMOKE_EDITOR_OVERLAYS").is_some() {
+        w.on_next_frame(move |w, cx| {
+            view.update(cx, |v, _| v.onboarding.hydrate(true));
+            let window = w.window_handle();
+            cx.spawn(async move |cx| {
+                check_splits(&view, window, cx).await.expect("editor overlays");
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        return;
+    }
     if std::env::var_os("KROSNA_SMOKE_FILE_MENU").is_some() {
         w.on_next_frame(move |w, cx| {
-            view.update(cx, |v, cx| {
+            view.update(cx, |v, _| {
                 v.onboarding.hydrate(true);
-                v.panel = crate::Panel::Files;
-                v.project.model.sidebar = true;
-                cx.notify();
             });
             let window = w.window_handle();
             cx.spawn(async move |cx| {
                 use crate::shell::Popup;
+                let _repo = super::diff::open_smoke_diff(&view, cx).expect("diff fixture");
+                view.update(cx, |v, cx| {
+                    v.panel = crate::Panel::Files;
+                    v.project.model.sidebar = true;
+                    cx.notify();
+                });
                 cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
                 let r = view.update(cx, |v, _| v.chrome.side_rect.expect("sidebar"));
                 let position = point(px(r.x + 66.), px(r.y + r.h - 50.));
@@ -450,6 +464,7 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                 cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
                 view.update(cx, |v, _| {
                     assert!(matches!(v.chrome.menu, Some((Popup::File, ..))));
+                    v.diff.as_ref().expect("diff").check_overlay(1);
                     assert_eq!(v.chrome.file_target, Some((v.project.root.clone(), true)));
                 });
                 window.update(cx, |_, w, cx| {
@@ -466,11 +481,21 @@ pub fn run(w: &Window, view: Entity<Workbench>) {
                 window.update(cx, |_, w, cx| {
                     keys(w, cx, &["up", "up", "up", "right", "down"]);
                     assert_eq!(view.read(cx).chrome.menu_key, Some("copyAbsolutePath"));
+                }).expect("open file submenu");
+                cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+                view.update(cx, |v, _| v.diff.as_ref().expect("diff").check_overlay(2));
+                window.update(cx, |_, w, cx| {
                     keys(w, cx, &["left", "enter", "escape"]);
                     assert_eq!(view.read(cx).chrome.menu_key, Some("copyPath"));
                     keys(w, cx, &["escape"]);
                     assert!(view.read(cx).chrome.menu.is_none());
                 }).expect("file submenu");
+                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                view.update(cx, |v, _| v.diff.as_ref().expect("diff").check_overlay(0));
+                view.update(cx, |v, cx| v.popup(Popup::DiffMore, 400., 180., cx));
+                cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+                view.update(cx, |v, _| v.diff.as_ref().expect("diff").check_overlay(1));
+                window.update(cx, |_, w, cx| keys(w, cx, &["escape"])).expect("diff menu");
                 println!("FILE_MENU_OK");
                 let _ = cx.update(|cx| cx.quit());
             }).detach();
@@ -2140,6 +2165,50 @@ async fn check_splits(
     wait_for!(
         |this: &Workbench| this.editors.mirrors.values().any(|v| v.handle().is_some()),
         "missing read-only copy"
+    );
+    let mirror = view.update(cx, |this, _| {
+        this.editors.mirrors.values().find_map(|v| v.handle()).unwrap()
+    });
+    window.update(cx, |_, w, cx| {
+        let x = f32::from(w.viewport_size().width) / 2. - 90.;
+        view.update(cx, |this, cx| {
+            let model = &this.project.model;
+            let tab = model.pane(model.active).tab().id;
+            this.popup(crate::shell::Popup::Tab(model.active, tab), x, 180., cx);
+        });
+    })?;
+    let clipped = |handle: isize| unsafe {
+        let mut r = RECT::default();
+        windows::Win32::Graphics::Gdi::GetWindowRgnBox(HWND(handle as _), &mut r).0 != 0
+    };
+    let unchanged = |this: &Workbench| {
+        this.editors.open.get(&large).is_some_and(|ed| ed.hwnd == Some(h) && ed.dirty)
+            && this.editors.mirrors.values().any(|v| v.handle() == Some(mirror))
+            && [h, mirror].iter().all(|id| unsafe { IsWindowVisible(HWND(*id as _)).as_bool() })
+    };
+    wait_for!(
+        |this: &Workbench| unchanged(this) && clipped(h) && clipped(mirror),
+        "tab menu did not clip both live split windows"
+    );
+    window.update(cx, |_, w, cx| keys(w, cx, &["escape"]))?;
+    wait_for!(
+        |this: &Workbench| unchanged(this) && !clipped(h) && !clipped(mirror) && this.chrome.menu.is_none(),
+        "closing tab menu did not restore both windows"
+    );
+    view.update(cx, |this, cx| this.popup(crate::shell::Popup::GitActions, 220., 150., cx));
+    wait_for!(
+        |this: &Workbench| unchanged(this) && (clipped(h) || clipped(mirror)),
+        "git actions did not clip the editor"
+    );
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+        let point = LPARAM((32 << 16) | 120);
+        PostMessageW(HWND(mirror as _), WM_LBUTTONDOWN, WPARAM(1), point)?;
+        PostMessageW(HWND(mirror as _), WM_LBUTTONUP, WPARAM(0), point)?;
+    }
+    wait_for!(
+        |this: &Workbench| unchanged(this) && !clipped(h) && !clipped(mirror) && this.chrome.menu.is_none(),
+        "clicking the saved view did not dismiss the menu"
     );
     for _ in 0..2 {
         view.update(cx, |this, cx| this.action(Command::Pane, cx));

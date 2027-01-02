@@ -1432,7 +1432,7 @@ impl Render for Workbench {
         self.sync_history(cx);
         self.sync_meter(cx);
         self.sync_diff(cx);
-        let diff_body = if self.diff.is_some() {
+        let diff_rect = if self.diff.is_some() {
             let m = &self.project.model;
             let size = w.viewport_size();
             let (width, height) = (f32::from(size.width), f32::from(size.height));
@@ -1444,13 +1444,14 @@ impl Render for Workbench {
                 .panes
                 .into_iter()
                 .find(|(id, _)| *id == m.active)
-                .map(|(_, r)| {
-                    let tab = self.project.model.pane(self.project.model.active).tab().id;
-                    crate::ui::motion::enter(("diff-body", tab), self.diff_view(r, w, cx))
-                })
+                .map(|(_, r)| r)
         } else {
             None
         };
+        let diff_body = diff_rect.map(|r| {
+            let tab = self.project.model.pane(self.project.model.active).tab().id;
+            crate::ui::motion::enter(("diff-body", tab), self.diff_view(r, w, cx))
+        });
         self.sync_editors(w, cx);
         self.sync_file_wait(cx);
         self.refresh_visible_usage(w, cx);
@@ -2024,6 +2025,7 @@ impl Render for Workbench {
         self.overlay(root, w, width, height, cx)
             .children(self.onboarding_modal(w, width, height, cx))
             .child(self.toast_layer(cx))
+            .child(crate::editor::overlays::finish_frame(diff_rect))
     }
 }
 

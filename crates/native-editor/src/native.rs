@@ -250,6 +250,10 @@ impl Window {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<Option<LRESULT>> {
+        // The host must dismiss popups even if focus stays on the same child.
+        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+            self.emit(EmbeddedEvent::PointerDown);
+        }
         if self.session.diff.is_some() && self.diff_input(hwnd, msg, wparam, lparam)? {
             return Ok(Some(LRESULT(0)));
         }

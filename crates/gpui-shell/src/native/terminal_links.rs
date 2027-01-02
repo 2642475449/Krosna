@@ -104,6 +104,11 @@ impl Menu {
     }
 }
 impl State {
+    pub(super) fn dismiss_menus(&mut self) {
+        self.menu = None;
+        self.context = None;
+    }
+
     pub fn visible(&self) -> bool {
         self.question.is_some() || self.context.is_some() || self.menu.is_some()
     }

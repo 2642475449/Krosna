@@ -1,4 +1,5 @@
 mod blame;
+pub(crate) mod overlays;
 use super::{layout::Rect, model, Workbench};
 use gpui::{AppContext, Context, Window};
 use krosna_native_editor::native::{
@@ -76,11 +77,11 @@ fn bounds(r: Rect, scale: f32) -> Bounds {
     let height = ((r.y + r.h - 1.) * scale).round() as i32 - y;
     (x, y, width.max(1), height.max(1), width > 0 && height > 0)
 }
-fn place(h: isize, (x, y, width, height, visible): Bounds) {
+pub(super) fn place(h: isize, (x, y, width, height, visible): Bounds, regions: &overlays::Regions) {
     let _ = control(
         h,
         Action::Bounds {
-            occlusions: vec![],
+            occlusions: overlays::child_occlusions(regions, x, y, width, height),
             x,
             y,
             width,
@@ -92,6 +93,8 @@ fn place(h: isize, (x, y, width, height, visible): Bounds) {
 
 #[derive(Default)]
 pub(super) struct Editors {
+    pub(super) regions: overlays::Regions,
+    pending: std::cell::RefCell<Vec<[i32; 4]>>,
     pub open: HashMap<PathBuf, Editor>,
     pub exit: Option<Exit>,
     pub mirrors: HashMap<usize, SavedView>,
@@ -106,6 +109,7 @@ struct SavedWindow {
     read_only: bool,
     hwnd: Option<isize>,
     bounds: Bounds,
+    regions: overlays::Regions,
     error: Option<String>,
 }
 impl Drop for SavedWindow {
@@ -128,6 +132,7 @@ impl SavedView {
         path: PathBuf,
         appearance: (usize, usize, u8, u8, bool),
         b: Bounds,
+        regions: overlays::Regions,
         parent: isize,
         config: NativeConfig,
         cx: &mut Context<Workbench>,
@@ -136,15 +141,16 @@ impl SavedView {
             read_only: false,
             hwnd: None,
             bounds: b,
+            regions,
             error: None,
         }));
         let weak = std::sync::Arc::downgrade(&state);
         let file = path.clone();
-        let (tx, rx) = async_channel::bounded(1);
+        let (tx, rx) = async_channel::unbounded();
         let worker = std::thread::Builder::new()
             .name("saved-view".into())
             .spawn(move || {
-                let failure = tx.clone();
+                let events = tx.clone();
                 let result = model::inside(&root, &file)
                     .map_err(|e| e.to_string())
                     .and_then(|source| {
@@ -153,6 +159,9 @@ impl SavedView {
                             config,
                             parent,
                             move |event| {
+                                if matches!(event, Event::PointerDown) {
+                                    let _ = events.try_send(Event::PointerDown);
+                                }
                                 if let Event::Status { read_only, .. } = event {
                                     if let Some(state) = weak.upgrade() {
                                         state.lock().read_only = read_only;
@@ -162,10 +171,10 @@ impl SavedView {
                                     if let Some(state) = weak.upgrade() {
                                         let mut window = state.lock();
                                         if let Err(e) = prepare_child(hwnd) {
-                                            let _ = failure.try_send(e.to_string());
+                                            let _ = events.try_send(Event::Error(e.to_string()));
                                         } else {
                                             window.hwnd = Some(hwnd);
-                                            place(hwnd, window.bounds);
+                                            place(hwnd, window.bounds, &window.regions);
                                             return;
                                         }
                                     }
@@ -175,7 +184,7 @@ impl SavedView {
                         )
                     });
                 if let Err(e) = result {
-                    let _ = tx.try_send(e);
+                    let _ = tx.try_send(Event::Error(e));
                 }
             });
         if let Err(e) = worker {
@@ -183,14 +192,21 @@ impl SavedView {
         }
         let weak = std::sync::Arc::downgrade(&state);
         cx.spawn(async move |this, cx| {
-            if let Ok(e) = rx.recv().await {
-                if let Some(state) = weak.upgrade() {
-                    {
+            while let Ok(event) = rx.recv().await {
+                let Some(state) = weak.upgrade() else { break };
+                match event {
+                    Event::PointerDown => {
+                        let _ = this.update(cx, |this, cx| this.dismiss_editor_menus(cx));
+                    }
+                    Event::Error(e) => {
                         let mut w = state.lock();
                         w.hwnd = None;
                         w.error = Some(e);
+                        drop(w);
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                        break;
                     }
-                    let _ = this.update(cx, |_, cx| cx.notify());
+                    _ => {}
                 }
             }
         })
@@ -545,6 +561,7 @@ impl Workbench {
                                 this.tools.commit_focus = false;
                                 this.chrome.docks.focus = None;
                             }
+                            Event::PointerDown => this.dismiss_editor_menus(cx),
                             Event::Shortcut(key) => {
                                 let m = &mut this.project.model;
                                 let p = m.pane(m.active);
@@ -672,19 +689,39 @@ impl Workbench {
         m.close(id, i);
         self.changed(cx)
     }
+    fn editor_menu_open(&self) -> bool {
+        self.chrome.menu.is_some()
+            || self.chrome.links.visible()
+            || matches!(self.chrome.commands.popup, Some(crate::quick_commands::Popup::List(_)))
+    }
+
+    pub(super) fn dismiss_editor_menus(&mut self, cx: &mut Context<Self>) {
+        if self.editor_menu_open() {
+            self.chrome.menu = None;
+            self.chrome.file_copy_submenu = false;
+            self.chrome.links.dismiss_menus();
+            if matches!(self.chrome.commands.popup, Some(crate::quick_commands::Popup::List(_))) {
+                self.chrome.commands.popup = None;
+            }
+            cx.notify();
+        }
+        self.dismiss_meter(cx);
+    }
+
     pub(super) fn editor_children_visible(&self) -> bool {
-        editor_children_visible(
-            &self.chrome,
-            self.tools.page.is_some(),
-            self.tools.inline_diff,
-            self.onboarding.open,
-            self.agent_panel.meter.open,
-        )
+        self.tools.remote_form.is_none()
+            && editor_children_visible(
+                &self.chrome,
+                self.tools.page.is_some(),
+                self.tools.inline_diff,
+                self.onboarding.open,
+            )
     }
 
     pub(super) fn sync_editors(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.editors.pending.get_mut().clear();
         // 隐藏子窗口不会自动转交 Win32 键盘焦点，菜单或引导打开时交还给当前工作台。
-        if self.chrome.menu.is_some() || self.onboarding.open {
+        if self.editor_menu_open() || self.onboarding.open || self.tools.remote_form.is_some() {
             use windows::Win32::UI::{
                 Input::KeyboardAndMouse::{GetFocus, SetFocus},
                 WindowsAndMessaging::IsChild,
@@ -721,6 +758,7 @@ impl Workbench {
         let mut visible = HashMap::<PathBuf, (usize, Rect)>::new();
         let mut copies = HashMap::new();
         let show = self.editor_children_visible();
+        let menu_open = self.editor_menu_open();
         let active = m.pane(m.active).tab().path.clone();
         let open: HashSet<_> = m
             .panes
@@ -783,7 +821,7 @@ impl Workbench {
                 if window.bounds != b {
                     window.bounds = b;
                     if let Some(h) = window.hwnd {
-                        place(h, b);
+                        place(h, b, &self.editors.regions);
                     }
                 }
             } else if let Some((parent, c)) = self.child_config(w, 1) {
@@ -794,6 +832,7 @@ impl Workbench {
                         path,
                         appearance,
                         b,
+                        self.editors.regions.clone(),
                         parent,
                         c,
                         cx,
@@ -828,13 +867,14 @@ impl Workbench {
                 .unwrap_or((0, 0, 1, 1, false));
             let was_visible = ed.bounds.is_some_and(|v| v.4);
             if ed.bounds != Some(b) {
-                place(h, b);
+                place(h, b, &self.editors.regions);
                 ed.bounds = Some(b);
                 if was_visible != b.4 {
                     ed.sync_blame(self.epoch, cx);
                 }
             }
             if b.4
+                && !menu_open
                 && active.as_ref() == Some(path)
                 && (switched || ed.focus || !was_visible)
                 && !self.tools.commit_focus
@@ -854,9 +894,8 @@ pub(super) fn editor_children_visible(
     page_open: bool,
     inline_diff: bool,
     onboarding_open: bool,
-    meter_open: bool,
 ) -> bool {
-    !onboarding_open && !page_open && !inline_diff && !editor_obscures_overlay(chrome, meter_open)
+    !onboarding_open && !page_open && !inline_diff && !modal_blocks_editors(chrome)
 }
 
 #[test]
@@ -864,23 +903,22 @@ fn onboarding_hides_editor_children_until_skipped() {
     let chrome = super::shell::Chrome::default();
     let mut onboarding = super::onboarding::OnboardingState::default();
     onboarding.hydrate(false);
-    assert!(!editor_children_visible(&chrome, false, false, onboarding.open, false));
+    assert!(!editor_children_visible(&chrome, false, false, onboarding.open));
     onboarding.hydrate(true);
-    assert!(editor_children_visible(&chrome, false, false, onboarding.open, false));
+    assert!(editor_children_visible(&chrome, false, false, onboarding.open));
 }
 
-fn editor_obscures_overlay(chrome: &super::shell::Chrome, meter_open: bool) -> bool {
+fn modal_blocks_editors(chrome: &super::shell::Chrome) -> bool {
     chrome.close_dialog.is_some()
         || chrome.confirm.is_some()
         || chrome.project_open.is_some()
-        || chrome.menu.is_some()
-        || chrome.links.visible()
+        || chrome.links.question.is_some()
         || chrome.quick.is_some()
-        || chrome.commands.popup.is_some()
+        || chrome.commands.popup.as_ref().is_some_and(|p| {
+            !matches!(p, crate::quick_commands::Popup::List(_))
+        })
         || chrome.launch.is_some()
         || chrome.project_form.is_some()
-        || chrome.update_notice.is_some()
-        || meter_open
 }
 
 #[test]
@@ -888,13 +926,12 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
     let mut chrome = super::shell::Chrome::default();
     for remember in [false, true] {
         chrome.close_dialog = Some(remember);
-        assert!(editor_obscures_overlay(&chrome, false));
+        assert!(modal_blocks_editors(&chrome));
     }
     chrome.close_dialog = None;
-    assert!(!editor_obscures_overlay(&chrome, false));
-    assert!(editor_obscures_overlay(&chrome, true));
+    assert!(!modal_blocks_editors(&chrome));
     chrome.menu = Some((crate::shell::Popup::Status(crate::status_bar::Menu::Notices), 0., 0.));
-    assert!(editor_obscures_overlay(&chrome, false));
+    assert!(!modal_blocks_editors(&chrome));
     chrome.menu = None;
     chrome.confirm = Some(crate::confirm::ConfirmDialog {
         title: "test".into(),
@@ -904,9 +941,9 @@ fn close_dialog_blocks_native_editors_until_cancelled() {
         default_action: 0,
         copy: None,
     });
-    assert!(editor_obscures_overlay(&chrome, false));
+    assert!(modal_blocks_editors(&chrome));
     chrome.confirm = None;
-    assert!(!editor_obscures_overlay(&chrome, false));
+    assert!(!modal_blocks_editors(&chrome));
 }
 
 impl Workbench {
